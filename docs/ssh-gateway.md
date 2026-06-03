@@ -45,6 +45,15 @@ The node pushes them directly into the running gateway container under:
 /nosana-ssh/keys
 ```
 
+Wallet-signed ephemeral SSH grants are stored separately under:
+
+```txt
+/nosana-ssh/grants
+```
+
+The gateway only emits unexpired grant keys during SSH authentication and
+removes expired grant files opportunistically.
+
 The existing FRPC container exposes the gateway through a `tcpmux/httpconnect`
 proxy and reaches it by container DNS:
 
@@ -113,6 +122,31 @@ OpenSSH key options.
 At job start, the agent pushes the authorized keys for the SSH user directly
 into the gateway container. During job cleanup, the key file is removed and any
 active SSH sessions for that job user are killed.
+
+## Authorize A Temporary SSH Key With A Wallet
+
+Job posters do not need to pre-add SSH keys to the job definition. A client can
+generate a temporary SSH key, ask the job poster wallet to sign an
+authorization message, and submit that signed grant to the node:
+
+```http
+POST /job/<jobId>/ssh/authorize
+```
+
+Body:
+
+```json
+{
+  "message": "Nosana SSH Authorization v1\n\njob: <jobId>\nnode: <nodeId>\nsshUser: nosana-<jobId>\nsshPublicKey: ssh-ed25519 AAAAC3...\nexpiresAt: 2026-06-03T23:00:00Z\nnetwork: devnet\naudience: nosana-ssh-gateway",
+  "signature": "<base64-ed25519-signature>"
+}
+```
+
+The node verifies that the active job exists locally, the signature matches the
+job poster public key, the message targets this node and SSH user, the SSH key
+is valid, and `expiresAt` is still fresh. Temporary grants are capped at a
+short lifetime and only need to be valid when the SSH login starts; an already
+established session can continue until disconnect or job cleanup.
 
 ## Connect To A Job
 

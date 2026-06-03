@@ -5,9 +5,11 @@ import {
   createSshGatewayProxy,
   extractSshPublicKeys,
   getAuthorizedKeysFileName,
+  pushSshEphemeralGrant,
   pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
   SSH_AUTHORIZED_KEY_OPTIONS,
+  SSH_GATEWAY_GRANTS_DIR,
   SSH_GATEWAY_KEYS_DIR,
 } from "../sshGateway.js";
 
@@ -99,6 +101,46 @@ describe("sshGateway", () => {
     expect(called).toBe(false);
   });
 
+  it("pushes expiring SSH grants under the per-user grant directory", async () => {
+    const execCommands: string[][] = [];
+    let captured: { stream: unknown; options: unknown } | undefined;
+    const container = {
+      exec: async ({ Cmd }: { Cmd: string[] }) => {
+        execCommands.push(Cmd);
+        return {
+          start: async () => {
+            const { Readable } = await import("stream");
+            return Readable.from([]);
+          },
+        };
+      },
+      putArchive: async (stream: unknown, options: unknown) => {
+        captured = { stream, options };
+      },
+    } as any;
+
+    await pushSshEphemeralGrant(
+      container,
+      "test-job",
+      publicKeyA,
+      new Date("2026-06-03T23:00:00Z")
+    );
+
+    expect(execCommands).toStrictEqual([
+      ["mkdir", "-p", `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`],
+    ]);
+    expect(captured?.options).toStrictEqual({
+      path: `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`,
+    });
+
+    const tar = await streamToBuffer(captured!.stream as NodeJS.ReadableStream);
+    const content = readTarFileContent(tar);
+    expect(readTarFileName(tar)).toMatch(/^[a-f0-9]{64}\.grant$/);
+    expect(content).toBe(
+      `1780527600\n${SSH_AUTHORIZED_KEY_OPTIONS} ${publicKeyA}\n`
+    );
+  });
+
   it("removes the per-job authorized_keys file and kills active sessions", async () => {
     let cmd: string[] | undefined;
     const container = {
@@ -117,9 +159,10 @@ describe("sshGateway", () => {
     expect(cmd).toStrictEqual([
       "sh",
       "-c",
-      'set -e; rm -f "$1"; pkill -KILL -u "$2" 2>/dev/null || true',
+      'set -e; rm -f "$1"; rm -rf "$2"; pkill -KILL -u "$3" 2>/dev/null || true',
       "--",
       `${SSH_GATEWAY_KEYS_DIR}/nosana-test-job.authorized_keys`,
+      `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`,
       "nosana-test-job",
     ]);
   });

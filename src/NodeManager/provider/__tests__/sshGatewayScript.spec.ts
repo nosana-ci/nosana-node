@@ -19,10 +19,18 @@ const syncUsersScript = path.resolve(
   "containers/ssh-gateway/nosana-sync-users"
 );
 
+const keysScript = path.resolve(
+  process.cwd(),
+  "containers/ssh-gateway/nosana-keys"
+);
+
 const sshdConfig = path.resolve(
   process.cwd(),
   "containers/ssh-gateway/sshd_config"
 );
+
+const publicKeyA =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a";
 
 const dockerfile = path.resolve(
   process.cwd(),
@@ -195,6 +203,54 @@ describe("nosana-sync-users", () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("removed stale ssh user nosana-stale");
+  });
+});
+
+describe("nosana-keys", () => {
+  it("prints unexpired grant keys when no static authorized_keys file exists", async () => {
+    const sshRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-root-"));
+    await mkdir(path.join(sshRoot, "keys"));
+    await mkdir(path.join(sshRoot, "grants", "nosana-test-job"), {
+      recursive: true,
+    });
+    const grantKey = `restrict,pty ${publicKeyA}`;
+    await writeFile(
+      path.join(sshRoot, "grants", "nosana-test-job", "grant-a.grant"),
+      `${Math.floor(Date.now() / 1000) + 60}\n${grantKey}\n`
+    );
+
+    const result = spawnSync("sh", [keysScript, "nosana-test-job"], {
+      env: {
+        ...process.env,
+        NOSANA_SSH_ROOT: sshRoot,
+      },
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${grantKey}\n`);
+  });
+
+  it("removes expired grant keys and rejects when no keys remain", async () => {
+    const sshRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-root-"));
+    const grantsDir = path.join(sshRoot, "grants", "nosana-test-job");
+    await mkdir(path.join(sshRoot, "keys"));
+    await mkdir(grantsDir, { recursive: true });
+    await writeFile(
+      path.join(grantsDir, "expired.grant"),
+      `1\nrestrict,pty ${publicKeyA}\n`
+    );
+
+    const result = spawnSync("sh", [keysScript, "nosana-test-job"], {
+      env: {
+        ...process.env,
+        NOSANA_SSH_ROOT: sshRoot,
+      },
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(1);
+    expect(await fileExists(path.join(grantsDir, "expired.grant"))).toBe(false);
   });
 });
 
@@ -372,4 +428,13 @@ function runForceCommand(binDir: string, env: Record<string, string> = {}) {
 async function writeExecutable(filePath: string, contents: string) {
   await writeFile(filePath, contents);
   await chmod(filePath, 0o755);
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await readFile(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }

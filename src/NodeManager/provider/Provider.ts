@@ -38,6 +38,7 @@ import {
   SSH_OP_LABEL,
   createSshGatewayProxy,
   extractSshPublicKeys,
+  pushSshEphemeralGrant,
   pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
 } from './sshGateway.js';
@@ -46,6 +47,10 @@ export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
   private readonly sshGatewayMemoryBytes = 256 * 1024 * 1024;
+  private readonly sshGatewayEphemeralGrants = new Map<
+    string,
+    Map<string, { publicKey: string; expiresAt: Date }>
+  >();
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
@@ -223,12 +228,39 @@ export class Provider {
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
     if (!configs().sshGateway.enabled) return;
 
+    this.sshGatewayEphemeralGrants.delete(jobId);
+
     const container = await this.containerOrchestration.getContainerByName(
       SSH_GATEWAY_CONTAINER_NAME,
     );
     if (!container) return;
 
     await removeSshAuthorizedKeys(container, jobId);
+  }
+
+  public async authorizeEphemeralSshKeyForJob(
+    jobId: string,
+    publicKey: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    if (!configs().sshGateway.enabled) {
+      throw new Error('SSH gateway is not enabled');
+    }
+
+    await this.ensureSshGatewayContainer();
+
+    const container = await this.containerOrchestration.getContainerByName(
+      SSH_GATEWAY_CONTAINER_NAME,
+    );
+    if (!container) {
+      throw new Error('SSH gateway container is not available');
+    }
+
+    const grants = this.sshGatewayEphemeralGrants.get(jobId) ?? new Map();
+    grants.set(publicKey, { publicKey, expiresAt });
+    this.sshGatewayEphemeralGrants.set(jobId, grants);
+
+    await pushSshEphemeralGrant(container, jobId, publicKey, expiresAt);
   }
 
   /**
@@ -251,6 +283,31 @@ export class Provider {
         await pushSshAuthorizedKeys(container, flow.id, keys);
       } catch (error) {
         // Best effort: one failing job should not block the others.
+      }
+    }
+
+    const now = Date.now();
+    for (const [jobId, grants] of this.sshGatewayEphemeralGrants.entries()) {
+      for (const [publicKey, grant] of grants.entries()) {
+        if (grant.expiresAt.getTime() <= now) {
+          grants.delete(publicKey);
+          continue;
+        }
+
+        try {
+          await pushSshEphemeralGrant(
+            container,
+            jobId,
+            grant.publicKey,
+            grant.expiresAt,
+          );
+        } catch (error) {
+          // Best effort: one failing grant should not block gateway startup.
+        }
+      }
+
+      if (grants.size === 0) {
+        this.sshGatewayEphemeralGrants.delete(jobId);
       }
     }
   }

@@ -469,6 +469,41 @@ describe('Provider', () => {
     });
   });
 
+  describe('authorizeEphemeralSshKeyForJob', () => {
+    it('pushes an expiring SSH grant into the gateway container', async () => {
+      TEST_SSH_GATEWAY_ENABLED = true;
+      mockContainerOrchestration.doesContainerExist.mockResolvedValue(false);
+      const gatewayContainer = {
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn(async () => {
+            const { Readable } = await import('stream');
+            return Readable.from([]);
+          }),
+        }),
+        putArchive: vi.fn().mockResolvedValue(undefined),
+      };
+      mockContainerOrchestration.getContainerByName.mockResolvedValue(
+        gatewayContainer,
+      );
+
+      await provider.authorizeEphemeralSshKeyForJob(
+        TEST_FLOW_ID,
+        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a',
+        new Date('2026-06-03T23:00:00Z'),
+      );
+
+      expect(gatewayContainer.exec).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Cmd: ['mkdir', '-p', '/nosana-ssh/grants/nosana-flow-123'],
+        }),
+      );
+      expect(gatewayContainer.putArchive).toHaveBeenCalledWith(
+        expect.anything(),
+        { path: '/nosana-ssh/grants/nosana-flow-123' },
+      );
+    });
+  });
+
   describe('taskManagerContainerRunOperation', () => {
     const baseFlow: Flow = {
       id: TEST_FLOW_ID,

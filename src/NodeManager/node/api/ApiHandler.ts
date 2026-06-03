@@ -43,6 +43,7 @@ import {
   getJobInfoRoute,
   getJobStatsRoute,
   getJobStatsStreamRoute,
+  postSshAuthorizeRoute,
 } from './routes/index.js';
 import { NodeAlreadyActiveError } from '../../errors/NodeAlreadyActiveError.js';
 
@@ -217,6 +218,8 @@ export class ApiHandler {
     });
 
     this.api.use(express.json());
+
+    this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
 
     this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
 

@@ -43,45 +43,13 @@ sync_users() {
   for keys_file in "${SSH_ROOT}"/keys/nosana-*.authorized_keys; do
     [ -e "$keys_file" ] || continue
     user="$(basename "$keys_file" .authorized_keys)"
+    ensure_ssh_user "$user"
+  done
 
-    case "$user" in
-      nosana-*) ;;
-      *) continue ;;
-    esac
-
-    if ! id "$user" >/dev/null 2>&1; then
-      adduser -D -s /bin/sh "$user" >/dev/null
-      logger -t nosana-ssh "created ssh user ${user}"
-    fi
-
-    # Ensure the home directory exists and is owned by the user. Without it sshd
-    # logs "Could not chdir to home directory ...: No such file or directory".
-    home_dir="$(getent passwd "$user" | cut -d: -f6)"
-    if [ -n "$home_dir" ] && [ ! -d "$home_dir" ]; then
-      mkdir -p "$home_dir"
-      chown "$user:$user" "$home_dir"
-      chmod 755 "$home_dir"
-      logger -t nosana-ssh "created home directory ${home_dir} for ${user}"
-    fi
-
-    # Disable password login without administratively locking the account.
-    # A locked account (password field starting with '!') makes OpenSSH reject
-    # the login before pubkey auth with "account is locked". Using '*' keeps
-    # password auth impossible while allowing public key authentication.
-    shadow_field="$(getent shadow "$user" 2>/dev/null | cut -d: -f2 || echo '')"
-    if [ "$shadow_field" != "*" ]; then
-      usermod -p '*' "$user" >/dev/null 2>&1 || true
-      logger -t nosana-ssh "disabled password login for ${user}"
-    fi
-
-    # Add to the sudo-target group. This grants no privilege on its own; the
-    # only thing it enables is invoking the root-owned nosana-attach helper via
-    # the scoped sudoers rule. SSH users never get direct runtime/socket access.
-    if ! id -nG "$user" | tr ' ' '\n' | grep -qx "$SSH_GROUP"; then
-      usermod -aG "$SSH_GROUP" "$user" >/dev/null 2>&1 \
-        || addgroup "$user" "$SSH_GROUP" >/dev/null 2>&1 || true
-      logger -t nosana-ssh "added ${user} to ${SSH_GROUP}"
-    fi
+  for grant_dir in "${SSH_ROOT}"/grants/nosana-*; do
+    [ -d "$grant_dir" ] || continue
+    user="$(basename "$grant_dir")"
+    ensure_ssh_user "$user"
   done
 
   getent passwd | while IFS=: read -r user _; do
@@ -91,7 +59,8 @@ sync_users() {
     esac
 
     keys_file="${SSH_ROOT}/keys/${user}.authorized_keys"
-    if [ -e "$keys_file" ]; then
+    grants_dir="${SSH_ROOT}/grants/${user}"
+    if [ -e "$keys_file" ] || find "$grants_dir" -name '*.grant' -type f 2>/dev/null | grep -q .; then
       continue
     fi
 
@@ -104,6 +73,48 @@ sync_users() {
       || deluser "$user" >/dev/null 2>&1 || true
     logger -t nosana-ssh "removed stale ssh user ${user}"
   done
+}
+
+ensure_ssh_user() {
+  user="$1"
+  case "$user" in
+    nosana-*) ;;
+    *) return 0 ;;
+  esac
+
+  if ! id "$user" >/dev/null 2>&1; then
+    adduser -D -s /bin/sh "$user" >/dev/null
+    logger -t nosana-ssh "created ssh user ${user}"
+  fi
+
+  # Ensure the home directory exists and is owned by the user. Without it sshd
+  # logs "Could not chdir to home directory ...: No such file or directory".
+  home_dir="$(getent passwd "$user" | cut -d: -f6)"
+  if [ -n "$home_dir" ] && [ ! -d "$home_dir" ]; then
+    mkdir -p "$home_dir"
+    chown "$user:$user" "$home_dir"
+    chmod 755 "$home_dir"
+    logger -t nosana-ssh "created home directory ${home_dir} for ${user}"
+  fi
+
+  # Disable password login without administratively locking the account.
+  # A locked account (password field starting with '!') makes OpenSSH reject
+  # the login before pubkey auth with "account is locked". Using '*' keeps
+  # password auth impossible while allowing public key authentication.
+  shadow_field="$(getent shadow "$user" 2>/dev/null | cut -d: -f2 || echo '')"
+  if [ "$shadow_field" != "*" ]; then
+    usermod -p '*' "$user" >/dev/null 2>&1 || true
+    logger -t nosana-ssh "disabled password login for ${user}"
+  fi
+
+  # Add to the sudo-target group. This grants no privilege on its own; the
+  # only thing it enables is invoking the root-owned nosana-attach helper via
+  # the scoped sudoers rule. SSH users never get direct runtime/socket access.
+  if ! id -nG "$user" | tr ' ' '\n' | grep -qx "$SSH_GROUP"; then
+    usermod -aG "$SSH_GROUP" "$user" >/dev/null 2>&1 \
+      || addgroup "$user" "$SSH_GROUP" >/dev/null 2>&1 || true
+    logger -t nosana-ssh "added ${user} to ${SSH_GROUP}"
+  fi
 }
 
 if [ "${1:-}" = "--loop" ]; then

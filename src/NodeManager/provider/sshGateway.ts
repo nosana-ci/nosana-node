@@ -1,4 +1,5 @@
 import { Readable } from "stream";
+import { createHash } from "crypto";
 import type { Container } from "dockerode";
 
 export const SSH_JOB_LABEL = "com.nosana.job";
@@ -7,6 +8,7 @@ export const SSH_OP_INDEX_LABEL = "com.nosana.opIndex";
 export const SSH_GATEWAY_CONTAINER_NAME = "nosana-ssh-gateway";
 export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
 export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
+export const SSH_GATEWAY_GRANTS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/grants`;
 export const SSH_GATEWAY_HOST_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/host-keys`;
 export const SSH_GATEWAY_PORT = 22;
 export const SSH_AUTHORIZED_KEY_OPTIONS = "restrict,pty";
@@ -70,6 +72,10 @@ export function extractSshPublicKeys(jobDefinition: unknown): string[] {
   return keys;
 }
 
+export function isSshPublicKey(key: string): boolean {
+  return isValidSshPublicKey(key.trim());
+}
+
 /**
  * Pushes a per-job authorized_keys file straight into the ssh gateway
  * container filesystem over the runtime socket (the same channel the node
@@ -95,6 +101,36 @@ export async function pushSshAuthorizedKeys(
   });
 }
 
+export async function pushSshEphemeralGrant(
+  container: Container,
+  jobId: string,
+  publicKey: string,
+  expiresAt: Date
+): Promise<void> {
+  const user = getSshUserForJob(jobId);
+  const grantDir = `${SSH_GATEWAY_GRANTS_DIR}/${user}`;
+  const grantName = `${createHash("sha256")
+    .update(publicKey)
+    .digest("hex")}.grant`;
+  const content = Buffer.from(
+    `${Math.floor(expiresAt.getTime() / 1000)}\n${formatAuthorizedKey(
+      publicKey
+    )}\n`,
+    "utf8"
+  );
+
+  const mkdirExec = await container.exec({
+    Cmd: ["mkdir", "-p", grantDir],
+    AttachStdout: true,
+    AttachStderr: true,
+  });
+  await consumeExecStream(await mkdirExec.start({}));
+
+  await container.putArchive(Readable.from(createSingleFileTar(grantName, content, 0o600)), {
+    path: grantDir,
+  });
+}
+
 /**
  * Removes a per-job authorized_keys file from the gateway container.
  */
@@ -103,22 +139,27 @@ export async function removeSshAuthorizedKeys(
   jobId: string
 ): Promise<void> {
   const user = getSshUserForJob(jobId);
-  const target = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+  const keysTarget = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+  const grantsTarget = `${SSH_GATEWAY_GRANTS_DIR}/${user}`;
 
   const exec = await container.exec({
     Cmd: [
       "sh",
       "-c",
-      'set -e; rm -f "$1"; pkill -KILL -u "$2" 2>/dev/null || true',
+      'set -e; rm -f "$1"; rm -rf "$2"; pkill -KILL -u "$3" 2>/dev/null || true',
       "--",
-      target,
+      keysTarget,
+      grantsTarget,
       user,
     ],
     AttachStdout: true,
     AttachStderr: true,
   });
 
-  const stream = await exec.start({});
+  await consumeExecStream(await exec.start({}));
+}
+
+async function consumeExecStream(stream: NodeJS.ReadableStream): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     stream.on("end", resolve);
     stream.on("error", reject);
