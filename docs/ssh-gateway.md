@@ -28,6 +28,22 @@ The public SSH hostname is:
 <node-id>-ssh.node.k8s.<env>.nos.ci
 ```
 
+Because FRPS exposes all SSH gateways through one shared TCPMUX
+HTTP CONNECT port, users connect through an SSH `ProxyCommand`. The proxy host
+is the FRPS/NLB address, and the SSH target host is the node-specific SSH
+hostname above:
+
+```txt
+ProxyCommand socat - PROXY:<frps-host>:%h:%p,proxyport=<tcpmux-http-connect-port>
+```
+
+For example, if the FRPS/NLB host is `node.k8s.dev.nos.ci` and the shared
+TCPMUX HTTP CONNECT port is `5002`, the SSH option is:
+
+```sh
+-o 'ProxyCommand socat - PROXY:node.k8s.dev.nos.ci:%h:%p,proxyport=5002'
+```
+
 ## Add SSH Keys To A Job
 
 The job poster adds public keys to the job definition. The preferred shape is:
@@ -78,7 +94,9 @@ nosana-<jobId>
 For a job with one running `container/run` operation:
 
 ```sh
-ssh nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci
+ssh \
+  -o 'ProxyCommand socat - PROXY:<frps-host>:%h:%p,proxyport=<tcpmux-http-connect-port>' \
+  nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci
 ```
 
 The gateway authenticates the key, finds the workload container by:
@@ -104,8 +122,13 @@ ID as the SSH command. Use `-t` so OpenSSH allocates a TTY for the interactive
 shell:
 
 ```sh
-ssh -t nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci web
-ssh -t nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci worker
+ssh -t \
+  -o 'ProxyCommand socat - PROXY:<frps-host>:%h:%p,proxyport=<tcpmux-http-connect-port>' \
+  nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci web
+
+ssh -t \
+  -o 'ProxyCommand socat - PROXY:<frps-host>:%h:%p,proxyport=<tcpmux-http-connect-port>' \
+  nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci worker
 ```
 
 For example:
