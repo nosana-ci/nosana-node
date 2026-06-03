@@ -13,15 +13,8 @@ NOSANA_SSH_GATEWAY_ENABLED=true
 NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:latest
 ```
 
-By default, SSH keys are stored under the node config directory:
-
-```txt
-<config>/ssh
-```
-
-The `start` command's `--config` option defaults to `~/.nosana/`, so the default
-host path is `~/.nosana/ssh`. `NOSANA_SSH_GATEWAY_KEYS_DIR` can still override
-this for custom deployments.
+Production defaults keep `NOSANA_SSH_GATEWAY_ENABLED=false`; operators must
+explicitly enable the gateway on hosts that should accept SSH access.
 
 For local devnet runs, `.env.dev` points `NOSANA_SSH_GATEWAY_IMAGE` at
 `nosana/ssh-gateway:local`. `docker-run.sh` builds that image before starting
@@ -34,8 +27,26 @@ npm run dev:start -- --network devnet
 without publishing the gateway image first.
 
 When enabled, the node agent starts one `nosana-ssh-gateway` support container.
-It does not publish an SSH port on the host. The existing FRPC container exposes
-the gateway through a `tcpmux/httpconnect` proxy and reaches it by container DNS:
+It does not publish an SSH port on the host. The gateway receives a read-only
+bind mount of the Docker or Podman socket so its root-owned attach helper can
+run `exec` into selected workload containers. SSH users do not receive direct
+socket access.
+
+Gateway host keys are stored in the named runtime volume:
+
+```txt
+nosana-ssh-gateway-host-keys
+```
+
+Per-job authorized keys are not stored in the node config directory anymore.
+The node pushes them directly into the running gateway container under:
+
+```txt
+/nosana-ssh/keys
+```
+
+The existing FRPC container exposes the gateway through a `tcpmux/httpconnect`
+proxy and reaches it by container DNS:
 
 ```txt
 nosana-ssh-gateway:22
@@ -94,13 +105,14 @@ For compatibility, the agent also accepts `ssh.authorized_keys`,
 `sshPublicKeys`, `authorized_keys`, `authorizedKeys`, and the same `ssh` object
 under `global`.
 
-At job start, the agent writes the authorized keys for the SSH user:
+Keys must be plain OpenSSH public key lines, not full `authorized_keys` entries
+with options. The node validates the key blob, de-duplicates keys, caps the
+number and total size of keys, and writes accepted keys with restrictive
+OpenSSH key options.
 
-```txt
-<config>/ssh/keys/nosana-<jobId>.authorized_keys
-```
-
-The file is removed during job cleanup.
+At job start, the agent pushes the authorized keys for the SSH user directly
+into the gateway container. During job cleanup, the key file is removed and any
+active SSH sessions for that job user are killed.
 
 ## Connect To A Job
 
@@ -124,7 +136,14 @@ The gateway authenticates the key, finds the workload container by:
 com.nosana.job=<jobId>
 ```
 
-and runs `bash`, falling back to `sh`.
+It then verifies the selected container's labels, operation index, expected
+Nosana container name, and running state before executing `bash`, falling back
+to `sh`.
+
+The SSH daemon is locked down for this forced-command use case: password and
+keyboard-interactive authentication are disabled, forwarding and tunnels are
+disabled, only `nosana-*` users are allowed, and connection/authentication
+limits are configured.
 
 ## Select An Operation In Multi-Container Jobs
 
@@ -186,6 +205,10 @@ Connecting with `worker` targets the container labeled `com.nosana.op=worker`.
 If no operation is supplied and multiple containers match the job, the gateway
 rejects the connection instead of guessing.
 
+Gateway logs include authorized-key lookup fingerprints and attach audit events
+with user, job, operation, container, source address when available, and the
+accept/reject reason.
+
 ## Local Smoke Test
 
 For local development, build the gateway image and run a labeled workload on the
@@ -194,10 +217,11 @@ shared network:
 ```sh
 docker build -t nosana/ssh-gateway:local containers/ssh-gateway
 docker network create NOSANA_GATEWAY || true
-docker run -d --name nosana-ssh-test \
+docker run -d --name test-job-0 \
   --network NOSANA_GATEWAY \
   --label com.nosana.job=test-job \
   --label com.nosana.op=shell \
+  --label com.nosana.opIndex=0 \
   alpine:3.20 sleep infinity
 ```
 
@@ -205,7 +229,8 @@ Write a test key:
 
 ```sh
 mkdir -p ~/.nosana/ssh/keys
-install -m 600 /dev/stdin ~/.nosana/ssh/keys/nosana-test-job.authorized_keys < ~/.ssh/id_ed25519.pub
+install -m 600 /dev/null ~/.nosana/ssh/keys/nosana-test-job.authorized_keys
+printf 'restrict,pty %s\n' "$(cat ~/.ssh/id_ed25519.pub)" > ~/.nosana/ssh/keys/nosana-test-job.authorized_keys
 ```
 
 Start the gateway:
@@ -215,7 +240,7 @@ docker run --rm --name nosana-ssh-gateway \
   --network NOSANA_GATEWAY \
   -e RUNTIME=docker \
   -e DOCKER_HOST=unix:///var/run/docker.sock \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v ~/.nosana/ssh:/nosana-ssh \
   nosana/ssh-gateway:local
 ```
