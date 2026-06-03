@@ -6,6 +6,15 @@
 set -eu
 
 selector="${SSH_ORIGINAL_COMMAND:-}"
+ssh_connection="${SSH_CONNECTION:-}"
+source_ip="${ssh_connection%% *}"
+if [ "$source_ip" = "$ssh_connection" ]; then
+  source_ip="unknown"
+fi
+
+case "$source_ip" in
+  *[!A-Za-z0-9:._-]*|"") source_ip="unknown" ;;
+esac
 
 # Reject obviously unsafe selectors early for a clean error; nosana-attach
 # re-validates as the real security boundary.
@@ -18,5 +27,4 @@ if [ -n "$selector" ]; then
   esac
 fi
 
-exec sudo -n /usr/local/bin/nosana-attach "$selector"
-
+exec sudo -n /usr/local/bin/nosana-attach "$selector" "$source_ip"

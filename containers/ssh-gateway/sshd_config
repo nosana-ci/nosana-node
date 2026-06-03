@@ -7,7 +7,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 AuthenticationMethods publickey
-AuthorizedKeysCommand /usr/local/bin/nosana-keys %u %k
+AuthorizedKeysCommand /usr/local/bin/nosana-keys %u %t %k
 AuthorizedKeysCommandUser root
 
 AllowUsers nosana-*

@@ -2,6 +2,8 @@
 set -eu
 
 user="${1:-}"
+key_type="${2:-}"
+key_blob="${3:-}"
 ssh_root="${NOSANA_SSH_ROOT:-/nosana-ssh}"
 case "$user" in
   nosana-*) ;;
@@ -12,6 +14,15 @@ keys_file="${ssh_root}/keys/${user}.authorized_keys"
 if [ ! -f "$keys_file" ]; then
   logger -t nosana-ssh "no authorized_keys for ${user}"
   exit 1
+fi
+
+if [ -n "$key_type" ] && [ -n "$key_blob" ]; then
+  fingerprint="$(printf '%s %s\n' "$key_type" "$key_blob" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}' || true)"
+  if [ -n "$fingerprint" ]; then
+    logger -t nosana-ssh "authorized key lookup user=${user} key=${fingerprint}"
+  else
+    logger -t nosana-ssh "authorized key lookup user=${user} key=unavailable"
+  fi
 fi
 
 cat "$keys_file"

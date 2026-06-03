@@ -12,18 +12,23 @@ runtime="${RUNTIME:-docker}"
 # cannot request access to another job's container.
 user="${SUDO_USER:-}"
 selector="${1:-}"
+source_ip="${2:-unknown}"
+
+case "$source_ip" in
+  *[!A-Za-z0-9:._-]*|"") source_ip="unknown" ;;
+esac
 
 case "$user" in
   nosana-*) job_id="${user#nosana-}" ;;
   *)
-    logger -t nosana-ssh "rejected non-nosana sudo user ${user}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} source=${source_ip} reason=non-nosana-user"
     exit 1
     ;;
 esac
 
 case "$job_id" in
   *[!A-Za-z0-9._:-]*|"")
-    logger -t nosana-ssh "rejected unsafe job id for ${user}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} source=${source_ip} reason=unsafe-job-id"
     exit 1
     ;;
 esac
@@ -31,7 +36,7 @@ esac
 case "$runtime" in
   docker|podman) ;;
   *)
-    logger -t nosana-ssh "unsupported runtime ${runtime}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} source=${source_ip} reason=unsupported-runtime runtime=${runtime}"
     exit 1
     ;;
 esac
@@ -39,7 +44,7 @@ esac
 if [ -n "$selector" ]; then
   case "$selector" in
     *[!A-Za-z0-9._:-]*)
-      logger -t nosana-ssh "rejected unsafe operation selector for ${user}: ${selector}"
+      logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} source=${source_ip} reason=unsafe-selector selector=${selector}"
       exit 1
       ;;
   esac
@@ -50,13 +55,13 @@ if [ -n "$selector" ]; then
     --filter "label=com.nosana.job=${job_id}" \
     --filter "label=com.nosana.op=${selector}" \
     --format '{{.ID}}' 2>&1)"; then
-    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id} operation ${selector}: ${container_ids}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} op=${selector} source=${source_ip} reason=query-failed error=${container_ids}"
     echo "Failed to query ${runtime} containers: ${container_ids}" >&2
     exit 1
   fi
 else
   if ! container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>&1)"; then
-    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id}: ${container_ids}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} source=${source_ip} reason=query-failed error=${container_ids}"
     echo "Failed to query ${runtime} containers: ${container_ids}" >&2
     exit 1
   fi
@@ -65,15 +70,15 @@ container_count="$(printf '%s\n' "$container_ids" | sed '/^$/d' | wc -l | tr -d 
 
 if [ "$container_count" = "0" ]; then
   if [ -n "$selector" ]; then
-    logger -t nosana-ssh "no running container found for job ${job_id} operation ${selector}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} op=${selector} source=${source_ip} reason=no-container"
   else
-    logger -t nosana-ssh "no running container found for job ${job_id}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} source=${source_ip} reason=no-container"
   fi
   exit 1
 fi
 
 if [ "$container_count" != "1" ]; then
-  logger -t nosana-ssh "multiple containers found for job ${job_id}; specify an operation id, for example: ssh ${user}@host <opId>"
+  logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} source=${source_ip} reason=multiple-containers"
   exit 1
 fi
 
@@ -81,7 +86,7 @@ container_id="$(printf '%s\n' "$container_ids" | sed '/^$/d' | head -n 1)"
 
 inspect_field() {
   if ! value="$("$runtime" inspect "$container_id" --format "$1" 2>&1)"; then
-    logger -t nosana-ssh "failed to inspect ${runtime} container ${container_id}: ${value}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} container=${container_id} source=${source_ip} reason=inspect-failed error=${value}"
     echo "Failed to inspect selected container." >&2
     exit 1
   fi
@@ -96,7 +101,7 @@ actual_running="$(inspect_field '{{ .State.Running }}')"
 
 case "$actual_op_index" in
   *[!0-9]*|"")
-    logger -t nosana-ssh "rejected container ${container_id} for ${user}: invalid op index ${actual_op_index}"
+    logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} container=${container_id} source=${source_ip} reason=invalid-op-index op_index=${actual_op_index}"
     exit 1
     ;;
 esac
@@ -106,11 +111,11 @@ if [ "$actual_job_label" != "$job_id" ] ||
   { [ -n "$selector" ] && [ "$actual_op_label" != "$selector" ]; } ||
   { [ "$actual_name" != "$expected_name" ] && [ "$actual_name" != "${expected_name#/}" ]; } ||
   [ "$actual_running" != "true" ]; then
-  logger -t nosana-ssh "rejected container ${container_id} for ${user}: metadata mismatch"
+  logger -t nosana-ssh "ssh attach rejected user=${user} job=${job_id} container=${container_id} source=${source_ip} reason=metadata-mismatch"
   exit 1
 fi
 
-logger -t nosana-ssh "connecting ${user} to container ${container_id}"
+logger -t nosana-ssh "ssh attach accepted user=${user} job=${job_id} op=${actual_op_label} op_index=${actual_op_index} container=${container_id} source=${source_ip}"
 
 if "$runtime" exec "$container_id" sh -lc 'command -v bash >/dev/null 2>&1'; then
   exec "$runtime" exec -it "$container_id" bash

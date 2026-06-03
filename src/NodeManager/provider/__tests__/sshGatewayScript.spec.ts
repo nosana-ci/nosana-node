@@ -30,6 +30,9 @@ describe("sshd_config", () => {
 
     expect(config).toContain("AuthenticationMethods publickey");
     expect(config).toContain(
+      "AuthorizedKeysCommand /usr/local/bin/nosana-keys %u %t %k"
+    );
+    expect(config).toContain(
       "HostKey /nosana-ssh/host-keys/ssh_host_ed25519_key"
     );
     expect(config).toContain(
@@ -55,7 +58,7 @@ describe("nosana-attach", () => {
     const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" });
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("multiple containers found");
+    expect(result.stderr).toContain("reason=multiple-containers");
   });
 
   it("uses the operation selector argument to attach", async () => {
@@ -75,7 +78,7 @@ describe("nosana-attach", () => {
     const result = runAttach(binDir, { SUDO_USER: "root" }, "web");
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("rejected non-nosana sudo user");
+    expect(result.stderr).toContain("reason=non-nosana-user");
   });
 
   it("rejects unsafe operation selectors", async () => {
@@ -86,7 +89,7 @@ describe("nosana-attach", () => {
     const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" }, "web;sh");
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("rejected unsafe operation selector");
+    expect(result.stderr).toContain("reason=unsafe-selector");
   });
 
   it("rejects containers whose inspected metadata does not match the job", async () => {
@@ -98,7 +101,7 @@ describe("nosana-attach", () => {
     const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" }, "web");
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("metadata mismatch");
+    expect(result.stderr).toContain("reason=metadata-mismatch");
   });
 });
 
@@ -123,6 +126,18 @@ describe("nosana-into-container", () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("EXEC:-it container-web sh");
+  });
+
+  it("forwards the SSH source address for audit logging", async () => {
+    const binDir = await createFakeRuntime({ psOutput: "container-web\n" });
+
+    const result = runForceCommand(binDir, {
+      SSH_ORIGINAL_COMMAND: "web",
+      SSH_CONNECTION: "203.0.113.10 60123 10.0.0.2 22",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("source=203.0.113.10");
   });
 });
 
