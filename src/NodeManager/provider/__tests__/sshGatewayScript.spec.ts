@@ -170,7 +170,7 @@ describe("nosana-sync-users", () => {
     const socketPath = path.join(socketRoot, "runtime.sock");
     await writeFile(socketPath, "");
     await mkdir(path.join(sshRoot, "keys"));
-    const binDir = await createFakeUserTools();
+    const binDir = await createFakeUserTools({ socketGid: "4242" });
 
     const result = spawnSync("sh", [syncUsersScript], {
       env: {
@@ -331,8 +331,25 @@ exit 1
   return binDir;
 }
 
-async function createFakeUserTools() {
+async function createFakeUserTools({
+  socketGid,
+}: {
+  socketGid?: string;
+} = {}) {
   const binDir = await mkdtemp(path.join(os.tmpdir(), "nosana-users-bin-"));
+
+  if (socketGid) {
+    await writeExecutable(
+      path.join(binDir, "stat"),
+      `#!/bin/sh
+if [ "$1" = "-c" ] && [ "$2" = "%g" ]; then
+  printf '%s\\n' '${socketGid}'
+  exit 0
+fi
+exit 1
+`
+    );
+  }
 
   await writeExecutable(
     path.join(binDir, "getent"),
