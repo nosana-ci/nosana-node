@@ -178,6 +178,14 @@ describe('NodeConfigs', () => {
         envDev[ENV_VAR_HOST_MANAGER_BASE_URL],
       );
     });
+
+    it('should return the singleton network when configs are read without options', async () => {
+      const { configs } = await import('../configs.js');
+
+      configs({ network: DEVNET });
+
+      expect(configs().network).toBe(DEVNET);
+    });
   });
 
   describe('startup without exceptions', () => {

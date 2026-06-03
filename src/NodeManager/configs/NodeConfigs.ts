@@ -9,8 +9,12 @@ export class NodeConfigs {
     this.options = options;
   }
 
+  getNetwork(): 'devnet' | 'mainnet' {
+    return this.options.network ?? 'mainnet';
+  }
+
   loadVariablesToEnv() {
-    const network = this.options.network ? this.options.network : 'mainnet';
+    const network = this.getNetwork();
     const env = network === 'mainnet' ? 'prd' : 'dev';
 
     const modulePath = dirname(fileURLToPath(import.meta.url));
