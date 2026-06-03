@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+user="${1:-}"
+case "$user" in
+  nosana-*) ;;
+  *) exit 1 ;;
+esac
+
+keys_file="/nosana-ssh/keys/${user}.authorized_keys"
+if [ ! -f "$keys_file" ]; then
+  logger -t nosana-ssh "no authorized_keys for ${user}"
+  exit 1
+fi
+
+cat "$keys_file"

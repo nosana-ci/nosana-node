@@ -1,0 +1,23 @@
+Port 22
+ListenAddress 0.0.0.0
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysCommand /usr/local/bin/nosana-keys %u %k
+AuthorizedKeysCommandUser root
+
+AllowTcpForwarding no
+X11Forwarding no
+AllowAgentForwarding no
+PermitTunnel no
+PermitTTY yes
+PermitRootLogin no
+PermitEmptyPasswords no
+
+LogLevel VERBOSE
+
+Match User nosana-*
+  ForceCommand /usr/local/bin/nosana-into-container

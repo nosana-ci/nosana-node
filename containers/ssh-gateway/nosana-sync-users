@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+sync_users() {
+  for keys_file in /nosana-ssh/keys/nosana-*.authorized_keys; do
+    [ -e "$keys_file" ] || continue
+    user="$(basename "$keys_file" .authorized_keys)"
+
+    case "$user" in
+      nosana-*) ;;
+      *) continue ;;
+    esac
+
+    if ! id "$user" >/dev/null 2>&1; then
+      adduser -D -H -s /bin/sh "$user" >/dev/null
+      passwd -l "$user" >/dev/null 2>&1 || true
+      logger -t nosana-ssh "created ssh user ${user}"
+    fi
+  done
+}
+
+if [ "${1:-}" = "--loop" ]; then
+  while true; do
+    sync_users
+    sleep 5
+  done
+fi
+
+sync_users

@@ -12,6 +12,11 @@ export type configType = {
     containerImage: string;
     nodeInternalHostName: string;
   };
+  sshGateway: {
+    enabled: boolean;
+    containerImage: string;
+    keysDir: string;
+  };
   api: {
     port: number;
   };
@@ -32,6 +37,14 @@ export const configs = (options?: { [key: string]: any }): configType => {
       serverPort: parseInt(loadConfigurationValue('FRP_SERVER_PORT')),
       containerImage: loadConfigurationValue('FRP_SERVER_IMAGE'),
       nodeInternalHostName: loadConfigurationValue('FRP_NODE_INTERNAL_HOSTNAME', "nosana-node"),
+    },
+    sshGateway: {
+      enabled: loadConfigurationValue('NOSANA_SSH_GATEWAY_ENABLED', 'false') === 'true',
+      containerImage: loadConfigurationValue(
+        'NOSANA_SSH_GATEWAY_IMAGE',
+        'registry.hub.docker.com/nosana/ssh-gateway:latest',
+      ),
+      keysDir: loadConfigurationValue('NOSANA_SSH_GATEWAY_KEYS_DIR', '/var/lib/nosana-ssh'),
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),
