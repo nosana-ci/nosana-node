@@ -22,4 +22,7 @@ RUN chmod 755 /usr/local/bin/nosana-keys \
 
 EXPOSE 22
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD nc -z 127.0.0.1 22 || exit 1
+
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

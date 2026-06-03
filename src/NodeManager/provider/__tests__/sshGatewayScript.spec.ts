@@ -24,6 +24,20 @@ const sshdConfig = path.resolve(
   "containers/ssh-gateway/sshd_config"
 );
 
+const dockerfile = path.resolve(
+  process.cwd(),
+  "containers/ssh-gateway/Dockerfile"
+);
+
+describe("ssh-gateway Dockerfile", () => {
+  it("healthchecks the sshd port", async () => {
+    const contents = await readFile(dockerfile, "utf8");
+
+    expect(contents).toContain("HEALTHCHECK");
+    expect(contents).toContain("nc -z 127.0.0.1 22");
+  });
+});
+
 describe("sshd_config", () => {
   it("disables forwarding and limits authentication abuse", async () => {
     const config = await readFile(sshdConfig, "utf8");
