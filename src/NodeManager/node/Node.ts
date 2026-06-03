@@ -28,7 +28,6 @@ import { pollForRun } from './utils/poll.js';
 import { configs } from '../configs/configs.js';
 import { TaskManagerRegistry } from './task/TaskManagerRegistry.js';
 import { StopReason, StopReasons } from './task/TaskManager.js';
-import { getSshGatewayKeyPaths } from '../provider/sshGateway.js';
 
 export class BasicNode {
   private apiHandler: ApiHandler;
@@ -68,10 +67,6 @@ export class BasicNode {
       this.containerOrchestration,
       this.repository,
       this.resourceManager,
-      getSshGatewayKeyPaths(
-        options.config ?? '~/.nosana/',
-        configs().sshGateway.keysDir,
-      ),
     );
 
     this.apiHandler = new ApiHandler(

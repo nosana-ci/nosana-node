@@ -13,7 +13,6 @@ docker run -it --rm \
   --name nosana-node \
   --network NOSANA_GATEWAY \
   --env APP_ENV=development \
-  --env NOSANA_HOST_CONFIG_PATH="${HOME}/.nosana" \
   -v "${HOME}"/.nosana/:/root/.nosana/ \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$(pwd)"/src:/nosana/src \

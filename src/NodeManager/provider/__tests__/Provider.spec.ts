@@ -29,7 +29,6 @@ vi.mock('../../configs/configs.js', () => ({
     sshGateway: {
       enabled: TEST_SSH_GATEWAY_ENABLED,
       containerImage: TEST_SSH_GATEWAY_IMAGE,
-      keysDir: '/tmp/nosana-ssh-test',
     },
   }),
 }));
@@ -126,6 +125,15 @@ describe('Provider', () => {
         inspect: vi.fn().mockResolvedValue({ State: { ExitCode: 0 } }),
       }),
       getContainersByName: vi.fn().mockResolvedValue([]),
+      getContainerByName: vi.fn().mockResolvedValue({
+        putArchive: vi.fn().mockResolvedValue(undefined),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockResolvedValue({
+            on: vi.fn(),
+            resume: vi.fn(),
+          }),
+        }),
+      }),
       getProtocol: vi.fn().mockReturnValue('socket'),
       name: 'docker',
       host: '/var/run/docker.sock',
@@ -134,6 +142,7 @@ describe('Provider', () => {
     mockRepository = {
       updateflowStateSecret: vi.fn(),
       getFlowSecret: vi.fn().mockReturnValue({}),
+      getFlows: vi.fn().mockReturnValue({}),
     };
 
     mockResourceManager = {
@@ -442,11 +451,6 @@ describe('Provider', () => {
             type: 'bind',
             name: '/var/run/docker.sock',
             dest: '/var/run/docker.sock',
-          },
-          {
-            type: 'bind',
-            name: '/tmp/nosana-ssh-test',
-            dest: '/nosana-ssh',
           },
         ],
       });

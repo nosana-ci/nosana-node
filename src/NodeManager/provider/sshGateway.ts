@@ -1,12 +1,12 @@
-import { mkdir, rm, chmod, writeFile } from "fs/promises";
-import os from "os";
-import path from "path";
+import { Readable } from "stream";
+import type { Container } from "dockerode";
 
 export const SSH_JOB_LABEL = "com.nosana.job";
 export const SSH_OP_LABEL = "com.nosana.op";
 export const SSH_OP_INDEX_LABEL = "com.nosana.opIndex";
 export const SSH_GATEWAY_CONTAINER_NAME = "nosana-ssh-gateway";
 export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
+export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
 export const SSH_GATEWAY_PORT = 22;
 
 const SSH_PUBLIC_KEY_PREFIXES = [
@@ -22,43 +22,8 @@ export function getSshUserForJob(jobId: string): string {
   return `nosana-${jobId}`;
 }
 
-export function getAuthorizedKeysPath(keysDir: string, jobId: string): string {
-  return path.join(
-    keysDir,
-    "keys",
-    `${getSshUserForJob(jobId)}.authorized_keys`
-  );
-}
-
-export function resolveHomePath(filePath: string): string {
-  if (filePath.startsWith("~")) {
-    return filePath.replace("~", os.homedir());
-  }
-
-  return filePath;
-}
-
-export function getSshKeysDirFromConfigPath(configPath: string): string {
-  return path.join(resolveHomePath(configPath), "ssh");
-}
-
-export function getSshGatewayKeyPaths(
-  configPath: string,
-  configuredKeysDir = "",
-  hostConfigPath = process.env.NOSANA_HOST_CONFIG_PATH
-): { keysDir: string; hostKeysDir: string } {
-  if (configuredKeysDir) {
-    const keysDir = resolveHomePath(configuredKeysDir);
-    return {
-      keysDir,
-      hostKeysDir: keysDir,
-    };
-  }
-
-  return {
-    keysDir: getSshKeysDirFromConfigPath(configPath),
-    hostKeysDir: getSshKeysDirFromConfigPath(hostConfigPath || configPath),
-  };
+export function getAuthorizedKeysFileName(jobId: string): string {
+  return `${getSshUserForJob(jobId)}.authorized_keys`;
 }
 
 export function extractSshPublicKeys(jobDefinition: unknown): string[] {
@@ -90,32 +55,49 @@ export function extractSshPublicKeys(jobDefinition: unknown): string[] {
   );
 }
 
-export async function writeSshAuthorizedKeys(
-  keysDir: string,
+/**
+ * Pushes a per-job authorized_keys file straight into the ssh gateway
+ * container filesystem over the runtime socket (the same channel the node
+ * already uses to manage containers). This avoids bind mounts and removes any
+ * need for the node to know about host filesystem paths.
+ */
+export async function pushSshAuthorizedKeys(
+  container: Container,
   jobId: string,
   keys: string[]
-): Promise<string | undefined> {
-  if (keys.length === 0) return undefined;
+): Promise<void> {
+  if (keys.length === 0) return;
 
-  await ensureSshKeysDirectory(keysDir);
-  const keysPath = getAuthorizedKeysPath(keysDir, jobId);
-  await writeFile(keysPath, `${keys.join("\n")}\n`, { mode: 0o600 });
-  await chmod(path.dirname(keysPath), 0o700).catch(() => undefined);
-  await chmod(keysPath, 0o600).catch(() => undefined);
-  return keysPath;
+  const fileName = getAuthorizedKeysFileName(jobId);
+  const content = Buffer.from(`${keys.join("\n")}\n`, "utf8");
+  const tar = createSingleFileTar(fileName, content, 0o600);
+
+  await container.putArchive(Readable.from(tar), {
+    path: SSH_GATEWAY_KEYS_DIR,
+  });
 }
 
-export async function ensureSshKeysDirectory(keysDir: string): Promise<void> {
-  await mkdir(path.join(keysDir, "keys"), { recursive: true, mode: 0o700 });
-  await chmod(keysDir, 0o700).catch(() => undefined);
-  await chmod(path.join(keysDir, "keys"), 0o700).catch(() => undefined);
-}
-
+/**
+ * Removes a per-job authorized_keys file from the gateway container.
+ */
 export async function removeSshAuthorizedKeys(
-  keysDir: string,
+  container: Container,
   jobId: string
 ): Promise<void> {
-  await rm(getAuthorizedKeysPath(keysDir, jobId), { force: true });
+  const target = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+
+  const exec = await container.exec({
+    Cmd: ["rm", "-f", target],
+    AttachStdout: true,
+    AttachStderr: true,
+  });
+
+  const stream = await exec.start({});
+  await new Promise<void>((resolve, reject) => {
+    stream.on("end", resolve);
+    stream.on("error", reject);
+    stream.resume();
+  });
 }
 
 export function createSshGatewayProxy(nodeId: string, serverAddr: string) {
@@ -144,4 +126,48 @@ function assertSafeJobId(jobId: string): void {
   if (!/^[A-Za-z0-9._:-]+$/.test(jobId)) {
     throw new Error(`Invalid job id for SSH access: ${jobId}`);
   }
+}
+
+/**
+ * Builds an in-memory POSIX ustar archive containing a single regular file.
+ * Used to ship small authorized_keys files into the gateway container via the
+ * runtime's putArchive endpoint without pulling in a tar dependency.
+ */
+export function createSingleFileTar(
+  name: string,
+  content: Buffer,
+  mode: number
+): Buffer {
+  const header = Buffer.alloc(512, 0);
+
+  const writeOctal = (value: number, offset: number, length: number) => {
+    // length includes the trailing NUL terminator.
+    const str = value.toString(8).padStart(length - 1, "0");
+    header.write(`${str}\0`, offset, length, "ascii");
+  };
+
+  header.write(name, 0, 100, "utf8"); // name
+  writeOctal(mode & 0o7777, 100, 8); // mode
+  writeOctal(0, 108, 8); // uid
+  writeOctal(0, 116, 8); // gid
+  writeOctal(content.length, 124, 12); // size
+  writeOctal(Math.floor(Date.now() / 1000), 136, 12); // mtime
+  header.write("        ", 148, 8, "ascii"); // checksum placeholder (8 spaces)
+  header.write("0", 156, 1, "ascii"); // typeflag: normal file
+  header.write("ustar", 257, 5, "ascii"); // magic
+  header.write("00", 263, 2, "ascii"); // version
+
+  let checksum = 0;
+  for (let i = 0; i < 512; i++) checksum += header[i];
+  // 6 octal digits, NUL, space.
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+
+  const paddedContentLength = Math.ceil(content.length / 512) * 512;
+  const body = Buffer.alloc(paddedContentLength, 0);
+  content.copy(body);
+
+  // Two zero-filled 512-byte blocks mark the end of the archive.
+  const trailer = Buffer.alloc(1024, 0);
+
+  return Buffer.concat([header, body, trailer]);
 }

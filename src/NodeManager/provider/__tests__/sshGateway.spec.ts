@@ -1,15 +1,13 @@
-import { mkdtemp, readFile, stat } from "fs/promises";
-import os from "os";
-import path from "path";
 import { describe, expect, it } from "vitest";
 
 import {
+  createSingleFileTar,
   createSshGatewayProxy,
   extractSshPublicKeys,
-  getAuthorizedKeysPath,
-  getSshGatewayKeyPaths,
+  getAuthorizedKeysFileName,
+  pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
-  writeSshAuthorizedKeys,
+  SSH_GATEWAY_KEYS_DIR,
 } from "../sshGateway.js";
 
 describe("sshGateway", () => {
@@ -31,48 +29,82 @@ describe("sshGateway", () => {
     expect(keys).toStrictEqual([publicKeyA, publicKeyB]);
   });
 
-  it("writes and removes per-job authorized_keys files", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-"));
-    const keysPath = await writeSshAuthorizedKeys(dir, "test-job", [
-      publicKeyA,
-      publicKeyB,
-    ]);
-
-    expect(keysPath).toBe(getAuthorizedKeysPath(dir, "test-job"));
-    await expect(readFile(keysPath!, "utf8")).resolves.toBe(
-      `${publicKeyA}\n${publicKeyB}\n`
+  it("derives the per-job authorized_keys file name", () => {
+    expect(getAuthorizedKeysFileName("test-job")).toBe(
+      "nosana-test-job.authorized_keys"
     );
-
-    const keysStat = await stat(keysPath!);
-    expect(keysStat.mode & 0o777).toBe(0o600);
-
-    await removeSshAuthorizedKeys(dir, "test-job");
-    await expect(stat(keysPath!)).rejects.toThrow();
   });
 
-  it("uses the node config path for SSH keys by default", () => {
-    expect(getSshGatewayKeyPaths("/home/alice/.nosana")).toStrictEqual({
-      keysDir: "/home/alice/.nosana/ssh",
-      hostKeysDir: "/home/alice/.nosana/ssh",
-    });
+  it("pushes a tar with the per-job authorized_keys file into the gateway", async () => {
+    let captured: { stream: unknown; options: unknown } | undefined;
+    const container = {
+      putArchive: async (stream: unknown, options: unknown) => {
+        captured = { stream, options };
+      },
+    } as any;
+
+    await pushSshAuthorizedKeys(container, "test-job", [publicKeyA, publicKeyB]);
+
+    expect(captured?.options).toStrictEqual({ path: SSH_GATEWAY_KEYS_DIR });
+
+    const tar = await streamToBuffer(captured!.stream as NodeJS.ReadableStream);
+    const fileName = readTarFileName(tar);
+    const content = readTarFileContent(tar);
+    expect(fileName).toBe("nosana-test-job.authorized_keys");
+    expect(content).toBe(`${publicKeyA}\n${publicKeyB}\n`);
   });
 
-  it("uses the host config path for the gateway mount when provided", () => {
-    expect(
-      getSshGatewayKeyPaths("/root/.nosana", "", "/home/alice/.nosana")
-    ).toStrictEqual({
-      keysDir: "/root/.nosana/ssh",
-      hostKeysDir: "/home/alice/.nosana/ssh",
-    });
+  it("does not push anything when there are no keys", async () => {
+    let called = false;
+    const container = {
+      putArchive: async () => {
+        called = true;
+      },
+    } as any;
+
+    await pushSshAuthorizedKeys(container, "test-job", []);
+    expect(called).toBe(false);
   });
 
-  it("lets NOSANA_SSH_GATEWAY_KEYS_DIR override config-derived SSH paths", () => {
-    expect(
-      getSshGatewayKeyPaths("/root/.nosana", "/var/lib/nosana-ssh")
-    ).toStrictEqual({
-      keysDir: "/var/lib/nosana-ssh",
-      hostKeysDir: "/var/lib/nosana-ssh",
-    });
+  it("removes the per-job authorized_keys file via exec", async () => {
+    let cmd: string[] | undefined;
+    const container = {
+      exec: async ({ Cmd }: { Cmd: string[] }) => {
+        cmd = Cmd;
+        return {
+          start: async () => {
+            const { Readable } = await import("stream");
+            return Readable.from([]);
+          },
+        };
+      },
+    } as any;
+
+    await removeSshAuthorizedKeys(container, "test-job");
+    expect(cmd).toStrictEqual([
+      "rm",
+      "-f",
+      `${SSH_GATEWAY_KEYS_DIR}/nosana-test-job.authorized_keys`,
+    ]);
+  });
+
+  it("builds a valid single-file ustar archive", () => {
+    const content = Buffer.from("hello\n", "utf8");
+    const tar = createSingleFileTar("file.txt", content, 0o600);
+
+    // header + one content block + 1024-byte trailer
+    expect(tar.length).toBe(512 + 512 + 1024);
+    expect(readTarFileName(tar)).toBe("file.txt");
+    expect(tar.toString("ascii", 257, 262)).toBe("ustar");
+    expect(readTarFileContent(tar)).toBe("hello\n");
+
+    // checksum must match the recomputed value (with placeholder spaces)
+    const stored = parseInt(tar.toString("ascii", 148, 154).trim(), 8);
+    const header = Buffer.from(tar.subarray(0, 512));
+    header.write("        ", 148, 8, "ascii");
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += header[i];
+    expect(stored).toBe(sum);
   });
 
   it("generates the tcpmux/httpconnect FRP proxy for SSH", () => {
@@ -88,3 +120,24 @@ describe("sshGateway", () => {
     });
   });
 });
+
+async function streamToBuffer(
+  stream: NodeJS.ReadableStream
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+function readTarFileName(tar: Buffer): string {
+  const raw = tar.toString("utf8", 0, 100);
+  const end = raw.indexOf("\0");
+  return end === -1 ? raw : raw.slice(0, end);
+}
+
+function readTarFileContent(tar: Buffer): string {
+  const size = parseInt(tar.toString("ascii", 124, 135).trim(), 8);
+  return tar.toString("utf8", 512, 512 + size);
+}

@@ -16,8 +16,6 @@ import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsT
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
 import { getSDK } from '../../../NodeManager/sdk/index.js';
 import { createLoggingProxy } from '../../../NodeManager/monitoring/proxy/loggingProxy.js';
-import { getSshGatewayKeyPaths } from '../../../NodeManager/provider/sshGateway.js';
-import { configs } from '../../../NodeManager/configs/configs.js';
 
 export async function runJob(
   jobDefinitionFile: string,
@@ -69,10 +67,6 @@ export async function runJob(
       containerOrchestration,
       repository,
       resourceManager,
-      getSshGatewayKeyPaths(
-        options.config ?? '~/.nosana/',
-        configs().sshGateway.keysDir,
-      ),
     );
 
     const logger = new ConsoleLogger(false);

@@ -31,43 +31,25 @@ import {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import {
   SSH_GATEWAY_CONTAINER_NAME,
-  SSH_GATEWAY_MOUNT_PATH,
   SSH_GATEWAY_PORT,
   SSH_JOB_LABEL,
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
   createSshGatewayProxy,
-  ensureSshKeysDirectory,
   extractSshPublicKeys,
-  getSshGatewayKeyPaths,
+  pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
-  writeSshAuthorizedKeys,
 } from './sshGateway.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
-  private readonly sshGatewayKeysDir: string;
-  private readonly sshGatewayHostKeysDir: string;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
     private resourceManager: ResourceManager,
-    sshGatewayPaths: {
-      keysDir?: string;
-      hostKeysDir?: string;
-    } = {},
   ) {
-    const defaultSshGatewayPaths = getSshGatewayKeyPaths(
-      '~/.nosana/',
-      configs().sshGateway.keysDir,
-    );
-    this.sshGatewayKeysDir =
-      sshGatewayPaths.keysDir || defaultSshGatewayPaths.keysDir;
-    this.sshGatewayHostKeysDir =
-      sshGatewayPaths.hostKeysDir || defaultSshGatewayPaths.hostKeysDir;
-
     applyLoggingProxyToClass(this);
   }
 
@@ -224,12 +206,51 @@ export class Provider {
     const keys = extractSshPublicKeys(flow.jobDefinition);
     if (keys.length === 0) return;
 
-    await writeSshAuthorizedKeys(this.sshGatewayKeysDir, flow.id, keys);
+    await this.ensureSshGatewayContainer();
+
+    const container = await this.containerOrchestration.getContainerByName(
+      SSH_GATEWAY_CONTAINER_NAME,
+    );
+    if (!container) {
+      throw new Error('SSH gateway container is not available');
+    }
+
+    await pushSshAuthorizedKeys(container, flow.id, keys);
   }
 
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
     if (!configs().sshGateway.enabled) return;
-    await removeSshAuthorizedKeys(this.sshGatewayKeysDir, jobId);
+
+    const container = await this.containerOrchestration.getContainerByName(
+      SSH_GATEWAY_CONTAINER_NAME,
+    );
+    if (!container) return;
+
+    await removeSshAuthorizedKeys(container, jobId);
+  }
+
+  /**
+   * Re-pushes the authorized_keys for every active job that requests SSH
+   * access. Called after the gateway container is (re)created so a restarted,
+   * stateless gateway converges back to the correct set of keys without any
+   * persistent storage.
+   */
+  private async repushAllSshAuthorizedKeys(): Promise<void> {
+    const container = await this.containerOrchestration.getContainerByName(
+      SSH_GATEWAY_CONTAINER_NAME,
+    );
+    if (!container) return;
+
+    const flows = this.repository.getFlows();
+    for (const flow of Object.values(flows)) {
+      const keys = extractSshPublicKeys(flow.jobDefinition);
+      if (keys.length === 0) continue;
+      try {
+        await pushSshAuthorizedKeys(container, flow.id, keys);
+      } catch (error) {
+        // Best effort: one failing job should not block the others.
+      }
+    }
   }
 
   private async ensureSshGatewayContainer(): Promise<void> {
@@ -245,8 +266,6 @@ export class Provider {
       runtime === 'podman'
         ? '/run/podman/podman.sock'
         : '/var/run/docker.sock';
-
-    await ensureSshKeysDirectory(this.sshGatewayKeysDir);
 
     await this.containerOrchestration.pullImage(
       this.sshGatewayImage,
@@ -281,17 +300,16 @@ export class Provider {
           name: socketPath,
           dest: socketDest,
         },
-        {
-          type: 'bind',
-          name: this.sshGatewayHostKeysDir,
-          dest: SSH_GATEWAY_MOUNT_PATH,
-        },
       ],
       labels: {
         'com.nosana.service': 'ssh-gateway',
         'com.nosana.port': SSH_GATEWAY_PORT.toString(),
       },
     });
+
+    // The gateway is stateless: keys live only inside its filesystem, so a
+    // freshly created container must be repopulated from active jobs.
+    await this.repushAllSshAuthorizedKeys();
   }
 
   async taskManagerContainerRunOperation(
