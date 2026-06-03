@@ -78,6 +78,38 @@ if [ "$container_count" != "1" ]; then
 fi
 
 container_id="$(printf '%s\n' "$container_ids" | sed '/^$/d' | head -n 1)"
+
+inspect_field() {
+  if ! value="$("$runtime" inspect "$container_id" --format "$1" 2>&1)"; then
+    logger -t nosana-ssh "failed to inspect ${runtime} container ${container_id}: ${value}"
+    echo "Failed to inspect selected container." >&2
+    exit 1
+  fi
+  printf '%s' "$value"
+}
+
+actual_job_label="$(inspect_field '{{ index .Config.Labels "com.nosana.job" }}')"
+actual_op_label="$(inspect_field '{{ index .Config.Labels "com.nosana.op" }}')"
+actual_op_index="$(inspect_field '{{ index .Config.Labels "com.nosana.opIndex" }}')"
+actual_name="$(inspect_field '{{ .Name }}')"
+actual_running="$(inspect_field '{{ .State.Running }}')"
+
+case "$actual_op_index" in
+  *[!0-9]*|"")
+    logger -t nosana-ssh "rejected container ${container_id} for ${user}: invalid op index ${actual_op_index}"
+    exit 1
+    ;;
+esac
+
+expected_name="/${job_id}-${actual_op_index}"
+if [ "$actual_job_label" != "$job_id" ] ||
+  { [ -n "$selector" ] && [ "$actual_op_label" != "$selector" ]; } ||
+  { [ "$actual_name" != "$expected_name" ] && [ "$actual_name" != "${expected_name#/}" ]; } ||
+  [ "$actual_running" != "true" ]; then
+  logger -t nosana-ssh "rejected container ${container_id} for ${user}: metadata mismatch"
+  exit 1
+fi
+
 logger -t nosana-ssh "connecting ${user} to container ${container_id}"
 
 if "$runtime" exec "$container_id" sh -lc 'command -v bash >/dev/null 2>&1'; then

@@ -88,6 +88,18 @@ describe("nosana-attach", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("rejected unsafe operation selector");
   });
+
+  it("rejects containers whose inspected metadata does not match the job", async () => {
+    const binDir = await createFakeRuntime({
+      psOutput: "container-web\n",
+      inspectJobLabel: "other-job",
+    });
+
+    const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" }, "web");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("metadata mismatch");
+  });
 });
 
 describe("nosana-into-container", () => {
@@ -134,7 +146,21 @@ describe("nosana-sync-users", () => {
   });
 });
 
-async function createFakeRuntime({ psOutput }: { psOutput: string }) {
+async function createFakeRuntime({
+  psOutput,
+  inspectJobLabel = "test-job",
+  inspectOpLabel = "web",
+  inspectOpIndex = "0",
+  inspectName = "/test-job-0",
+  inspectRunning = "true",
+}: {
+  psOutput: string;
+  inspectJobLabel?: string;
+  inspectOpLabel?: string;
+  inspectOpIndex?: string;
+  inspectName?: string;
+  inspectRunning?: string;
+}) {
   const binDir = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-bin-"));
 
   await writeExecutable(
@@ -166,6 +192,18 @@ exec sh "$cmd" "$@"
     `#!/bin/sh
 if [ "$1" = "ps" ]; then
   printf '%s' '${psOutput}'
+  exit 0
+fi
+
+if [ "$1" = "inspect" ]; then
+  case "$4" in
+    *com.nosana.job*) printf '%s' '${inspectJobLabel}' ;;
+    *com.nosana.opIndex*) printf '%s' '${inspectOpIndex}' ;;
+    *com.nosana.op*) printf '%s' '${inspectOpLabel}' ;;
+    *.Name*) printf '%s' '${inspectName}' ;;
+    *.State.Running*) printf '%s' '${inspectRunning}' ;;
+    *) exit 1 ;;
+  esac
   exit 0
 fi
 
