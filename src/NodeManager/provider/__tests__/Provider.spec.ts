@@ -4,10 +4,13 @@ import type { Flow, Operation } from '@nosana/sdk';
 import { isOpExposed, getExposePorts } from '@nosana/sdk';
 import { generateProxies } from '../../utils/expose-util.js';
 import EventEmitter from 'events';
+import { SSH_GATEWAY_CONTAINER_NAME } from '../sshGateway.js';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
+const TEST_SSH_GATEWAY_IMAGE = 'test-ssh-gateway-image:latest';
+let TEST_SSH_GATEWAY_ENABLED = false;
 
 
 vi.mock('../../configs/configs.js', () => ({
@@ -16,6 +19,12 @@ vi.mock('../../configs/configs.js', () => ({
       serverAddr: TEST_SERVER_ADDRESS,
       serverPort: TEST_SERVER_PORT,
       containerImage: TEST_FRPC_IMAGE,
+      nodeInternalHostName: 'nosana-node',
+    },
+    sshGateway: {
+      enabled: TEST_SSH_GATEWAY_ENABLED,
+      containerImage: TEST_SSH_GATEWAY_IMAGE,
+      keysDir: '/tmp/nosana-ssh-test',
     },
   }),
 }));
@@ -83,6 +92,7 @@ describe('Provider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    TEST_SSH_GATEWAY_ENABLED = false;
 
     mockContainerOrchestration = {
       pullImage: vi.fn().mockResolvedValue(undefined),
@@ -111,6 +121,9 @@ describe('Provider', () => {
         inspect: vi.fn().mockResolvedValue({ State: { ExitCode: 0 } }),
       }),
       getContainersByName: vi.fn().mockResolvedValue([]),
+      getProtocol: vi.fn().mockReturnValue('socket'),
+      name: 'docker',
+      host: '/var/run/docker.sock',
     };
 
     mockRepository = {
@@ -325,6 +338,30 @@ describe('Provider', () => {
     });
   });
 
+  describe('generateApiFrpcProxies', () => {
+    it('adds the SSH tcpmux/httpconnect proxy when SSH gateway is enabled', () => {
+      TEST_SSH_GATEWAY_ENABLED = true;
+
+      expect(provider.generateApiFrpcProxies(TEST_ADDRESS, TEST_API_PORT))
+        .toStrictEqual([
+          {
+            name: 'API-' + TEST_ADDRESS,
+            localIp: 'nosana-node',
+            localPorts: TEST_API_PORT,
+            customDomain: TEST_ADDRESS + '.' + TEST_SERVER_ADDRESS,
+          },
+          {
+            name: `ssh-gateway-${TEST_ADDRESS}`,
+            type: 'tcpmux',
+            multiplexer: 'httpconnect',
+            localIp: 'nosana-ssh-gateway',
+            localPort: 22,
+            customDomain: `${TEST_ADDRESS}-ssh.${TEST_SERVER_ADDRESS}`,
+          },
+        ]);
+    });
+  });
+
   describe('setUpReverseProxyApi', () => {
     const testAddress = TEST_ADDRESS;
 
@@ -375,6 +412,40 @@ describe('Provider', () => {
 
       expect(frpcContainerCall).toBeDefined();
       expect(frpcContainerCall[0]).toBe(TEST_FRPC_IMAGE);
+    });
+
+    it('should run SSH gateway without publishing a host port when enabled', async () => {
+      TEST_SSH_GATEWAY_ENABLED = true;
+      mockContainerOrchestration.doesContainerExist.mockResolvedValue(false);
+
+      await provider.setUpReverseProxyApi(testAddress, TEST_API_PORT);
+
+      const gatewayCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
+        (call: any[]) => call[0] === TEST_SSH_GATEWAY_IMAGE,
+      );
+
+      expect(gatewayCall).toBeDefined();
+      expect(gatewayCall[1]).toMatchObject({
+        name: SSH_GATEWAY_CONTAINER_NAME,
+        aliases: [SSH_GATEWAY_CONTAINER_NAME],
+        env: {
+          RUNTIME: 'docker',
+          DOCKER_HOST: 'unix:///var/run/docker.sock',
+        },
+        volumes: [
+          {
+            type: 'bind',
+            name: '/var/run/docker.sock',
+            dest: '/var/run/docker.sock',
+          },
+          {
+            type: 'bind',
+            name: '/tmp/nosana-ssh-test',
+            dest: '/nosana-ssh',
+          },
+        ],
+      });
+      expect(gatewayCall[1]).not.toHaveProperty('ports');
     });
   });
 
