@@ -451,8 +451,14 @@ describe('Provider', () => {
             type: 'bind',
             name: '/var/run/docker.sock',
             dest: '/var/run/docker.sock',
+            readonly: true,
           },
         ],
+        security: {
+          capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+          pidsLimit: 128,
+          memoryBytes: 256 * 1024 * 1024,
+        },
       });
       expect(gatewayCall[1]).not.toHaveProperty('ports');
     });

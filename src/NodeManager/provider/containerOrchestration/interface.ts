@@ -78,6 +78,12 @@ export type RunContainerArgs = {
   aliases?: string[] | undefined;
   runtime?: string;
   bind_network_to_container?: string;
+  security?: {
+    capDrop?: string[];
+    pidsLimit?: number;
+    memoryBytes?: number;
+    securityOpt?: string[];
+  };
 };
 
 export interface ContainerOrchestrationInterface {

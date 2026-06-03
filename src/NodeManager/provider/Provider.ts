@@ -44,6 +44,7 @@ import {
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
+  private readonly sshGatewayMemoryBytes = 256 * 1024 * 1024;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
@@ -299,8 +300,14 @@ export class Provider {
           type: 'bind',
           name: socketPath,
           dest: socketDest,
+          readonly: true,
         },
       ],
+      security: {
+        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+        pidsLimit: 128,
+        memoryBytes: this.sshGatewayMemoryBytes,
+      },
       labels: {
         'com.nosana.service': 'ssh-gateway',
         'com.nosana.port': SSH_GATEWAY_PORT.toString(),

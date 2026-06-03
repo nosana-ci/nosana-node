@@ -30,6 +30,7 @@ export function createDockerRunOptions(
     runtime,
     bind_network_to_container,
     labels,
+    security,
   }: RunContainerArgs,
   gpuOption: string,
 ): ContainerCreateOptions {
@@ -95,6 +96,10 @@ export function createDockerRunOptions(
       } : {}),
       RestartPolicy: parseRestartPolicy(restart_policy),
       ...(runtime ? { Runtime: runtime } : {}),
+      ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
+      ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
+      ...(security?.memoryBytes ? { Memory: security.memoryBytes } : {}),
+      ...(security?.securityOpt ? { SecurityOpt: security.securityOpt } : {}),
     },
   };
 }

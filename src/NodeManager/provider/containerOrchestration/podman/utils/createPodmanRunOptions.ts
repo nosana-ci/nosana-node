@@ -46,6 +46,7 @@ export function createPodmanRunOptions(
     entrypoint,
     restart_policy,
     labels,
+    security,
   } = args;
 
   const devices = gpu
@@ -95,5 +96,9 @@ export function createPodmanRunOptions(
     create_working_dir: true,
     cgroups_mode: 'enabled',
     work_dir,
+    ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
+    ...(security?.pidsLimit ? { pids_limit: security.pidsLimit } : {}),
+    ...(security?.memoryBytes ? { memory: security.memoryBytes } : {}),
+    ...(security?.securityOpt ? { security_opt: security.securityOpt } : {}),
   };
 }
