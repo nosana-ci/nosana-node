@@ -6,9 +6,12 @@ HostKey /etc/ssh/ssh_host_rsa_key
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
+AuthenticationMethods publickey
 AuthorizedKeysCommand /usr/local/bin/nosana-keys %u %k
 AuthorizedKeysCommandUser root
 
+AllowUsers nosana-*
+DisableForwarding yes
 AllowTcpForwarding no
 X11Forwarding no
 AllowAgentForwarding no
@@ -16,6 +19,12 @@ PermitTunnel no
 PermitTTY yes
 PermitRootLogin no
 PermitEmptyPasswords no
+PermitUserEnvironment no
+PermitUserRC no
+LoginGraceTime 30
+MaxAuthTries 3
+MaxStartups 10:30:30
+MaxSessions 2
 
 LogLevel VERBOSE
 

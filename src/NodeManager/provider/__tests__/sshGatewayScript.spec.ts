@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, writeFile } from "fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -18,6 +18,27 @@ const syncUsersScript = path.resolve(
   process.cwd(),
   "containers/ssh-gateway/nosana-sync-users"
 );
+
+const sshdConfig = path.resolve(
+  process.cwd(),
+  "containers/ssh-gateway/sshd_config"
+);
+
+describe("sshd_config", () => {
+  it("disables forwarding and limits authentication abuse", async () => {
+    const config = await readFile(sshdConfig, "utf8");
+
+    expect(config).toContain("AuthenticationMethods publickey");
+    expect(config).toContain("AllowUsers nosana-*");
+    expect(config).toContain("DisableForwarding yes");
+    expect(config).toContain("PermitUserEnvironment no");
+    expect(config).toContain("PermitUserRC no");
+    expect(config).toContain("LoginGraceTime 30");
+    expect(config).toContain("MaxAuthTries 3");
+    expect(config).toContain("MaxStartups 10:30:30");
+    expect(config).toContain("MaxSessions 2");
+  });
+});
 
 describe("nosana-attach", () => {
   it("requires an operation selector when a job has multiple containers", async () => {
