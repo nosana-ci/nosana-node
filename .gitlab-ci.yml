@@ -11,6 +11,11 @@ variables:
   DOCKERFILE_DIR: ./auto-update/
   CONTAINER_PLATFORMS: linux/amd64
   REG_REPOSITORY: nosana/nosana-node
+  # ssh-gateway image (built from containers/ssh-gateway)
+  SSH_GATEWAY_DIR: containers/ssh-gateway
+  SSH_GATEWAY_TEST: $CI_REGISTRY_IMAGE/ssh-gateway:$CI_COMMIT_SHA
+  SSH_GATEWAY_RELEASE: $CI_REGISTRY_IMAGE/ssh-gateway:$CI_COMMIT_TAG
+  SSH_GATEWAY_REG_REPOSITORY: nosana/ssh-gateway
 
 npm install:
   image: node:20.11.1
@@ -76,3 +81,52 @@ npm publish prod:
   when: manual
   rules:
     - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG != "latest"
+
+# --- ssh-gateway image -------------------------------------------------------
+# Built from containers/ssh-gateway and published independently of the node
+# image. Reuses the .docker job (dind + registry logins) from the shared
+# docker-container.yml template.
+
+ssh-gateway build:
+  stage: build
+  extends: .docker
+  script:
+    - docker context create ssh-gateway-build
+    - docker buildx create --use ssh-gateway-build
+    - docker buildx build
+        --push
+        --tag $SSH_GATEWAY_TEST
+        --platform $CONTAINER_PLATFORMS
+        $SSH_GATEWAY_DIR
+  rules:
+    # On branches/MRs only rebuild when the gateway sources change.
+    - if: $CI_MERGE_REQUEST_ID
+      changes:
+        - containers/ssh-gateway/**/*
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - containers/ssh-gateway/**/*
+    # On tags always build so the release tag exists.
+    - if: $CI_COMMIT_TAG
+
+ssh-gateway push:
+  stage: deploy
+  extends: .docker
+  script:
+    - docker buildx imagetools create $SSH_GATEWAY_TEST --tag $SSH_GATEWAY_RELEASE
+  rules:
+    - if: $CI_COMMIT_TAG
+
+ssh-gateway push reg:
+  stage: deploy
+  extends: .docker
+  script:
+    - docker buildx imagetools create $SSH_GATEWAY_TEST --tag $SSH_GATEWAY_REG_REPOSITORY:$CI_COMMIT_TAG
+  before_script:
+    - echo $REG_TOKEN | docker login -u $REG_USERNAME --password-stdin $REG_ENDPOINT
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  after_script:
+    - docker logout $REG_ENDPOINT
+    - docker logout $CI_REGISTRY
+  rules:
+    - if: $CI_COMMIT_TAG && $REG_USERNAME && $REG_TOKEN && $REG_ENDPOINT && $SSH_GATEWAY_REG_REPOSITORY

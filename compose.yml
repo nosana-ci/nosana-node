@@ -18,12 +18,13 @@ services:
         - action: rebuild
           path: package.json
     image: nosana_node:latest
+    environment:
+      - NOSANA_HOST_CONFIG_PATH=${HOME}/.nosana
     networks:
       - NOSANA_GATEWAY
     volumes:
-      - ~/.nosana/:/root/.nosana/
+      - ${HOME}/.nosana/:/root/.nosana/
       - /var/run/docker.sock:/etc/run/docker.sock
-      - /var/lib/nosana-ssh:/var/lib/nosana-ssh
 
 networks:
   NOSANA_GATEWAY:

@@ -1,7 +1,35 @@
 #!/bin/sh
 set -eu
 
+runtime="${RUNTIME:-docker}"
+case "$runtime" in
+  podman) runtime_sock="${RUNTIME_SOCK:-/run/podman/podman.sock}" ;;
+  *) runtime_sock="${RUNTIME_SOCK:-/var/run/docker.sock}" ;;
+esac
+
+# Resolve the group that owns the runtime socket so that ssh users can be
+# granted access to it. Without this the forced command (nosana-into-container)
+# cannot query the daemon and ssh logins fail with a misleading error.
+resolve_runtime_group() {
+  runtime_group=""
+  [ -S "$runtime_sock" ] || return 0
+
+  runtime_gid="$(stat -c '%g' "$runtime_sock" 2>/dev/null || echo '')"
+  [ -n "$runtime_gid" ] || return 0
+
+  runtime_group="$(getent group "$runtime_gid" | cut -d: -f1)"
+  if [ -z "$runtime_group" ]; then
+    runtime_group="nosana-runtime"
+    if ! getent group "$runtime_group" >/dev/null 2>&1; then
+      groupadd -g "$runtime_gid" "$runtime_group" >/dev/null 2>&1 \
+        || addgroup -g "$runtime_gid" "$runtime_group" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 sync_users() {
+  resolve_runtime_group
+
   for keys_file in /nosana-ssh/keys/nosana-*.authorized_keys; do
     [ -e "$keys_file" ] || continue
     user="$(basename "$keys_file" .authorized_keys)"
@@ -12,9 +40,36 @@ sync_users() {
     esac
 
     if ! id "$user" >/dev/null 2>&1; then
-      adduser -D -H -s /bin/sh "$user" >/dev/null
-      passwd -l "$user" >/dev/null 2>&1 || true
+      adduser -D -s /bin/sh "$user" >/dev/null
       logger -t nosana-ssh "created ssh user ${user}"
+    fi
+
+    # Ensure the home directory exists and is owned by the user. Without it sshd
+    # logs "Could not chdir to home directory ...: No such file or directory".
+    home_dir="$(getent passwd "$user" | cut -d: -f6)"
+    if [ -n "$home_dir" ] && [ ! -d "$home_dir" ]; then
+      mkdir -p "$home_dir"
+      chown "$user:$user" "$home_dir"
+      chmod 755 "$home_dir"
+      logger -t nosana-ssh "created home directory ${home_dir} for ${user}"
+    fi
+
+    # Disable password login without administratively locking the account.
+    # A locked account (password field starting with '!') makes OpenSSH reject
+    # the login before pubkey auth with "account is locked". Using '*' keeps
+    # password auth impossible while allowing public key authentication.
+    shadow_field="$(getent shadow "$user" 2>/dev/null | cut -d: -f2 || echo '')"
+    if [ "$shadow_field" != "*" ]; then
+      usermod -p '*' "$user" >/dev/null 2>&1 || true
+      logger -t nosana-ssh "disabled password login for ${user}"
+    fi
+
+    # Ensure the user can reach the runtime socket. Membership is idempotent so
+    # this also repairs accounts created before the group existed.
+    if [ -n "$runtime_group" ] && ! id -nG "$user" | tr ' ' '\n' | grep -qx "$runtime_group"; then
+      usermod -aG "$runtime_group" "$user" >/dev/null 2>&1 \
+        || addgroup "$user" "$runtime_group" >/dev/null 2>&1 || true
+      logger -t nosana-ssh "added ${user} to runtime group ${runtime_group}"
     fi
   done
 }

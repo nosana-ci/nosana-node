@@ -13,9 +13,9 @@ docker run -it --rm \
   --name nosana-node \
   --network NOSANA_GATEWAY \
   --env APP_ENV=development \
-  -v ~/.nosana/:/root/.nosana/ \
+  --env NOSANA_HOST_CONFIG_PATH="${HOME}/.nosana" \
+  -v "${HOME}"/.nosana/:/root/.nosana/ \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /var/lib/nosana-ssh:/var/lib/nosana-ssh \
   -v "$(pwd)"/src:/nosana/src \
   -v "$(pwd)"/package.json:/nosana/package.json \
   -v "$(pwd)"/tsconfig.json:/nosana/tsconfig.json \

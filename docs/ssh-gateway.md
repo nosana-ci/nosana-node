@@ -11,8 +11,17 @@ Hosts opt in with:
 ```sh
 NOSANA_SSH_GATEWAY_ENABLED=true
 NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:latest
-NOSANA_SSH_GATEWAY_KEYS_DIR=/var/lib/nosana-ssh
 ```
+
+By default, SSH keys are stored under the node config directory:
+
+```txt
+<config>/ssh
+```
+
+The `start` command's `--config` option defaults to `~/.nosana/`, so the default
+host path is `~/.nosana/ssh`. `NOSANA_SSH_GATEWAY_KEYS_DIR` can still override
+this for custom deployments.
 
 For local devnet runs, `.env.dev` points `NOSANA_SSH_GATEWAY_IMAGE` at
 `nosana/ssh-gateway:local`. `docker-run.sh` builds that image before starting
@@ -88,7 +97,7 @@ under `global`.
 At job start, the agent writes the authorized keys for the SSH user:
 
 ```txt
-/var/lib/nosana-ssh/keys/nosana-<jobId>.authorized_keys
+<config>/ssh/keys/nosana-<jobId>.authorized_keys
 ```
 
 The file is removed during job cleanup.
@@ -195,8 +204,8 @@ docker run -d --name nosana-ssh-test \
 Write a test key:
 
 ```sh
-sudo mkdir -p /var/lib/nosana-ssh/keys
-sudo install -m 600 /dev/stdin /var/lib/nosana-ssh/keys/nosana-test-job.authorized_keys < ~/.ssh/id_ed25519.pub
+mkdir -p ~/.nosana/ssh/keys
+install -m 600 /dev/stdin ~/.nosana/ssh/keys/nosana-test-job.authorized_keys < ~/.ssh/id_ed25519.pub
 ```
 
 Start the gateway:
@@ -207,7 +216,7 @@ docker run --rm --name nosana-ssh-gateway \
   -e RUNTIME=docker \
   -e DOCKER_HOST=unix:///var/run/docker.sock \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /var/lib/nosana-ssh:/nosana-ssh \
+  -v ~/.nosana/ssh:/nosana-ssh \
   nosana/ssh-gateway:local
 ```
 

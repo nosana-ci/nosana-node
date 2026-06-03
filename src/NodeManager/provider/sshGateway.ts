@@ -1,4 +1,5 @@
 import { mkdir, rm, chmod, writeFile } from "fs/promises";
+import os from "os";
 import path from "path";
 
 export const SSH_JOB_LABEL = "com.nosana.job";
@@ -27,6 +28,37 @@ export function getAuthorizedKeysPath(keysDir: string, jobId: string): string {
     "keys",
     `${getSshUserForJob(jobId)}.authorized_keys`
   );
+}
+
+export function resolveHomePath(filePath: string): string {
+  if (filePath.startsWith("~")) {
+    return filePath.replace("~", os.homedir());
+  }
+
+  return filePath;
+}
+
+export function getSshKeysDirFromConfigPath(configPath: string): string {
+  return path.join(resolveHomePath(configPath), "ssh");
+}
+
+export function getSshGatewayKeyPaths(
+  configPath: string,
+  configuredKeysDir = "",
+  hostConfigPath = process.env.NOSANA_HOST_CONFIG_PATH
+): { keysDir: string; hostKeysDir: string } {
+  if (configuredKeysDir) {
+    const keysDir = resolveHomePath(configuredKeysDir);
+    return {
+      keysDir,
+      hostKeysDir: keysDir,
+    };
+  }
+
+  return {
+    keysDir: getSshKeysDirFromConfigPath(configPath),
+    hostKeysDir: getSshKeysDirFromConfigPath(hostConfigPath || configPath),
+  };
 }
 
 export function extractSshPublicKeys(jobDefinition: unknown): string[] {

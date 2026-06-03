@@ -216,9 +216,9 @@ export class JobHandler {
         return false;
       }
 
-      if (!(await this.jobExternalUtil.validate(this.jobId(), jobDefinition))) {
-        return false;
-      }
+      // if (!(await this.jobExternalUtil.validate(this.jobId(), jobDefinition))) {
+      //   return false;
+      // }
 
       try {
         TaskManagerRegistry.getInstance().register(

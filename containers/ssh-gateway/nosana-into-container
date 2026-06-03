@@ -38,12 +38,20 @@ if [ -n "$selector" ]; then
 fi
 
 if [ -n "$selector" ]; then
-  container_ids="$("$runtime" ps \
+  if ! container_ids="$("$runtime" ps \
     --filter "label=com.nosana.job=${job_id}" \
     --filter "label=com.nosana.op=${selector}" \
-    --format '{{.ID}}' 2>/dev/null || true)"
+    --format '{{.ID}}' 2>&1)"; then
+    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id} operation ${selector}: ${container_ids}"
+    echo "Failed to query ${runtime} containers: ${container_ids}" >&2
+    exit 1
+  fi
 else
-  container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>/dev/null || true)"
+  if ! container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>&1)"; then
+    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id}: ${container_ids}"
+    echo "Failed to query ${runtime} containers: ${container_ids}" >&2
+    exit 1
+  fi
 fi
 container_count="$(printf '%s\n' "$container_ids" | sed '/^$/d' | wc -l | tr -d ' ')"
 

@@ -7,6 +7,7 @@ import {
   createSshGatewayProxy,
   extractSshPublicKeys,
   getAuthorizedKeysPath,
+  getSshGatewayKeyPaths,
   removeSshAuthorizedKeys,
   writeSshAuthorizedKeys,
 } from "../sshGateway.js";
@@ -47,6 +48,31 @@ describe("sshGateway", () => {
 
     await removeSshAuthorizedKeys(dir, "test-job");
     await expect(stat(keysPath!)).rejects.toThrow();
+  });
+
+  it("uses the node config path for SSH keys by default", () => {
+    expect(getSshGatewayKeyPaths("/home/alice/.nosana")).toStrictEqual({
+      keysDir: "/home/alice/.nosana/ssh",
+      hostKeysDir: "/home/alice/.nosana/ssh",
+    });
+  });
+
+  it("uses the host config path for the gateway mount when provided", () => {
+    expect(
+      getSshGatewayKeyPaths("/root/.nosana", "", "/home/alice/.nosana")
+    ).toStrictEqual({
+      keysDir: "/root/.nosana/ssh",
+      hostKeysDir: "/home/alice/.nosana/ssh",
+    });
+  });
+
+  it("lets NOSANA_SSH_GATEWAY_KEYS_DIR override config-derived SSH paths", () => {
+    expect(
+      getSshGatewayKeyPaths("/root/.nosana", "/var/lib/nosana-ssh")
+    ).toStrictEqual({
+      keysDir: "/var/lib/nosana-ssh",
+      hostKeysDir: "/var/lib/nosana-ssh",
+    });
   });
 
   it("generates the tcpmux/httpconnect FRP proxy for SSH", () => {

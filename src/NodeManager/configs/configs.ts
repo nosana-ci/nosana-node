@@ -44,7 +44,7 @@ export const configs = (options?: { [key: string]: any }): configType => {
         'NOSANA_SSH_GATEWAY_IMAGE',
         'registry.hub.docker.com/nosana/ssh-gateway:latest',
       ),
-      keysDir: loadConfigurationValue('NOSANA_SSH_GATEWAY_KEYS_DIR', '/var/lib/nosana-ssh'),
+      keysDir: loadConfigurationValue('NOSANA_SSH_GATEWAY_KEYS_DIR', ''),
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),

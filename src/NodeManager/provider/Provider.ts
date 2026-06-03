@@ -39,6 +39,7 @@ import {
   createSshGatewayProxy,
   ensureSshKeysDirectory,
   extractSshPublicKeys,
+  getSshGatewayKeyPaths,
   removeSshAuthorizedKeys,
   writeSshAuthorizedKeys,
 } from './sshGateway.js';
@@ -46,12 +47,27 @@ import {
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
+  private readonly sshGatewayKeysDir: string;
+  private readonly sshGatewayHostKeysDir: string;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
     private resourceManager: ResourceManager,
+    sshGatewayPaths: {
+      keysDir?: string;
+      hostKeysDir?: string;
+    } = {},
   ) {
+    const defaultSshGatewayPaths = getSshGatewayKeyPaths(
+      '~/.nosana/',
+      configs().sshGateway.keysDir,
+    );
+    this.sshGatewayKeysDir =
+      sshGatewayPaths.keysDir || defaultSshGatewayPaths.keysDir;
+    this.sshGatewayHostKeysDir =
+      sshGatewayPaths.hostKeysDir || defaultSshGatewayPaths.hostKeysDir;
+
     applyLoggingProxyToClass(this);
   }
 
@@ -208,12 +224,12 @@ export class Provider {
     const keys = extractSshPublicKeys(flow.jobDefinition);
     if (keys.length === 0) return;
 
-    await writeSshAuthorizedKeys(configs().sshGateway.keysDir, flow.id, keys);
+    await writeSshAuthorizedKeys(this.sshGatewayKeysDir, flow.id, keys);
   }
 
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
     if (!configs().sshGateway.enabled) return;
-    await removeSshAuthorizedKeys(configs().sshGateway.keysDir, jobId);
+    await removeSshAuthorizedKeys(this.sshGatewayKeysDir, jobId);
   }
 
   private async ensureSshGatewayContainer(): Promise<void> {
@@ -230,7 +246,7 @@ export class Provider {
         ? '/run/podman/podman.sock'
         : '/var/run/docker.sock';
 
-    await ensureSshKeysDirectory(configs().sshGateway.keysDir);
+    await ensureSshKeysDirectory(this.sshGatewayKeysDir);
 
     await this.containerOrchestration.pullImage(
       this.sshGatewayImage,
@@ -267,7 +283,7 @@ export class Provider {
         },
         {
           type: 'bind',
-          name: configs().sshGateway.keysDir,
+          name: this.sshGatewayHostKeysDir,
           dest: SSH_GATEWAY_MOUNT_PATH,
         },
       ],
