@@ -4,7 +4,12 @@ import type { Flow, Operation } from '@nosana/sdk';
 import { isOpExposed, getExposePorts } from '@nosana/sdk';
 import { generateProxies } from '../../utils/expose-util.js';
 import EventEmitter from 'events';
-import { SSH_GATEWAY_CONTAINER_NAME } from '../sshGateway.js';
+import {
+  SSH_GATEWAY_CONTAINER_NAME,
+  SSH_JOB_LABEL,
+  SSH_OP_INDEX_LABEL,
+  SSH_OP_LABEL,
+} from '../sshGateway.js';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
@@ -593,6 +598,29 @@ describe('Provider', () => {
           (call: any[]) => call[0] === TEST_FRPC_IMAGE,
         );
         expect(frpcContainerCall).toBeUndefined();
+      });
+
+      it('should label workload containers by job and operation', async () => {
+        const emitter = new EventEmitter();
+        const controller = new AbortController();
+
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          controller,
+          emitter,
+        );
+
+        const workloadCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === TEST_OP_CONTAINER_IMAGE,
+        );
+
+        expect(workloadCall).toBeDefined();
+        expect(workloadCall[1].labels).toStrictEqual({
+          [SSH_JOB_LABEL]: TEST_FLOW_ID,
+          [SSH_OP_LABEL]: TEST_OP_ID,
+          [SSH_OP_INDEX_LABEL]: '0',
+        });
       });
     });
   });

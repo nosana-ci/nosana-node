@@ -1,29 +1,174 @@
-# SSH Gateway Manual Test
+# SSH Gateway Access
 
-The node can expose SSH access to workload containers without requiring SSH inside
-the workload image. Set `NOSANA_SSH_GATEWAY_ENABLED=true` and point
-`NOSANA_SSH_GATEWAY_IMAGE` at a built/published image from `containers/ssh-gateway`.
-The agent does not publish an SSH port on the host; FRPC reaches the gateway as
-`nosana-ssh-gateway:22` on the shared `NOSANA_GATEWAY` container network.
+The SSH gateway lets a job poster open an interactive shell inside a running
+workload container without requiring the workload image to include `sshd`,
+`dropbear`, or any SSH setup.
 
-1. Start a test workload:
+## Enable Host Support
+
+Hosts opt in with:
 
 ```sh
-docker run -d --name nosana-ssh-test --label com.nosana.job=test-job alpine:3.20 sleep infinity
+NOSANA_SSH_GATEWAY_ENABLED=true
+NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:latest
+NOSANA_SSH_GATEWAY_KEYS_DIR=/var/lib/nosana-ssh
 ```
 
-2. Write a test public key:
+When enabled, the node agent starts one `nosana-ssh-gateway` support container.
+It does not publish an SSH port on the host. The existing FRPC container exposes
+the gateway through a `tcpmux/httpconnect` proxy and reaches it by container DNS:
+
+```txt
+nosana-ssh-gateway:22
+```
+
+The public SSH hostname is:
+
+```txt
+<node-id>-ssh.node.k8s.<env>.nos.ci
+```
+
+## Add SSH Keys To A Job
+
+The job poster adds public keys to the job definition. The preferred shape is:
+
+```json
+{
+  "version": "0.1",
+  "type": "container",
+  "ssh": {
+    "public_keys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop"
+    ]
+  },
+  "ops": [
+    {
+      "id": "web",
+      "type": "container/run",
+      "args": {
+        "image": "ubuntu:24.04",
+        "cmd": "sleep infinity"
+      }
+    }
+  ]
+}
+```
+
+For compatibility, the agent also accepts `ssh.authorized_keys`,
+`ssh.publicKeys`, `ssh.authorizedKeys`, top-level `ssh_public_keys`,
+`sshPublicKeys`, `authorized_keys`, `authorizedKeys`, and the same `ssh` object
+under `global`.
+
+At job start, the agent writes the authorized keys for the SSH user:
+
+```txt
+/var/lib/nosana-ssh/keys/nosana-<jobId>.authorized_keys
+```
+
+The file is removed during job cleanup.
+
+## Connect To A Job
+
+The SSH username is always:
+
+```txt
+nosana-<jobId>
+```
+
+For a job with one running `container/run` operation:
+
+```sh
+ssh nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci
+```
+
+The gateway authenticates the key, finds the workload container by:
+
+```txt
+com.nosana.job=<jobId>
+```
+
+and runs `bash`, falling back to `sh`.
+
+## Select An Operation In Multi-Container Jobs
+
+Each workload container is labeled with:
+
+```txt
+com.nosana.job=<jobId>
+com.nosana.op=<opId>
+com.nosana.opIndex=<index>
+```
+
+If a job has multiple running `container/run` operations, specify the operation
+ID as the SSH command. Use `-t` so OpenSSH allocates a TTY for the interactive
+shell:
+
+```sh
+ssh -t nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci web
+ssh -t nosana-<jobId>@<node-id>-ssh.node.k8s.<env>.nos.ci worker
+```
+
+For example:
+
+```json
+{
+  "version": "0.1",
+  "type": "container",
+  "ssh": {
+    "public_keys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop"
+    ]
+  },
+  "ops": [
+    {
+      "id": "web",
+      "type": "container/run",
+      "args": {
+        "image": "nginx:1.27"
+      }
+    },
+    {
+      "id": "worker",
+      "type": "container/run",
+      "args": {
+        "image": "ubuntu:24.04",
+        "cmd": "sleep infinity"
+      }
+    }
+  ]
+}
+```
+
+Connecting with `web` targets the container labeled `com.nosana.op=web`.
+Connecting with `worker` targets the container labeled `com.nosana.op=worker`.
+If no operation is supplied and multiple containers match the job, the gateway
+rejects the connection instead of guessing.
+
+## Local Smoke Test
+
+For local development, build the gateway image and run a labeled workload on the
+shared network:
+
+```sh
+docker build -t nosana/ssh-gateway:local containers/ssh-gateway
+docker network create NOSANA_GATEWAY || true
+docker run -d --name nosana-ssh-test \
+  --network NOSANA_GATEWAY \
+  --label com.nosana.job=test-job \
+  --label com.nosana.op=shell \
+  alpine:3.20 sleep infinity
+```
+
+Write a test key:
 
 ```sh
 sudo mkdir -p /var/lib/nosana-ssh/keys
 sudo install -m 600 /dev/stdin /var/lib/nosana-ssh/keys/nosana-test-job.authorized_keys < ~/.ssh/id_ed25519.pub
 ```
 
-3. Start the gateway on the same container network:
+Start the gateway:
 
 ```sh
-docker build -t nosana/ssh-gateway:local containers/ssh-gateway
-docker network create NOSANA_GATEWAY || true
 docker run --rm --name nosana-ssh-gateway \
   --network NOSANA_GATEWAY \
   -e RUNTIME=docker \
@@ -33,14 +178,6 @@ docker run --rm --name nosana-ssh-gateway \
   nosana/ssh-gateway:local
 ```
 
-4. For a local direct test only, publish port 22 to loopback or exec an SSH
-   client from another container on `NOSANA_GATEWAY`. Production access should use
-   the FRPC `tcpmux/httpconnect` hostname:
-
-```sh
-ssh nosana-test-job@<node-id>-ssh.node.k8s.<env>.nos.ci
-```
-
-The shell should land inside the workload container. Deleting
-`/var/lib/nosana-ssh/keys/nosana-test-job.authorized_keys` revokes new access
-after the gateway user sync loop observes the change.
+For local direct SSH testing only, publish port 22 to loopback or run an SSH
+client from another container on `NOSANA_GATEWAY`. Production access should go
+through the FRPC hostname above.

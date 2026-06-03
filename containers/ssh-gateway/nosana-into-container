@@ -3,6 +3,7 @@ set -eu
 
 runtime="${RUNTIME:-docker}"
 user="$(id -un)"
+selector="${SSH_ORIGINAL_COMMAND:-}"
 
 case "$user" in
   nosana-*) job_id="${user#nosana-}" ;;
@@ -27,16 +28,37 @@ case "$runtime" in
     ;;
 esac
 
-container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>/dev/null || true)"
+if [ -n "$selector" ]; then
+  case "$selector" in
+    *[!A-Za-z0-9._:-]*)
+      logger -t nosana-ssh "rejected unsafe operation selector for ${user}: ${selector}"
+      exit 1
+      ;;
+  esac
+fi
+
+if [ -n "$selector" ]; then
+  container_ids="$("$runtime" ps \
+    --filter "label=com.nosana.job=${job_id}" \
+    --filter "label=com.nosana.op=${selector}" \
+    --format '{{.ID}}' 2>/dev/null || true)"
+else
+  container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>/dev/null || true)"
+fi
 container_count="$(printf '%s\n' "$container_ids" | sed '/^$/d' | wc -l | tr -d ' ')"
 
 if [ "$container_count" = "0" ]; then
-  logger -t nosana-ssh "no running container found for job ${job_id}"
+  if [ -n "$selector" ]; then
+    logger -t nosana-ssh "no running container found for job ${job_id} operation ${selector}"
+  else
+    logger -t nosana-ssh "no running container found for job ${job_id}"
+  fi
   exit 1
 fi
 
 if [ "$container_count" != "1" ]; then
-  logger -t nosana-ssh "multiple containers found for job ${job_id}; using first match"
+  logger -t nosana-ssh "multiple containers found for job ${job_id}; specify an operation id, for example: ssh ${user}@host <opId>"
+  exit 1
 fi
 
 container_id="$(printf '%s\n' "$container_ids" | sed '/^$/d' | head -n 1)"

@@ -34,6 +34,8 @@ import {
   SSH_GATEWAY_MOUNT_PATH,
   SSH_GATEWAY_PORT,
   SSH_JOB_LABEL,
+  SSH_OP_INDEX_LABEL,
+  SSH_OP_LABEL,
   createSshGatewayProxy,
   ensureSshKeysDirectory,
   extractSshPublicKeys,
@@ -451,6 +453,8 @@ export class Provider {
           runtime: op.args.trusted_execution_env,
           labels: {
             [SSH_JOB_LABEL]: flow.id,
+            [SSH_OP_LABEL]: op.id,
+            [SSH_OP_INDEX_LABEL]: index.toString(),
           },
         };
 

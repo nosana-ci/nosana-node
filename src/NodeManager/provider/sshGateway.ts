@@ -2,6 +2,8 @@ import { mkdir, rm, chmod, writeFile } from "fs/promises";
 import path from "path";
 
 export const SSH_JOB_LABEL = "com.nosana.job";
+export const SSH_OP_LABEL = "com.nosana.op";
+export const SSH_OP_INDEX_LABEL = "com.nosana.opIndex";
 export const SSH_GATEWAY_CONTAINER_NAME = "nosana-ssh-gateway";
 export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
 export const SSH_GATEWAY_PORT = 22;
