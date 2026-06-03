@@ -9,6 +9,7 @@ export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
 export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
 export const SSH_GATEWAY_HOST_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/host-keys`;
 export const SSH_GATEWAY_PORT = 22;
+export const SSH_AUTHORIZED_KEY_OPTIONS = "restrict,pty";
 
 const MAX_SSH_PUBLIC_KEYS = 10;
 const MAX_SSH_PUBLIC_KEY_LINE_LENGTH = 8192;
@@ -83,7 +84,10 @@ export async function pushSshAuthorizedKeys(
   if (keys.length === 0) return;
 
   const fileName = getAuthorizedKeysFileName(jobId);
-  const content = Buffer.from(`${keys.join("\n")}\n`, "utf8");
+  const content = Buffer.from(
+    `${keys.map(formatAuthorizedKey).join("\n")}\n`,
+    "utf8"
+  );
   const tar = createSingleFileTar(fileName, content, 0o600);
 
   await container.putArchive(Readable.from(tar), {
@@ -142,6 +146,10 @@ function normalizeKeys(value: unknown): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+function formatAuthorizedKey(key: string): string {
+  return `${SSH_AUTHORIZED_KEY_OPTIONS} ${key}`;
 }
 
 function isValidSshPublicKey(key: string): boolean {

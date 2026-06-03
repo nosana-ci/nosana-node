@@ -7,6 +7,7 @@ import {
   getAuthorizedKeysFileName,
   pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
+  SSH_AUTHORIZED_KEY_OPTIONS,
   SSH_GATEWAY_KEYS_DIR,
 } from "../sshGateway.js";
 
@@ -81,7 +82,9 @@ describe("sshGateway", () => {
     const fileName = readTarFileName(tar);
     const content = readTarFileContent(tar);
     expect(fileName).toBe("nosana-test-job.authorized_keys");
-    expect(content).toBe(`${publicKeyA}\n${publicKeyB}\n`);
+    expect(content).toBe(
+      `${SSH_AUTHORIZED_KEY_OPTIONS} ${publicKeyA}\n${SSH_AUTHORIZED_KEY_OPTIONS} ${publicKeyB}\n`
+    );
   });
 
   it("does not push anything when there are no keys", async () => {
