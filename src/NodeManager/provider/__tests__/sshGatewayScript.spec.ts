@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, writeFile } from "fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -12,6 +12,11 @@ const attachScript = path.resolve(
 const forceCommandScript = path.resolve(
   process.cwd(),
   "containers/ssh-gateway/nosana-into-container"
+);
+
+const syncUsersScript = path.resolve(
+  process.cwd(),
+  "containers/ssh-gateway/nosana-sync-users"
 );
 
 describe("nosana-attach", () => {
@@ -82,6 +87,26 @@ describe("nosana-into-container", () => {
   });
 });
 
+describe("nosana-sync-users", () => {
+  it("removes stale dynamic ssh users after their key file is gone", async () => {
+    const sshRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-root-"));
+    await mkdir(path.join(sshRoot, "keys"));
+    const binDir = await createFakeUserTools();
+
+    const result = spawnSync("sh", [syncUsersScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        NOSANA_SSH_ROOT: sshRoot,
+      },
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("removed stale ssh user nosana-stale");
+  });
+});
+
 async function createFakeRuntime({ psOutput }: { psOutput: string }) {
   const binDir = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-bin-"));
 
@@ -127,6 +152,51 @@ if [ "$1" = "exec" ]; then
 fi
 
 exit 1
+`
+  );
+
+  return binDir;
+}
+
+async function createFakeUserTools() {
+  const binDir = await mkdtemp(path.join(os.tmpdir(), "nosana-users-bin-"));
+
+  await writeExecutable(
+    path.join(binDir, "getent"),
+    `#!/bin/sh
+if [ "$1" = "group" ]; then
+  exit 0
+fi
+if [ "$1" = "passwd" ]; then
+  printf '%s\\n' 'root:x:0:0:root:/root:/bin/sh'
+  printf '%s\\n' 'nosana-stale:x:1000:1000::/home/nosana-stale:/bin/sh'
+  exit 0
+fi
+exit 1
+`
+  );
+
+  await writeExecutable(
+    path.join(binDir, "pgrep"),
+    `#!/bin/sh
+exit 1
+`
+  );
+
+  await writeExecutable(
+    path.join(binDir, "deluser"),
+    `#!/bin/sh
+echo "DELUSER:$*"
+exit 0
+`
+  );
+
+  await writeExecutable(
+    path.join(binDir, "logger"),
+    `#!/bin/sh
+shift 2
+echo "$*"
+exit 0
 `
   );
 

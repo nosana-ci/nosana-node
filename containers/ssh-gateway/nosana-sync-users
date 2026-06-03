@@ -4,6 +4,7 @@ set -eu
 # Plain group used only as the target of the scoped sudo rule that lets ssh
 # users invoke nosana-attach. It grants no runtime/socket access by itself.
 SSH_GROUP="nosana-ssh"
+SSH_ROOT="${NOSANA_SSH_ROOT:-/nosana-ssh}"
 
 ensure_ssh_group() {
   getent group "$SSH_GROUP" >/dev/null 2>&1 && return 0
@@ -14,7 +15,7 @@ ensure_ssh_group() {
 sync_users() {
   ensure_ssh_group
 
-  for keys_file in /nosana-ssh/keys/nosana-*.authorized_keys; do
+  for keys_file in "${SSH_ROOT}"/keys/nosana-*.authorized_keys; do
     [ -e "$keys_file" ] || continue
     user="$(basename "$keys_file" .authorized_keys)"
 
@@ -56,6 +57,27 @@ sync_users() {
         || addgroup "$user" "$SSH_GROUP" >/dev/null 2>&1 || true
       logger -t nosana-ssh "added ${user} to ${SSH_GROUP}"
     fi
+  done
+
+  getent passwd | while IFS=: read -r user _; do
+    case "$user" in
+      nosana-*) ;;
+      *) continue ;;
+    esac
+
+    keys_file="${SSH_ROOT}/keys/${user}.authorized_keys"
+    if [ -e "$keys_file" ]; then
+      continue
+    fi
+
+    if pgrep -u "$user" >/dev/null 2>&1; then
+      logger -t nosana-ssh "retaining ${user}; active processes remain after key removal"
+      continue
+    fi
+
+    deluser --remove-home "$user" >/dev/null 2>&1 \
+      || deluser "$user" >/dev/null 2>&1 || true
+    logger -t nosana-ssh "removed stale ssh user ${user}"
   done
 }
 

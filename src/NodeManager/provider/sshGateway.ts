@@ -97,10 +97,18 @@ export async function removeSshAuthorizedKeys(
   container: Container,
   jobId: string
 ): Promise<void> {
+  const user = getSshUserForJob(jobId);
   const target = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
 
   const exec = await container.exec({
-    Cmd: ["rm", "-f", target],
+    Cmd: [
+      "sh",
+      "-c",
+      'set -e; rm -f "$1"; pkill -KILL -u "$2" 2>/dev/null || true',
+      "--",
+      target,
+      user,
+    ],
     AttachStdout: true,
     AttachStderr: true,
   });

@@ -96,7 +96,7 @@ describe("sshGateway", () => {
     expect(called).toBe(false);
   });
 
-  it("removes the per-job authorized_keys file via exec", async () => {
+  it("removes the per-job authorized_keys file and kills active sessions", async () => {
     let cmd: string[] | undefined;
     const container = {
       exec: async ({ Cmd }: { Cmd: string[] }) => {
@@ -112,9 +112,12 @@ describe("sshGateway", () => {
 
     await removeSshAuthorizedKeys(container, "test-job");
     expect(cmd).toStrictEqual([
-      "rm",
-      "-f",
+      "sh",
+      "-c",
+      'set -e; rm -f "$1"; pkill -KILL -u "$2" 2>/dev/null || true',
+      "--",
       `${SSH_GATEWAY_KEYS_DIR}/nosana-test-job.authorized_keys`,
+      "nosana-test-job",
     ]);
   });
 

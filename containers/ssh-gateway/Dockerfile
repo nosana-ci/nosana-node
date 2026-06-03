@@ -1,6 +1,6 @@
 FROM alpine:3.20
 
-RUN apk add --no-cache bash docker-cli openssh podman shadow sudo
+RUN apk add --no-cache bash docker-cli openssh podman procps shadow sudo
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY nosana-keys /usr/local/bin/nosana-keys

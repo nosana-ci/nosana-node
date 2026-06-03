@@ -2,12 +2,13 @@
 set -eu
 
 user="${1:-}"
+ssh_root="${NOSANA_SSH_ROOT:-/nosana-ssh}"
 case "$user" in
   nosana-*) ;;
   *) exit 1 ;;
 esac
 
-keys_file="/nosana-ssh/keys/${user}.authorized_keys"
+keys_file="${ssh_root}/keys/${user}.authorized_keys"
 if [ ! -f "$keys_file" ]; then
   logger -t nosana-ssh "no authorized_keys for ${user}"
   exit 1
