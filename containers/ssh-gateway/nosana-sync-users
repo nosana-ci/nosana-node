@@ -5,6 +5,30 @@ set -eu
 # users invoke nosana-attach. It grants no runtime/socket access by itself.
 SSH_GROUP="nosana-ssh"
 SSH_ROOT="${NOSANA_SSH_ROOT:-/nosana-ssh}"
+RUNTIME_SOCKETS="${NOSANA_RUNTIME_SOCKETS:-/var/run/docker.sock /run/podman/podman.sock}"
+
+# Reserve the gid that owns the mounted runtime socket with a placeholder group
+# that no ssh user ever joins. Without this, adduser's automatic gid allocation
+# can hand a dynamic ssh user a primary gid that happens to equal the socket's
+# gid, silently granting that user direct socket (root-equivalent) access. This
+# runs on every sync loop so a socket remount with a different gid self-heals
+# before any new dynamic ssh users are created.
+reserve_socket_gid() {
+  for sock in $RUNTIME_SOCKETS; do
+    if [ "${NOSANA_ALLOW_REGULAR_RUNTIME_SOCKET:-false}" = "true" ]; then
+      [ -e "$sock" ] || continue
+    else
+      [ -S "$sock" ] || continue
+    fi
+    gid="$(stat -c '%g' "$sock" 2>/dev/null || echo '')"
+    [ -n "$gid" ] || continue
+    [ "$gid" = "0" ] && continue
+    getent group "$gid" >/dev/null 2>&1 && continue
+    groupadd -g "$gid" "nosana-sock-${gid}" >/dev/null 2>&1 \
+      || addgroup -g "$gid" "nosana-sock-${gid}" >/dev/null 2>&1 || true
+    logger -t nosana-ssh "reserved runtime socket gid ${gid}"
+  done
+}
 
 ensure_ssh_group() {
   getent group "$SSH_GROUP" >/dev/null 2>&1 && return 0
@@ -13,6 +37,7 @@ ensure_ssh_group() {
 }
 
 sync_users() {
+  reserve_socket_gid
   ensure_ssh_group
 
   for keys_file in "${SSH_ROOT}"/keys/nosana-*.authorized_keys; do

@@ -156,6 +156,29 @@ describe("nosana-into-container", () => {
 });
 
 describe("nosana-sync-users", () => {
+  it("reserves runtime socket gids during each sync pass", async () => {
+    const sshRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-root-"));
+    const socketRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-sock-"));
+    const socketPath = path.join(socketRoot, "runtime.sock");
+    await writeFile(socketPath, "");
+    await mkdir(path.join(sshRoot, "keys"));
+    const binDir = await createFakeUserTools();
+
+    const result = spawnSync("sh", [syncUsersScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        NOSANA_ALLOW_REGULAR_RUNTIME_SOCKET: "true",
+        NOSANA_RUNTIME_SOCKETS: socketPath,
+        NOSANA_SSH_ROOT: sshRoot,
+      },
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("reserved runtime socket gid");
+  });
+
   it("removes stale dynamic ssh users after their key file is gone", async () => {
     const sshRoot = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-root-"));
     await mkdir(path.join(sshRoot, "keys"));
@@ -259,7 +282,10 @@ async function createFakeUserTools() {
     path.join(binDir, "getent"),
     `#!/bin/sh
 if [ "$1" = "group" ]; then
-  exit 0
+  if [ "$2" = "nosana-ssh" ]; then
+    exit 0
+  fi
+  exit 1
 fi
 if [ "$1" = "passwd" ]; then
   printf '%s\\n' 'root:x:0:0:root:/root:/bin/sh'
@@ -267,6 +293,20 @@ if [ "$1" = "passwd" ]; then
   exit 0
 fi
 exit 1
+`
+  );
+
+  await writeExecutable(
+    path.join(binDir, "groupadd"),
+    `#!/bin/sh
+exit 0
+`
+  );
+
+  await writeExecutable(
+    path.join(binDir, "addgroup"),
+    `#!/bin/sh
+  exit 0
 `
   );
 
