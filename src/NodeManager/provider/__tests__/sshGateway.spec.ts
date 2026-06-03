@@ -11,8 +11,10 @@ import {
 } from "../sshGateway.js";
 
 describe("sshGateway", () => {
-  const publicKeyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyA user-a";
-  const publicKeyB = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCTestKeyB user-b";
+  const publicKeyA =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a";
+  const publicKeyB =
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDQAjcAjRCK1yuJ7O9S23qk4eWzUJhI8GAZVZh5t3IyqfggfM0wLWie6FC4wmNuIfTrMAlRoAJqNQakXTdpKQOfeu5+mQ6isMgaU9EIu0O+xuelSwJS4xXmLb+Nbvc0awopJpPLvJ3+s0iKENJ7dzzRqOGWdROKC3rb7z9UL1A3GvLImXuRQesgjThXKmi7uUu8Fnv4A/vsWu8kGnBV8WeKZzvDv5p/rBJs6cvyyBATPpvgnCAYVUQcKAXVqHwJpZSAaHpyzjpcc73yw+D861l7mTV3s1dACTaiLF/6tdo6F4EdvxVCyuMiyTlcKv+YtuolPAcKRxBgNpyaM19VLb+v user-b";
 
   it("extracts SSH public keys from supported job definition fields", () => {
     const keys = extractSshPublicKeys({
@@ -27,6 +29,34 @@ describe("sshGateway", () => {
     });
 
     expect(keys).toStrictEqual([publicKeyA, publicKeyB]);
+  });
+
+  it("rejects malformed authorized_keys entries", () => {
+    const keys = extractSshPublicKeys({
+      ssh: {
+        public_keys: [
+          "no-port-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a",
+          "ssh-ed25519 not-base64 user-a",
+          "ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQABAAABAQDQAjcAjRCK1yuJ7O9S23qk4eWzUJhI8GAZVZh5t3IyqfggfM0wLWie6FC4wmNuIfTrMAlRoAJqNQakXTdpKQOfeu5+mQ6isMgaU9EIu0MgaU9EIu0O+xuelSwJS4xXmLb+Nbvc0awopJpPLvJ3+s0iKENJ7dzzRqOGWdROKC3rb7z9UL1A3GvLImXuRQesgjThXKmi7uUu8Fnv4A/vsWu8kGnBV8WeKZzvDv5p/rBJs6cvyyBATPpvgnCAYVUQcKAXVqHwJpZSAaHpyzjpcc73yw+D861l7mTV3s1dACTaiLF/6tdo6F4EdvxVCyuMiyTlcKv+YtuolPAcKRxBgNpyaM19VLb+v user-a",
+          "ssh-dss AAAAB3NzaC1kc3MAAACBAK user-a",
+          publicKeyA,
+        ],
+      },
+    });
+
+    expect(keys).toStrictEqual([publicKeyA]);
+  });
+
+  it("rejects oversized key sets", () => {
+    const keys = extractSshPublicKeys({
+      ssh: {
+        public_keys: Array.from({ length: 11 }, (_, index) =>
+          publicKeyA.replace("user-a", `user-${index}`)
+        ),
+      },
+    });
+
+    expect(keys).toStrictEqual([]);
   });
 
   it("derives the per-job authorized_keys file name", () => {

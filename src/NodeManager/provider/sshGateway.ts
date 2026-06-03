@@ -9,13 +9,18 @@ export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
 export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
 export const SSH_GATEWAY_PORT = 22;
 
-const SSH_PUBLIC_KEY_PREFIXES = [
-  "ssh-rsa",
+const MAX_SSH_PUBLIC_KEYS = 10;
+const MAX_SSH_PUBLIC_KEY_LINE_LENGTH = 8192;
+const MAX_SSH_PUBLIC_KEYS_BYTES = 64 * 1024;
+const SSH_PUBLIC_KEY_ALGORITHMS = new Set([
   "ssh-ed25519",
-  "ecdsa-sha2-",
-  "sk-ssh-",
-  "sk-ecdsa-",
-];
+  "ssh-rsa",
+  "ecdsa-sha2-nistp256",
+  "ecdsa-sha2-nistp384",
+  "ecdsa-sha2-nistp521",
+  "sk-ssh-ed25519@openssh.com",
+  "sk-ecdsa-sha2-nistp256@openssh.com",
+]);
 
 export function getSshUserForJob(jobId: string): string {
   assertSafeJobId(jobId);
@@ -43,16 +48,24 @@ export function extractSshPublicKeys(jobDefinition: unknown): string[] {
     definition?.global?.ssh?.publicKeys,
   ];
 
-  return Array.from(
+  const keys = Array.from(
     new Set(
       candidates
         .flatMap((value) => normalizeKeys(value))
         .map((key) => key.trim())
-        .filter((key) =>
-          SSH_PUBLIC_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
-        )
+        .filter(isValidSshPublicKey)
     )
   );
+
+  const totalBytes = keys.reduce((sum, key) => sum + Buffer.byteLength(key), 0);
+  if (
+    keys.length > MAX_SSH_PUBLIC_KEYS ||
+    totalBytes > MAX_SSH_PUBLIC_KEYS_BYTES
+  ) {
+    return [];
+  }
+
+  return keys;
 }
 
 /**
@@ -120,6 +133,49 @@ function normalizeKeys(value: unknown): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+function isValidSshPublicKey(key: string): boolean {
+  if (!key || key.length > MAX_SSH_PUBLIC_KEY_LINE_LENGTH) return false;
+
+  const parts = key.split(/\s+/);
+  if (parts.length < 2 || parts.length > 3) return false;
+
+  const [algorithm, encodedKey, comment] = parts;
+  if (!SSH_PUBLIC_KEY_ALGORITHMS.has(algorithm)) return false;
+  if (comment && /[\r\n]/.test(comment)) return false;
+
+  let decoded: Buffer;
+  try {
+    decoded = Buffer.from(encodedKey, "base64");
+  } catch {
+    return false;
+  }
+
+  if (decoded.length === 0 || decoded.toString("base64") !== encodedKey) {
+    return false;
+  }
+
+  const embeddedAlgorithm = readSshString(decoded, 0);
+  if (!embeddedAlgorithm || embeddedAlgorithm.value !== algorithm) return false;
+
+  return embeddedAlgorithm.nextOffset < decoded.length;
+}
+
+function readSshString(
+  buffer: Buffer,
+  offset: number
+): { value: string; nextOffset: number } | undefined {
+  if (offset + 4 > buffer.length) return undefined;
+  const length = buffer.readUInt32BE(offset);
+  const start = offset + 4;
+  const end = start + length;
+  if (length === 0 || end > buffer.length) return undefined;
+
+  return {
+    value: buffer.toString("ascii", start, end),
+    nextOffset: end,
+  };
 }
 
 function assertSafeJobId(jobId: string): void {
