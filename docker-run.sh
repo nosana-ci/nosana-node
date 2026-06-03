@@ -1,7 +1,9 @@
 #!/bin/bash
+set -e
 
-# Build the Docker image
+# Build the Docker images
 docker build -t nosana_node:latest --add-host=host.docker.internal:host-gateway -f Dockerfile .
+docker build -t nosana/ssh-gateway:local -f containers/ssh-gateway/Dockerfile containers/ssh-gateway
 
 # Create the network if it doesn't exist
 docker network create --driver bridge --subnet 192.168.101.0/24 --gateway 192.168.101.1 NOSANA_GATEWAY 2>/dev/null || true
@@ -13,9 +15,9 @@ docker run -it --rm \
   --env APP_ENV=development \
   -v ~/.nosana/:/root/.nosana/ \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/nosana-ssh:/var/lib/nosana-ssh \
   -v "$(pwd)"/src:/nosana/src \
   -v "$(pwd)"/package.json:/nosana/package.json \
   -v "$(pwd)"/tsconfig.json:/nosana/tsconfig.json \
   nosana_node:latest \
-  $@
-
+  "$@"

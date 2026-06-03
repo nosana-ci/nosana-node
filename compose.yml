@@ -23,6 +23,7 @@ services:
     volumes:
       - ~/.nosana/:/root/.nosana/
       - /var/run/docker.sock:/etc/run/docker.sock
+      - /var/lib/nosana-ssh:/var/lib/nosana-ssh
 
 networks:
   NOSANA_GATEWAY:

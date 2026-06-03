@@ -14,6 +14,16 @@ NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:latest
 NOSANA_SSH_GATEWAY_KEYS_DIR=/var/lib/nosana-ssh
 ```
 
+For local devnet runs, `.env.dev` points `NOSANA_SSH_GATEWAY_IMAGE` at
+`nosana/ssh-gateway:local`. `docker-run.sh` builds that image before starting
+the node, so you can test with:
+
+```sh
+npm run dev:start -- --network devnet
+```
+
+without publishing the gateway image first.
+
 When enabled, the node agent starts one `nosana-ssh-gateway` support container.
 It does not publish an SSH port on the host. The existing FRPC container exposes
 the gateway through a `tcpmux/httpconnect` proxy and reaches it by container DNS:

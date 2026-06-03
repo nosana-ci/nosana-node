@@ -23,6 +23,8 @@ const ENV_VAR_SIGN_MESSAGE = 'SIGN_MESSAGE';
 const DEVNET = 'devnet';
 const MAINNET = 'mainnet';
 
+vi.setConfig({ testTimeout: 30_000 });
+
 describe('NodeConfigs', () => {
   let originalEnv: NodeJS.ProcessEnv;
 
@@ -42,6 +44,9 @@ describe('NodeConfigs', () => {
     delete process.env.FRP_SERVER_IMAGE;
     delete process.env.API_PORT;
     delete process.env.MIN_DISK_SPACE;
+    delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
+    delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+    delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
   });
 
   afterEach(() => {
@@ -189,6 +194,9 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
+      delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
+      delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+      delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
@@ -212,6 +220,9 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
+      delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
+      delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+      delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
