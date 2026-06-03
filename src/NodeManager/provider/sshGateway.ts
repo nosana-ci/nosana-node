@@ -7,6 +7,7 @@ export const SSH_OP_INDEX_LABEL = "com.nosana.opIndex";
 export const SSH_GATEWAY_CONTAINER_NAME = "nosana-ssh-gateway";
 export const SSH_GATEWAY_MOUNT_PATH = "/nosana-ssh";
 export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
+export const SSH_GATEWAY_HOST_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/host-keys`;
 export const SSH_GATEWAY_PORT = 22;
 
 const MAX_SSH_PUBLIC_KEYS = 10;

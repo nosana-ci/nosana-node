@@ -29,6 +29,12 @@ describe("sshd_config", () => {
     const config = await readFile(sshdConfig, "utf8");
 
     expect(config).toContain("AuthenticationMethods publickey");
+    expect(config).toContain(
+      "HostKey /nosana-ssh/host-keys/ssh_host_ed25519_key"
+    );
+    expect(config).toContain(
+      "HostKey /nosana-ssh/host-keys/ssh_host_rsa_key"
+    );
     expect(config).toContain("AllowUsers nosana-*");
     expect(config).toContain("DisableForwarding yes");
     expect(config).toContain("PermitUserEnvironment no");

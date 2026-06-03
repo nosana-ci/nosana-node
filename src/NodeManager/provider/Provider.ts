@@ -31,6 +31,7 @@ import {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import {
   SSH_GATEWAY_CONTAINER_NAME,
+  SSH_GATEWAY_HOST_KEYS_DIR,
   SSH_GATEWAY_PORT,
   SSH_JOB_LABEL,
   SSH_OP_INDEX_LABEL,
@@ -301,6 +302,10 @@ export class Provider {
           name: socketPath,
           dest: socketDest,
           readonly: true,
+        },
+        {
+          name: `${SSH_GATEWAY_CONTAINER_NAME}-host-keys`,
+          dest: SSH_GATEWAY_HOST_KEYS_DIR,
         },
       ],
       security: {

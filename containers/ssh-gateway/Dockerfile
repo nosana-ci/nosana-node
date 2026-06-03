@@ -18,7 +18,7 @@ RUN chmod 755 /usr/local/bin/nosana-keys \
   && chmod 440 /etc/sudoers.d/nosana-ssh \
   && (groupadd nosana-ssh 2>/dev/null || addgroup nosana-ssh 2>/dev/null || true) \
   && visudo -cf /etc/sudoers.d/nosana-ssh \
-  && mkdir -p /nosana-ssh/keys /run/sshd
+  && mkdir -p /nosana-ssh/keys /nosana-ssh/host-keys /run/sshd
 
 EXPOSE 22
 

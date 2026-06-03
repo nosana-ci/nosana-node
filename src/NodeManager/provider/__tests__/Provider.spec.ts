@@ -6,6 +6,7 @@ import { generateProxies } from '../../utils/expose-util.js';
 import EventEmitter from 'events';
 import {
   SSH_GATEWAY_CONTAINER_NAME,
+  SSH_GATEWAY_HOST_KEYS_DIR,
   SSH_JOB_LABEL,
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
@@ -452,6 +453,10 @@ describe('Provider', () => {
             name: '/var/run/docker.sock',
             dest: '/var/run/docker.sock',
             readonly: true,
+          },
+          {
+            name: `${SSH_GATEWAY_CONTAINER_NAME}-host-keys`,
+            dest: SSH_GATEWAY_HOST_KEYS_DIR,
           },
         ],
         security: {
