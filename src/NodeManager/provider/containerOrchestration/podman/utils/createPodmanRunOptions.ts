@@ -45,6 +45,7 @@ export function createPodmanRunOptions(
     work_dir,
     entrypoint,
     restart_policy,
+    labels,
   } = args;
 
   const devices = gpu
@@ -61,11 +62,20 @@ export function createPodmanRunOptions(
     image,
     name,
     command: cmd,
-    volumes: volumes?.map((v) => {
+    labels,
+    volumes: volumes?.filter((v) => v.type !== 'bind').map((v) => {
       return {
         dest: v.dest,
         name: v.name,
         Options: v.readonly ? ['ro'] : [],
+      };
+    }),
+    mounts: volumes?.filter((v) => v.type === 'bind').map((v) => {
+      return {
+        type: 'bind',
+        source: v.name,
+        destination: v.dest,
+        options: v.readonly ? ['ro'] : [],
       };
     }),
     ...(entrypoint

@@ -28,7 +28,8 @@ export function createDockerRunOptions(
     aliases,
     restart_policy,
     runtime,
-    bind_network_to_container
+    bind_network_to_container,
+    labels,
   }: RunContainerArgs,
   gpuOption: string,
 ): ContainerCreateOptions {
@@ -60,6 +61,7 @@ export function createDockerRunOptions(
     Image: image,
     WorkingDir: work_dir,
     Entrypoint: entrypoint,
+    Labels: labels,
     ...(!bind_network_to_container ? {
       NetworkingConfig: {
         EndpointsConfig: {
@@ -74,10 +76,10 @@ export function createDockerRunOptions(
           'host.containers.internal:8.8.8.8',
         ]
       } : {}),
-      Mounts: volumes?.map(({ dest, name, readonly }) => ({
+      Mounts: volumes?.map(({ dest, name, readonly, type }) => ({
         Target: dest,
         Source: name,
-        Type: 'volume',
+        Type: type ?? 'volume',
         ReadOnly: readonly || false,
       })),
       NetworkMode: bind_network_to_container ? bind_network_to_container : 'bridge',

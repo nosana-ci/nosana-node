@@ -561,6 +561,7 @@ export default class TaskManager {
           status: this.status,
           startTime: Date.now(),
         });
+        await this.provider.prepareSshAccessForJob(flow);
         this.events.emit('flow:updated', {
           jobId: this.job,
           type: 'status:start',
@@ -687,6 +688,7 @@ export default class TaskManager {
         }
 
         await Promise.all(closingOperationPromises);
+        await this.provider.cleanupSshAccessForJob(flow.id);
       }
     })();
 

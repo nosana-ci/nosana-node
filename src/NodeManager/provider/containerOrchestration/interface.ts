@@ -68,7 +68,9 @@ export type RunContainerArgs = {
     dest: string;
     name: string;
     readonly?: boolean;
+    type?: 'volume' | 'bind';
   }>;
+  labels?: Record<string, string>;
   env?: { [key: string]: string };
   work_dir?: string;
   entrypoint?: string | string[];
@@ -80,6 +82,8 @@ export type RunContainerArgs = {
 
 export interface ContainerOrchestrationInterface {
   teeRuntime?: string;
+  name: string;
+  host: string;
   getConnection(): any;
 
   pullImage(

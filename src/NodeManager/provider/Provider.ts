@@ -29,9 +29,21 @@ import {
   generateUrlSecretObject,
 } from '../utils/expose-util.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
+import {
+  SSH_GATEWAY_CONTAINER_NAME,
+  SSH_GATEWAY_MOUNT_PATH,
+  SSH_GATEWAY_PORT,
+  SSH_JOB_LABEL,
+  createSshGatewayProxy,
+  ensureSshKeysDirectory,
+  extractSshPublicKeys,
+  removeSshAuthorizedKeys,
+  writeSshAuthorizedKeys,
+} from './sshGateway.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
+  private readonly sshGatewayImage = configs().sshGateway.containerImage;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
@@ -59,6 +71,14 @@ export class Provider {
         await this.containerOrchestration.doesContainerExist(frpc_name);
       if (doesFrpcExist) {
         await this.containerOrchestration.stopAndDeleteContainer(frpc_name);
+      }
+
+      if (configs().sshGateway.enabled) {
+        const doesSshGatewayExist =
+          await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
+        if (doesSshGatewayExist) {
+          await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
+        }
       }
 
       // check if network then delete
@@ -89,6 +109,8 @@ export class Provider {
 
       this.proxyStartupAbortController = new AbortController();
 
+      await this.ensureSshGatewayContainer();
+
       await this.containerOrchestration.pullImage(
         this.frpcImage,
         undefined,
@@ -111,12 +133,7 @@ export class Provider {
             FRP_SERVER_ADDR: configs().frp.serverAddr,
             FRP_SERVER_PORT: configs().frp.serverPort.toString(),
             FRP_PROXIES: JSON.stringify([
-              {
-                name: 'API-' + address,
-                localIp: nodeName,
-                localPorts: port.toString(),
-                customDomain: address + '.' + configs().frp.serverAddr,
-              },
+              ...this.generateApiFrpcProxies(address, port, nodeName),
             ]),
           },
           volumes: [
@@ -143,12 +160,7 @@ export class Provider {
               FRP_SERVER_ADDR: configs().frp.serverAddr,
               FRP_SERVER_PORT: configs().frp.serverPort.toString(),
               FRP_PROXIES: JSON.stringify([
-                {
-                  name: 'API-' + address,
-                  localIp: nodeName,
-                  localPorts: port.toString(),
-                  customDomain: address + '.' + configs().frp.serverAddr,
-                },
+                ...this.generateApiFrpcProxies(address, port, nodeName),
               ]),
             },
             volumes: [
@@ -165,6 +177,103 @@ export class Provider {
     }
     this.proxyStartupAbortController = undefined;
     return true;
+  }
+
+  public generateApiFrpcProxies(
+    address: string,
+    port: string,
+    nodeName = configs().frp.nodeInternalHostName,
+  ) {
+    const proxies: any[] = [
+      {
+        name: 'API-' + address,
+        localIp: nodeName,
+        localPorts: port.toString(),
+        customDomain: address + '.' + configs().frp.serverAddr,
+      },
+    ];
+
+    if (configs().sshGateway.enabled) {
+      proxies.push(createSshGatewayProxy(address, configs().frp.serverAddr));
+    }
+
+    return proxies;
+  }
+
+  public async prepareSshAccessForJob(flow: Flow): Promise<void> {
+    if (!configs().sshGateway.enabled) return;
+
+    const keys = extractSshPublicKeys(flow.jobDefinition);
+    if (keys.length === 0) return;
+
+    await writeSshAuthorizedKeys(configs().sshGateway.keysDir, flow.id, keys);
+  }
+
+  public async cleanupSshAccessForJob(jobId: string): Promise<void> {
+    if (!configs().sshGateway.enabled) return;
+    await removeSshAuthorizedKeys(configs().sshGateway.keysDir, jobId);
+  }
+
+  private async ensureSshGatewayContainer(): Promise<void> {
+    if (!configs().sshGateway.enabled) return;
+
+    if (this.containerOrchestration.getProtocol() !== 'socket') {
+      throw new Error('SSH gateway requires Docker/Podman socket access');
+    }
+
+    const runtime = this.containerOrchestration.name === 'podman' ? 'podman' : 'docker';
+    const socketPath = this.containerOrchestration.host;
+    const socketDest =
+      runtime === 'podman'
+        ? '/run/podman/podman.sock'
+        : '/var/run/docker.sock';
+
+    await ensureSshKeysDirectory(configs().sshGateway.keysDir);
+
+    await this.containerOrchestration.pullImage(
+      this.sshGatewayImage,
+      undefined,
+      this.proxyStartupAbortController,
+    );
+    this.resourceManager.images.setImage(this.sshGatewayImage);
+
+    const exists =
+      await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
+
+    if (exists) {
+      const exited =
+        await this.containerOrchestration.isContainerExited(SSH_GATEWAY_CONTAINER_NAME);
+      if (!exited) return;
+      await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
+    }
+
+    await this.containerOrchestration.runFlowContainer(this.sshGatewayImage, {
+      name: SSH_GATEWAY_CONTAINER_NAME,
+      restart_policy: 'on-failure',
+      aliases: [SSH_GATEWAY_CONTAINER_NAME],
+      env: {
+        RUNTIME: runtime,
+        DOCKER_HOST: `unix://${socketDest}`,
+        CONTAINER_HOST: `unix://${socketDest}`,
+        PODMAN_HOST: `unix://${socketDest}`,
+      },
+      volumes: [
+        {
+          type: 'bind',
+          name: socketPath,
+          dest: socketDest,
+        },
+        {
+          type: 'bind',
+          name: configs().sshGateway.keysDir,
+          dest: SSH_GATEWAY_MOUNT_PATH,
+        },
+      ],
+      labels: {
+        'com.nosana.service': 'ssh-gateway',
+        'com.nosana.port': SSH_GATEWAY_PORT.toString(),
+      },
+    });
   }
 
   async taskManagerContainerRunOperation(
@@ -339,7 +448,10 @@ export class Provider {
           volumes,
           aliases,
           restart_policy: op.args.restart_policy,
-          runtime: op.args.trusted_execution_env
+          runtime: op.args.trusted_execution_env,
+          labels: {
+            [SSH_JOB_LABEL]: flow.id,
+          },
         };
 
         if (op.args.trusted_execution_env) {
