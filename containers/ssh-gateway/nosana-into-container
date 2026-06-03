@@ -1,79 +1,22 @@
 #!/bin/sh
+# ForceCommand entrypoint, runs as the unprivileged dynamic SSH user. It holds
+# no container runtime access of its own: it only forwards the requested
+# operation selector to the root-owned helper through a tightly scoped sudo
+# rule. All privileged work (and re-validation) happens in nosana-attach.
 set -eu
 
-runtime="${RUNTIME:-docker}"
-user="$(id -un)"
 selector="${SSH_ORIGINAL_COMMAND:-}"
 
-case "$user" in
-  nosana-*) job_id="${user#nosana-}" ;;
-  *)
-    logger -t nosana-ssh "rejected non-nosana ssh user ${user}"
-    exit 1
-    ;;
-esac
-
-case "$job_id" in
-  *[!A-Za-z0-9._:-]*|"")
-    logger -t nosana-ssh "rejected unsafe job id for ${user}"
-    exit 1
-    ;;
-esac
-
-case "$runtime" in
-  docker|podman) ;;
-  *)
-    logger -t nosana-ssh "unsupported runtime ${runtime}"
-    exit 1
-    ;;
-esac
-
+# Reject obviously unsafe selectors early for a clean error; nosana-attach
+# re-validates as the real security boundary.
 if [ -n "$selector" ]; then
   case "$selector" in
     *[!A-Za-z0-9._:-]*)
-      logger -t nosana-ssh "rejected unsafe operation selector for ${user}: ${selector}"
+      echo "Invalid operation selector." >&2
       exit 1
       ;;
   esac
 fi
 
-if [ -n "$selector" ]; then
-  if ! container_ids="$("$runtime" ps \
-    --filter "label=com.nosana.job=${job_id}" \
-    --filter "label=com.nosana.op=${selector}" \
-    --format '{{.ID}}' 2>&1)"; then
-    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id} operation ${selector}: ${container_ids}"
-    echo "Failed to query ${runtime} containers: ${container_ids}" >&2
-    exit 1
-  fi
-else
-  if ! container_ids="$("$runtime" ps --filter "label=com.nosana.job=${job_id}" --format '{{.ID}}' 2>&1)"; then
-    logger -t nosana-ssh "failed to query ${runtime} for job ${job_id}: ${container_ids}"
-    echo "Failed to query ${runtime} containers: ${container_ids}" >&2
-    exit 1
-  fi
-fi
-container_count="$(printf '%s\n' "$container_ids" | sed '/^$/d' | wc -l | tr -d ' ')"
+exec sudo -n /usr/local/bin/nosana-attach "$selector"
 
-if [ "$container_count" = "0" ]; then
-  if [ -n "$selector" ]; then
-    logger -t nosana-ssh "no running container found for job ${job_id} operation ${selector}"
-  else
-    logger -t nosana-ssh "no running container found for job ${job_id}"
-  fi
-  exit 1
-fi
-
-if [ "$container_count" != "1" ]; then
-  logger -t nosana-ssh "multiple containers found for job ${job_id}; specify an operation id, for example: ssh ${user}@host <opId>"
-  exit 1
-fi
-
-container_id="$(printf '%s\n' "$container_ids" | sed '/^$/d' | head -n 1)"
-logger -t nosana-ssh "connecting ${user} to container ${container_id}"
-
-if "$runtime" exec "$container_id" sh -lc 'command -v bash >/dev/null 2>&1'; then
-  exec "$runtime" exec -it "$container_id" bash
-fi
-
-exec "$runtime" exec -it "$container_id" sh

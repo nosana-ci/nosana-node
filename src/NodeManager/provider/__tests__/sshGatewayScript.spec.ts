@@ -4,34 +4,46 @@ import path from "path";
 import { spawnSync } from "child_process";
 import { describe, expect, it } from "vitest";
 
-const scriptPath = path.resolve(
+const attachScript = path.resolve(
+  process.cwd(),
+  "containers/ssh-gateway/nosana-attach"
+);
+
+const forceCommandScript = path.resolve(
   process.cwd(),
   "containers/ssh-gateway/nosana-into-container"
 );
 
-describe("nosana-into-container", () => {
+describe("nosana-attach", () => {
   it("requires an operation selector when a job has multiple containers", async () => {
     const binDir = await createFakeRuntime({
       psOutput: "container-a\ncontainer-b\n",
     });
 
-    const result = runGatewayScript(binDir);
+    const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("multiple containers found");
   });
 
-  it("uses SSH_ORIGINAL_COMMAND as the operation selector", async () => {
+  it("uses the operation selector argument to attach", async () => {
     const binDir = await createFakeRuntime({
       psOutput: "container-web\n",
     });
 
-    const result = runGatewayScript(binDir, {
-      SSH_ORIGINAL_COMMAND: "web",
-    });
+    const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" }, "web");
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("EXEC:-it container-web sh");
+  });
+
+  it("derives the identity from SUDO_USER and rejects non-nosana callers", async () => {
+    const binDir = await createFakeRuntime({ psOutput: "container-web\n" });
+
+    const result = runAttach(binDir, { SUDO_USER: "root" }, "web");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("rejected non-nosana sudo user");
   });
 
   it("rejects unsafe operation selectors", async () => {
@@ -39,12 +51,34 @@ describe("nosana-into-container", () => {
       psOutput: "container-web\n",
     });
 
-    const result = runGatewayScript(binDir, {
+    const result = runAttach(binDir, { SUDO_USER: "nosana-test-job" }, "web;sh");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("rejected unsafe operation selector");
+  });
+});
+
+describe("nosana-into-container", () => {
+  it("rejects unsafe operation selectors before invoking sudo", async () => {
+    const binDir = await createFakeRuntime({ psOutput: "container-web\n" });
+
+    const result = runForceCommand(binDir, {
       SSH_ORIGINAL_COMMAND: "web;sh",
     });
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("rejected unsafe operation selector");
+    expect(result.stderr).toContain("Invalid operation selector.");
+  });
+
+  it("forwards the selector to nosana-attach via sudo", async () => {
+    const binDir = await createFakeRuntime({ psOutput: "container-web\n" });
+
+    const result = runForceCommand(binDir, {
+      SSH_ORIGINAL_COMMAND: "web",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("EXEC:-it container-web sh");
   });
 });
 
@@ -52,21 +86,26 @@ async function createFakeRuntime({ psOutput }: { psOutput: string }) {
   const binDir = await mkdtemp(path.join(os.tmpdir(), "nosana-ssh-bin-"));
 
   await writeExecutable(
-    path.join(binDir, "id"),
-    `#!/bin/sh
-if [ "$1" = "-un" ]; then
-  echo nosana-test-job
-  exit 0
-fi
-exec /usr/bin/id "$@"
-`
-  );
-
-  await writeExecutable(
     path.join(binDir, "logger"),
     `#!/bin/sh
 shift 2
 echo "$*" >&2
+`
+  );
+
+  // Stand in for sudo: it strips the leading -n flag, remaps the wrapper's
+  // hardcoded attach path to the real script under test, and preserves
+  // SUDO_USER so the helper can derive identity.
+  await writeExecutable(
+    path.join(binDir, "sudo"),
+    `#!/bin/sh
+while [ "$1" = "-n" ]; do shift; done
+cmd="$1"; shift
+if [ "$cmd" = "/usr/local/bin/nosana-attach" ]; then
+  cmd="\$ATTACH_SCRIPT"
+fi
+export SUDO_USER="\${SUDO_USER:-nosana-test-job}"
+exec sh "$cmd" "$@"
 `
   );
 
@@ -94,12 +133,32 @@ exit 1
   return binDir;
 }
 
-function runGatewayScript(binDir: string, env: Record<string, string> = {}) {
-  return spawnSync("sh", [scriptPath], {
+function runAttach(
+  binDir: string,
+  env: Record<string, string> = {},
+  selector?: string
+) {
+  const args =
+    selector === undefined ? [attachScript] : [attachScript, selector];
+  return spawnSync("sh", args, {
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH}`,
       RUNTIME: "docker",
+      ...env,
+    },
+    encoding: "utf8",
+  });
+}
+
+function runForceCommand(binDir: string, env: Record<string, string> = {}) {
+  return spawnSync("sh", [forceCommandScript], {
+    env: {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH}`,
+      RUNTIME: "docker",
+      SUDO_USER: "nosana-test-job",
+      ATTACH_SCRIPT: attachScript,
       ...env,
     },
     encoding: "utf8",

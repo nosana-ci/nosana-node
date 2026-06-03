@@ -1,0 +1,5 @@
+# Allow dynamic Nosana SSH users to run ONLY the root-owned attach helper, with
+# no password. This is the sole privileged capability granted to ssh logins;
+# they have no direct access to the container runtime socket.
+Defaults env_keep += "RUNTIME"
+%nosana-ssh ALL=(root) NOPASSWD: /usr/local/bin/nosana-attach

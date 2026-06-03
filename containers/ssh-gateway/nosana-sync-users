@@ -1,34 +1,18 @@
 #!/bin/sh
 set -eu
 
-runtime="${RUNTIME:-docker}"
-case "$runtime" in
-  podman) runtime_sock="${RUNTIME_SOCK:-/run/podman/podman.sock}" ;;
-  *) runtime_sock="${RUNTIME_SOCK:-/var/run/docker.sock}" ;;
-esac
+# Plain group used only as the target of the scoped sudo rule that lets ssh
+# users invoke nosana-attach. It grants no runtime/socket access by itself.
+SSH_GROUP="nosana-ssh"
 
-# Resolve the group that owns the runtime socket so that ssh users can be
-# granted access to it. Without this the forced command (nosana-into-container)
-# cannot query the daemon and ssh logins fail with a misleading error.
-resolve_runtime_group() {
-  runtime_group=""
-  [ -S "$runtime_sock" ] || return 0
-
-  runtime_gid="$(stat -c '%g' "$runtime_sock" 2>/dev/null || echo '')"
-  [ -n "$runtime_gid" ] || return 0
-
-  runtime_group="$(getent group "$runtime_gid" | cut -d: -f1)"
-  if [ -z "$runtime_group" ]; then
-    runtime_group="nosana-runtime"
-    if ! getent group "$runtime_group" >/dev/null 2>&1; then
-      groupadd -g "$runtime_gid" "$runtime_group" >/dev/null 2>&1 \
-        || addgroup -g "$runtime_gid" "$runtime_group" >/dev/null 2>&1 || true
-    fi
-  fi
+ensure_ssh_group() {
+  getent group "$SSH_GROUP" >/dev/null 2>&1 && return 0
+  groupadd "$SSH_GROUP" >/dev/null 2>&1 \
+    || addgroup "$SSH_GROUP" >/dev/null 2>&1 || true
 }
 
 sync_users() {
-  resolve_runtime_group
+  ensure_ssh_group
 
   for keys_file in /nosana-ssh/keys/nosana-*.authorized_keys; do
     [ -e "$keys_file" ] || continue
@@ -64,12 +48,13 @@ sync_users() {
       logger -t nosana-ssh "disabled password login for ${user}"
     fi
 
-    # Ensure the user can reach the runtime socket. Membership is idempotent so
-    # this also repairs accounts created before the group existed.
-    if [ -n "$runtime_group" ] && ! id -nG "$user" | tr ' ' '\n' | grep -qx "$runtime_group"; then
-      usermod -aG "$runtime_group" "$user" >/dev/null 2>&1 \
-        || addgroup "$user" "$runtime_group" >/dev/null 2>&1 || true
-      logger -t nosana-ssh "added ${user} to runtime group ${runtime_group}"
+    # Add to the sudo-target group. This grants no privilege on its own; the
+    # only thing it enables is invoking the root-owned nosana-attach helper via
+    # the scoped sudoers rule. SSH users never get direct runtime/socket access.
+    if ! id -nG "$user" | tr ' ' '\n' | grep -qx "$SSH_GROUP"; then
+      usermod -aG "$SSH_GROUP" "$user" >/dev/null 2>&1 \
+        || addgroup "$user" "$SSH_GROUP" >/dev/null 2>&1 || true
+      logger -t nosana-ssh "added ${user} to ${SSH_GROUP}"
     fi
   done
 }
