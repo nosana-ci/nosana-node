@@ -16,6 +16,9 @@ export type configType = {
     enabled: boolean;
     containerImage: string;
   };
+  webTerminal: {
+    enabled: boolean;
+  };
   api: {
     port: number;
   };
@@ -43,6 +46,11 @@ export const configs = (options?: { [key: string]: any }): configType => {
         'NOSANA_SSH_GATEWAY_IMAGE',
         'registry.hub.docker.com/nosana/ssh-gateway:latest',
       ),
+    },
+    webTerminal: {
+      enabled:
+        loadConfigurationValue('NOSANA_WEB_TERMINAL_ENABLED', 'false') ===
+        'true',
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),

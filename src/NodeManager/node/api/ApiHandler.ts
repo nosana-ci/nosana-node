@@ -29,6 +29,7 @@ import {
   postServiceStopRoute,
   wssLogRoute,
   wssStatusRoute,
+  wssTerminalRoute,
   getCurrentGroupStatusHandler,
   getGroupStatusHandler,
   getOperationsStatusHandler,
@@ -142,7 +143,13 @@ export class ApiHandler {
 
     this.wss.on('connection', (ws) => {
       let keepAliveInterval: NodeJS.Timeout;
+      let terminalActive = false;
       ws.on('message', async (message) => {
+        // Once a terminal session has taken over the socket, the terminal
+        // route owns all subsequent frames (stdin/resize), so skip the generic
+        // JSON dispatch for them.
+        if (terminalActive) return;
+
         try {
           const { path, header, body } = JSON.parse(message.toString());
 
@@ -174,6 +181,10 @@ export class ApiHandler {
                 body,
                 wssStatusRoute,
               );
+              break;
+            case '/terminal':
+              terminalActive = true;
+              await wssTerminalRoute(ws, this.provider, this.address, body);
               break;
             default:
               ws.close(3003, 'Invalid Path');

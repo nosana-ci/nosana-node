@@ -1,21 +1,21 @@
 import type { Client } from "@nosana/sdk";
 
-import { ApiHandler } from './node/api/ApiHandler.js';
-import { BasicNode } from './node/Node.js';
-import { createLoggingProxy } from './monitoring/proxy/loggingProxy.js';
-import { state } from './monitoring/state/NodeState.js';
-import { stateStreaming } from './monitoring/streaming/StateStreamer.js';
-import { log } from './monitoring/log/NodeLog.js';
-import { logStreaming } from './monitoring/streaming/LogStreamer.js';
-import { consoleLogging } from './monitoring/log/console/ConsoleLogger.js';
-import { validateCLIVersion } from '../version/index.js';
-import { checkForMaintenance } from './checkForMaintenance.js';
-import { configs } from './configs/configs.js';
-import { getSDK } from './sdk/index.js';
-import { ping } from './monitoring/ping/PingHandler.js';
-import { LogMonitoringRegistry } from './monitoring/LogMonitoringRegistry.js';
-import { checkWSLStatus } from './utils/wslCheck.js';
-import { HostManager } from './node/market/hostManager.js';
+import { ApiHandler } from "./node/api/ApiHandler.js";
+import { BasicNode } from "./node/Node.js";
+import { createLoggingProxy } from "./monitoring/proxy/loggingProxy.js";
+import { state } from "./monitoring/state/NodeState.js";
+import { stateStreaming } from "./monitoring/streaming/StateStreamer.js";
+import { log } from "./monitoring/log/NodeLog.js";
+import { logStreaming } from "./monitoring/streaming/LogStreamer.js";
+import { consoleLogging } from "./monitoring/log/console/ConsoleLogger.js";
+import { validateCLIVersion } from "../version/index.js";
+import { checkForMaintenance } from "./checkForMaintenance.js";
+import { configs } from "./configs/configs.js";
+import { getSDK } from "./sdk/index.js";
+import { ping } from "./monitoring/ping/PingHandler.js";
+import { LogMonitoringRegistry } from "./monitoring/LogMonitoringRegistry.js";
+import { checkWSLStatus } from "./utils/wslCheck.js";
+import { HostManager } from "./node/market/hostManager.js";
 
 export default class NodeManager {
   private node: BasicNode;
@@ -115,10 +115,13 @@ export default class NodeManager {
     /**
      * market
      *
-     * request a market to join from the host manager, 
+     * request a market to join from the host manager,
      * we can pass a requested market or let the host manager recommend us one
      */
-    const market = await this.node.requestMarket(marketArg);
+    let market;
+    if (!marketArg) {
+      market = await this.node.requestMarket();
+    }
 
     /**
      * healthcheck
@@ -140,8 +143,9 @@ export default class NodeManager {
      *
      * this sets up everything need, downloads needed resources ...
      */
-    await this.node.setup(market);
-
+    if (market) {
+      await this.node.setup(market);
+    }
 
     /**
      * this variable was added to know when the node has gone past the setup/checks stages
@@ -168,7 +172,7 @@ export default class NodeManager {
        *
        * Enter the queue to wait for a job since we have no pending jobs.
        */
-      await this.node.queue(market.address.toString());
+      await this.node.queue(market ? market.address.toString() : marketArg);
     }
 
     /**

@@ -42,6 +42,10 @@ import {
   pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
 } from './sshGateway.js';
+import {
+  createJobTerminalExec,
+  type TerminalSession,
+} from './webTerminal.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
@@ -236,6 +240,29 @@ export class Provider {
     if (!container) return;
 
     await removeSshAuthorizedKeys(container, jobId);
+  }
+
+  /**
+   * Opens an interactive PTY exec session into a running job container for the
+   * wallet-authorized web terminal. The authorization check is performed by the
+   * caller (the terminal websocket route); this only enforces that the feature
+   * is enabled and that we can reach the runtime over a socket.
+   */
+  public async createJobTerminalSession(
+    jobId: string,
+    options: { op?: string; cols?: number; rows?: number } = {},
+  ): Promise<TerminalSession> {
+    if (!configs().webTerminal.enabled) {
+      throw new Error('Web terminal is not enabled');
+    }
+
+    if (this.containerOrchestration.getProtocol() !== 'socket') {
+      throw new Error('Web terminal requires Docker/Podman socket access');
+    }
+
+    const docker = this.containerOrchestration.getConnection();
+
+    return createJobTerminalExec(docker, jobId, options);
   }
 
   public async authorizeEphemeralSshKeyForJob(
