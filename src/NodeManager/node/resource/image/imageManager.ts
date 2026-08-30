@@ -1,8 +1,12 @@
+import type { operations } from '../../../clients/hostManager/schema.js';
 import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
 import { ContainerOrchestrationInterface } from '../../../provider/containerOrchestration/interface.js';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';
 import { repoTagsContainsImage } from '../helpers/repoTagsContainsImage.js';
+
+type MarketRequiredImage =
+  operations['getMarketsByIdRequired-resources']['responses'][200]['content']['application/json']['required_images'][number];
 
 export class ImageManager {
   private fetched: boolean = false;
@@ -16,21 +20,37 @@ export class ImageManager {
   }
 
   public async pullMarketRequiredImages(
-    required_images: string[],
+    required_images: (MarketRequiredImage | string)[],
   ): Promise<void> {
-    this.fetched = true;
-    this.market_required_images = required_images;
+    const images = required_images.map((image, index): MarketRequiredImage => {
+      const entry = typeof image === 'string' ? { name: image } : image;
+      if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) {
+        throw new Error(
+          `Invalid required image at index ${index}: expected a non-empty image name`,
+        );
+      }
+      return entry;
+    });
 
-    for (const image of required_images) {
-      if (!(await this.containerOrchestration.hasImage(image))) {
-        await this.containerOrchestration.pullImage(image);
+    this.fetched = true;
+    this.market_required_images = images.map(({ name }) => name);
+
+    for (const { name, server, username, password } of images) {
+      const auth =
+        server !== undefined || username !== undefined || password !== undefined
+          ? { server, username, password }
+          : undefined;
+
+      if (!(await this.containerOrchestration.hasImage(name))) {
+        await this.containerOrchestration.pullImage(name, auth);
       }
 
-      if (!this.repository.getImageResource(image)) {
-        this.repository.updateImageResource(image, {
+      if (!this.repository.getImageResource(name)) {
+        this.repository.updateImageResource(name, {
           required: true,
           lastUsed: new Date(),
           usage: 1,
+          isPrivate: Boolean(username || password),
         });
       }
     }
