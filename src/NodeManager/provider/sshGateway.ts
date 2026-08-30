@@ -1,5 +1,6 @@
 import { Readable } from "stream";
-import { createHash } from "crypto";
+import { randomUUID } from "crypto";
+import type { SshKeyGrant } from "./SshAccessManager.js";
 import type { Container } from "dockerode";
 
 export const SSH_JOB_LABEL = "com.nosana.job";
@@ -101,34 +102,56 @@ export async function pushSshAuthorizedKeys(
   });
 }
 
-export async function pushSshEphemeralGrant(
+export function getSshKeyIdentity(key: string): string {
+  return key.trim().split(/\s+/).slice(0, 2).join(" ");
+}
+
+/** Atomically replaces all grants; OpenSSH enforces expiry without a timer. */
+export async function replaceSshAuthorizedKeys(
   container: Container,
   jobId: string,
-  publicKey: string,
-  expiresAt: Date
+  keys: SshKeyGrant[]
 ): Promise<void> {
-  const user = getSshUserForJob(jobId);
-  const grantDir = `${SSH_GATEWAY_GRANTS_DIR}/${user}`;
-  const grantName = `${createHash("sha256")
-    .update(publicKey)
-    .digest("hex")}.grant`;
+  const target = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+  const stagedName = `.keys-${randomUUID()}`;
+  const staged = `${SSH_GATEWAY_KEYS_DIR}/${stagedName}`;
+  const lines = keys.map(({ sshPublicKey, expiresAt }) => {
+    if (!isSshPublicKey(sshPublicKey) || /[\r\n]/.test(sshPublicKey))
+      throw new Error("Invalid SSH public key");
+    const expiry =
+      expiresAt === undefined
+        ? ""
+        : `,expiry-time="${new Date(expiresAt)
+            .toISOString()
+            .slice(0, 19)
+            .replace(/[-:T]/g, "")}Z"`;
+    return `${SSH_AUTHORIZED_KEY_OPTIONS}${expiry} ${sshPublicKey}`;
+  });
   const content = Buffer.from(
-    `${Math.floor(expiresAt.getTime() / 1000)}\n${formatAuthorizedKey(
-      publicKey
-    )}\n`,
+    lines.length ? `${lines.join("\n")}\n` : "",
     "utf8"
   );
-
-  const mkdirExec = await container.exec({
-    Cmd: ["mkdir", "-p", grantDir],
+  await container.putArchive(
+    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
+    { path: SSH_GATEWAY_KEYS_DIR }
+  );
+  const exec = await container.exec({
+    Cmd: [
+      "sh",
+      "-c",
+      'set -e; mv -f "$1" "$2"; rm -rf "$3"',
+      "--",
+      staged,
+      target,
+      `${SSH_GATEWAY_GRANTS_DIR}/${getSshUserForJob(jobId)}`,
+    ],
     AttachStdout: true,
     AttachStderr: true,
   });
-  await consumeExecStream(await mkdirExec.start({}));
-
-  await container.putArchive(Readable.from(createSingleFileTar(grantName, content, 0o600)), {
-    path: grantDir,
-  });
+  await consumeExecStream(await exec.start({}));
+  const result = await exec.inspect();
+  if (result.ExitCode !== 0)
+    throw new Error("Failed to apply SSH keys in the gateway");
 }
 
 /**
@@ -139,7 +162,9 @@ export async function removeSshAuthorizedKeys(
   jobId: string
 ): Promise<void> {
   const user = getSshUserForJob(jobId);
-  const keysTarget = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+  const keysTarget = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(
+    jobId
+  )}`;
   const grantsTarget = `${SSH_GATEWAY_GRANTS_DIR}/${user}`;
 
   const exec = await container.exec({
@@ -157,6 +182,8 @@ export async function removeSshAuthorizedKeys(
   });
 
   await consumeExecStream(await exec.start({}));
+  if ((await exec.inspect()).ExitCode !== 0)
+    throw new Error("Failed to clean up SSH access");
 }
 
 async function consumeExecStream(stream: NodeJS.ReadableStream): Promise<void> {

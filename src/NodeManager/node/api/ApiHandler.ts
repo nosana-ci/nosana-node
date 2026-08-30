@@ -45,6 +45,9 @@ import {
   getJobStatsRoute,
   getJobStatsStreamRoute,
   postSshAuthorizeRoute,
+  getSshKeysRoute,
+  putSshKeysRoute,
+  deleteSshKeyRoute,
 } from './routes/index.js';
 import { NodeAlreadyActiveError } from '../../errors/NodeAlreadyActiveError.js';
 
@@ -230,7 +233,11 @@ export class ApiHandler {
 
     this.api.use(express.json());
 
+    // SSH routes validate standard headers against the active job owner.
     this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
+    this.api.get('/job/:jobId/ssh/keys', getSshKeysRoute);
+    this.api.put('/job/:jobId/ssh/keys', putSshKeysRoute);
+    this.api.delete('/job/:jobId/ssh/keys', deleteSshKeyRoute);
 
     this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
 

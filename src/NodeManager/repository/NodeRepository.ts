@@ -12,6 +12,19 @@ const MAX_LOGS = 24999;
 export class NodeRepository {
   constructor(private db: LowSync<NodeDb>) { }
 
+  public getSshKeyGrants(id: string) {
+    return this.db.data.sshKeyGrants?.[id];
+  }
+
+  public setSshKeyGrants(
+    id: string,
+    keys: import('../provider/SshAccessManager.js').SshKeyGrant[],
+  ): void {
+    this.db.data.sshKeyGrants ??= {};
+    this.db.data.sshKeyGrants[id] = keys.map((key) => ({ ...key }));
+    this.db.write();
+  }
+
   public getFlow(id: string): Flow {
     return this.db.data.flows[id];
   }
@@ -27,6 +40,7 @@ export class NodeRepository {
 
   public deleteflow(id: string): void {
     delete this.db.data.flows[id];
+    if (this.db.data.sshKeyGrants) delete this.db.data.sshKeyGrants[id];
     this.db.write();
   }
 
