@@ -5,7 +5,7 @@ import {
   createSshGatewayProxy,
   extractSshPublicKeys,
   getAuthorizedKeysFileName,
-  pushSshEphemeralGrant,
+  replaceSshAuthorizedKeys,
   pushSshAuthorizedKeys,
   removeSshAuthorizedKeys,
   SSH_AUTHORIZED_KEY_OPTIONS,
@@ -76,7 +76,10 @@ describe("sshGateway", () => {
       },
     } as any;
 
-    await pushSshAuthorizedKeys(container, "test-job", [publicKeyA, publicKeyB]);
+    await pushSshAuthorizedKeys(container, "test-job", [
+      publicKeyA,
+      publicKeyB,
+    ]);
 
     expect(captured?.options).toStrictEqual({ path: SSH_GATEWAY_KEYS_DIR });
 
@@ -101,44 +104,48 @@ describe("sshGateway", () => {
     expect(called).toBe(false);
   });
 
-  it("pushes expiring SSH grants under the per-user grant directory", async () => {
-    const execCommands: string[][] = [];
-    let captured: { stream: unknown; options: unknown } | undefined;
+  it("atomically replaces keys, encodes UTC expiry, and clears legacy grants", async () => {
+    const commands: string[][] = [];
+    let contents = "";
     const container = {
+      putArchive: async (stream: NodeJS.ReadableStream) => {
+        contents = readTarFileContent(await streamToBuffer(stream));
+      },
       exec: async ({ Cmd }: { Cmd: string[] }) => {
-        execCommands.push(Cmd);
+        commands.push(Cmd);
         return {
-          start: async () => {
-            const { Readable } = await import("stream");
-            return Readable.from([]);
-          },
+          start: async () => (await import("stream")).Readable.from([]),
+          inspect: async () => ({ ExitCode: 0 }),
         };
       },
-      putArchive: async (stream: unknown, options: unknown) => {
-        captured = { stream, options };
-      },
     } as any;
-
-    await pushSshEphemeralGrant(
-      container,
-      "test-job",
-      publicKeyA,
-      new Date("2026-06-03T23:00:00Z")
-    );
-
-    expect(execCommands).toStrictEqual([
-      ["mkdir", "-p", `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`],
+    await replaceSshAuthorizedKeys(container, "test-job", [
+      { sshPublicKey: publicKeyA },
+      { sshPublicKey: publicKeyB, expiresAt: "2026-08-30T12:30:45.000Z" },
     ]);
-    expect(captured?.options).toStrictEqual({
-      path: `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`,
-    });
-
-    const tar = await streamToBuffer(captured!.stream as NodeJS.ReadableStream);
-    const content = readTarFileContent(tar);
-    expect(readTarFileName(tar)).toMatch(/^[a-f0-9]{64}\.grant$/);
-    expect(content).toBe(
-      `1780527600\n${SSH_AUTHORIZED_KEY_OPTIONS} ${publicKeyA}\n`
+    expect(contents).toBe(
+      `restrict,pty ${publicKeyA}\nrestrict,pty,expiry-time="20260830123045Z" ${publicKeyB}\n`
     );
+    expect(commands[0]).toContain(
+      "/nosana-ssh/keys/nosana-test-job.authorized_keys"
+    );
+    expect(commands[0]).toContain("/nosana-ssh/grants/nosana-test-job");
+    expect(commands[0][2]).toContain("mv -f");
+    await replaceSshAuthorizedKeys(container, "test-job", []);
+    expect(contents).toBe("");
+  });
+
+  it("rejects an unsuccessful gateway exec", async () => {
+    const container = {
+      putArchive: async () => {},
+      exec: async () => ({
+        start: async () => (await import("stream")).Readable.from([]),
+        inspect: async () => ({ ExitCode: 1 }),
+      }),
+    } as any;
+    await expect(
+      replaceSshAuthorizedKeys(container, "test-job", [])
+    ).rejects.toThrow("Failed to apply");
   });
 
   it("removes the per-job authorized_keys file and kills active sessions", async () => {
@@ -147,6 +154,7 @@ describe("sshGateway", () => {
       exec: async ({ Cmd }: { Cmd: string[] }) => {
         cmd = Cmd;
         return {
+          inspect: async () => ({ ExitCode: 0 }),
           start: async () => {
             const { Readable } = await import("stream");
             return Readable.from([]);
@@ -200,9 +208,7 @@ describe("sshGateway", () => {
   });
 });
 
-async function streamToBuffer(
-  stream: NodeJS.ReadableStream
-): Promise<Buffer> {
+async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
     chunks.push(Buffer.from(chunk));

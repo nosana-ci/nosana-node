@@ -37,24 +37,37 @@ import {
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
   createSshGatewayProxy,
-  extractSshPublicKeys,
-  pushSshEphemeralGrant,
-  pushSshAuthorizedKeys,
-  removeSshAuthorizedKeys,
 } from './sshGateway.js';
 import {
   createJobTerminalExec,
   type TerminalSession,
 } from './webTerminal.js';
 
+import { SshAccessManager } from './SshAccessManager.js';
+
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
   private readonly sshGatewayMemoryBytes = 256 * 1024 * 1024;
-  private readonly sshGatewayEphemeralGrants = new Map<
-    string,
-    Map<string, { publicKey: string; expiresAt: Date }>
-  >();
+  private sshAccessManager?: SshAccessManager;
+  private sshGatewayStartup?: Promise<void>;
+  private sshGatewayRestored = false;
+  private get sshAccess(): SshAccessManager {
+    return (this.sshAccessManager ??= new SshAccessManager(
+      this.repository,
+      async () => {
+        if (!configs().sshGateway.enabled)
+          throw new Error('SSH gateway is not enabled');
+        await this.ensureSshGatewayContainer();
+        const container = await this.containerOrchestration.getContainerByName(
+          SSH_GATEWAY_CONTAINER_NAME,
+        );
+        if (!container)
+          throw new Error('SSH gateway container is not available');
+        return container;
+      },
+    ));
+  }
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
@@ -213,33 +226,16 @@ export class Provider {
 
   public async prepareSshAccessForJob(flow: Flow): Promise<void> {
     if (!configs().sshGateway.enabled) return;
-
-    const keys = extractSshPublicKeys(flow.jobDefinition);
-    if (keys.length === 0) return;
-
-    await this.ensureSshGatewayContainer();
-
-    const container = await this.containerOrchestration.getContainerByName(
-      SSH_GATEWAY_CONTAINER_NAME,
-    );
-    if (!container) {
-      throw new Error('SSH gateway container is not available');
-    }
-
-    await pushSshAuthorizedKeys(container, flow.id, keys);
+    await this.sshAccess.prepare(flow.id);
   }
 
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
-    if (!configs().sshGateway.enabled) return;
-
-    this.sshGatewayEphemeralGrants.delete(jobId);
-
-    const container = await this.containerOrchestration.getContainerByName(
-      SSH_GATEWAY_CONTAINER_NAME,
-    );
-    if (!container) return;
-
-    await removeSshAuthorizedKeys(container, jobId);
+    const container = configs().sshGateway.enabled
+      ? await this.containerOrchestration.getContainerByName(
+          SSH_GATEWAY_CONTAINER_NAME,
+        )
+      : undefined;
+    await this.sshAccess.cleanup(jobId, container);
   }
 
   /**
@@ -265,81 +261,43 @@ export class Provider {
     return createJobTerminalExec(docker, jobId, options);
   }
 
-  public async authorizeEphemeralSshKeyForJob(
+  public async authorizeSshKeyForJob(
     jobId: string,
     publicKey: string,
-    expiresAt: Date,
+    expiresAt?: string,
   ): Promise<void> {
-    if (!configs().sshGateway.enabled) {
-      throw new Error('SSH gateway is not enabled');
-    }
-
-    await this.ensureSshGatewayContainer();
-
-    const container = await this.containerOrchestration.getContainerByName(
-      SSH_GATEWAY_CONTAINER_NAME,
-    );
-    if (!container) {
-      throw new Error('SSH gateway container is not available');
-    }
-
-    const grants = this.sshGatewayEphemeralGrants.get(jobId) ?? new Map();
-    grants.set(publicKey, { publicKey, expiresAt });
-    this.sshGatewayEphemeralGrants.set(jobId, grants);
-
-    await pushSshEphemeralGrant(container, jobId, publicKey, expiresAt);
+    await this.sshAccess.authorize(jobId, publicKey, expiresAt);
   }
 
-  /**
-   * Re-pushes the authorized_keys for every active job that requests SSH
-   * access. Called after the gateway container is (re)created so a restarted,
-   * stateless gateway converges back to the correct set of keys without any
-   * persistent storage.
-   */
+  public async listSshKeysForJob(jobId: string) {
+    return this.sshAccess.list(jobId);
+  }
+  public async replaceSshKeysForJob(jobId: string, publicKeys: string[]) {
+    return this.sshAccess.replace(jobId, publicKeys);
+  }
+  public async revokeSshKeyForJob(jobId: string, publicKey: string) {
+    return this.sshAccess.revoke(jobId, publicKey);
+  }
+
   private async repushAllSshAuthorizedKeys(): Promise<void> {
     const container = await this.containerOrchestration.getContainerByName(
       SSH_GATEWAY_CONTAINER_NAME,
     );
-    if (!container) return;
-
-    const flows = this.repository.getFlows();
-    for (const flow of Object.values(flows)) {
-      const keys = extractSshPublicKeys(flow.jobDefinition);
-      if (keys.length === 0) continue;
-      try {
-        await pushSshAuthorizedKeys(container, flow.id, keys);
-      } catch (error) {
-        // Best effort: one failing job should not block the others.
-      }
-    }
-
-    const now = Date.now();
-    for (const [jobId, grants] of this.sshGatewayEphemeralGrants.entries()) {
-      for (const [publicKey, grant] of grants.entries()) {
-        if (grant.expiresAt.getTime() <= now) {
-          grants.delete(publicKey);
-          continue;
-        }
-
-        try {
-          await pushSshEphemeralGrant(
-            container,
-            jobId,
-            grant.publicKey,
-            grant.expiresAt,
-          );
-        } catch (error) {
-          // Best effort: one failing grant should not block gateway startup.
-        }
-      }
-
-      if (grants.size === 0) {
-        this.sshGatewayEphemeralGrants.delete(jobId);
-      }
-    }
+    if (!container) throw new Error('SSH gateway container is not available');
+    await this.sshAccess.restore(container);
+    this.sshGatewayRestored = true;
   }
 
   private async ensureSshGatewayContainer(): Promise<void> {
+    if (!this.sshGatewayStartup) {
+      this.sshGatewayStartup = this.startSshGatewayContainer().finally(() => {
+        this.sshGatewayStartup = undefined;
+      });
+    }
+    await this.sshGatewayStartup;
+  }
+
+  private async startSshGatewayContainer(): Promise<void> {
     if (!configs().sshGateway.enabled) return;
 
     if (this.containerOrchestration.getProtocol() !== 'socket') {
@@ -366,7 +324,10 @@ export class Provider {
     if (exists) {
       const exited =
         await this.containerOrchestration.isContainerExited(SSH_GATEWAY_CONTAINER_NAME);
-      if (!exited) return;
+      if (!exited) {
+        if (!this.sshGatewayRestored) await this.repushAllSshAuthorizedKeys();
+        return;
+      }
       await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
     }
 

@@ -5,7 +5,7 @@ requiring the workload image to include `sshd`, `dropbear`, or any Nosana
 software. There are three access paths:
 
 1. **SSH with a key in the job definition** — a public key baked into the job.
-2. **SSH with a wallet-signed temporary key** — the preferred CLI experience.
+2. **SSH with an authorized key** — temporary CLI access or a permanent deployment key.
 3. **Web terminal** — a browser terminal streamed over a WebSocket.
 
 Paths 1 and 2 go through the **SSH gateway** container. Path 3 does not use SSH
@@ -66,9 +66,10 @@ the host. The container is created with:
   128, and a 256 MiB memory limit.
 - `restart_policy: on-failure`.
 
-The gateway is **stateless**: per-job keys and grants live only inside its
-filesystem. If the container is recreated, the node re-pushes keys and unexpired
-grants for every active job (`Provider.repushAllSshAuthorizedKeys`).
+The gateway is **stateless**: per-job keys live inside its filesystem. The effective key set is persisted in the node
+database, separate from the original job definition. On node or gateway restart,
+the node restores the saved set, including empty sets after revocation. Keys
+from the original job definition are used only before the first saved override.
 
 Per-job authorized keys are pushed straight into the running gateway container
 over the runtime socket (no host bind mount) under:
@@ -77,15 +78,10 @@ over the runtime socket (no host bind mount) under:
 /nosana-ssh/keys/nosana-<jobId>.authorized_keys
 ```
 
-Wallet-signed ephemeral grants are stored separately, one file per key:
-
-```txt
-/nosana-ssh/grants/nosana-<jobId>/<sha256(pubkey)>.grant
-```
-
-Each grant file holds the unix expiry timestamp on line 1 and the authorized-key
-line on line 2. During authentication the gateway emits only unexpired grant
-keys and deletes expired grant files opportunistically.
+Permanent and temporary keys share this file. Temporary keys use OpenSSH's
+[`expiry-time`](https://man.openbsd.org/sshd.8#expiry-time) option (`YYYYMMDDHHMMSSZ`); permanent keys have no expiry option.
+Files are replaced atomically. Legacy `.grant` files are cleared when applying
+the effective set, so they cannot bypass a revocation.
 
 ### FRP Exposure
 
@@ -180,56 +176,82 @@ At job start the agent pushes the authorized keys into the gateway. During job
 cleanup the key file is removed and any active SSH sessions for that job user are
 killed.
 
-## SSH — Option 2: Wallet-Signed Temporary Key
+## SSH — Option 2: Authorize And Manage Keys
 
-The preferred CLI experience is:
+All SSH HTTP routes validate the standard Nosana `Authorization: message:signature`
+header using `@nosana/authorization`'s `validateHeaders`, against the active job's
+`flow.project` wallet. Clients should use Kit's SSH service, which generates the
+header through `generateHeaders`. Deployment manager must sign with the deployment
+wallet, not the dashboard user's wallet. Do not log headers or signatures.
 
-```sh
-nosana job ssh <job>
-```
+The previous `{ message, signature }` request body is no longer supported.
+Web-terminal authentication is unchanged and still uses its own signed grant.
 
-The CLI generates a temporary Ed25519 key, builds a `Nosana SSH Authorization
-v1` message, signs it with the configured Solana wallet, submits the signed
-grant, starts the built-in SSH proxy, launches OpenSSH with the temporary key,
-and deletes the key when the session exits. Useful options:
-
-```sh
-nosana job ssh --op worker <job>
-nosana job ssh --ttl 120 <job>
-nosana job ssh --network devnet <job>
-```
-
-The grant is submitted to:
+### Authorize a key
 
 ```http
 POST /job/<jobId>/ssh/authorize
+Authorization: <message>:<base58-signature>
+Content-Type: application/json
 ```
-
-This route is registered **before** the job-owner signature middleware, so it is
-publicly reachable and is authenticated solely by the wallet signature inside
-the request body:
 
 ```json
 {
-  "message": "Nosana SSH Authorization v1\n\njob: <jobId>\nnode: <nodeId>\nsshUser: nosana-<jobId>\nsshPublicKey: ssh-ed25519 AAAAC3...\nexpiresAt: 2026-06-03T23:00:00Z\nnetwork: devnet\naudience: nosana-ssh-gateway",
-  "signature": "<base64-ed25519-signature>"
+  "sshPublicKey": "ssh-ed25519 AAAAC3... comment",
+  "expiresAt": "2026-08-30T12:30:00.000Z"
 }
 ```
 
-`signature` may be a base64 string or a 64-element byte array. The node verifies
-that:
+`expiresAt` is optional. When supplied it must be a future ISO 8601 UTC timestamp;
+there is no five-minute cap. When omitted, access lasts until revocation or job
+cleanup. Explicit `null` is invalid. Authorization-header validation and SSH key
+expiry are separate: the key lifetime does not change the header validator.
 
-- The job is active on this node (`getFlow(jobId)`).
-- `job`, `node`, and `sshUser` (`nosana-<jobId>`) match this request/node.
-- `network` and `audience`, **when present**, match (`nosana-ssh-gateway`).
-- The public key is a valid OpenSSH key.
-- `expiresAt` is in the future and no more than **5 minutes** away.
-- The signature verifies against the **job poster** wallet (`flow.project`).
+Success (`201`):
 
-On success it returns `201` with `{ authorized, job, sshUser, expiresAt }` and
-stores the grant in the gateway. The grant only needs to be valid when the SSH
-login starts; an established session continues until it disconnects or the job
-is cleaned up.
+```json
+{
+  "authorized": true,
+  "job": "<jobId>",
+  "sshUser": "nosana-<jobId>",
+  "expiresAt": "2026-08-30T12:30:00.000Z"
+}
+```
+
+`expiresAt` is omitted in the response for a permanent key. Adding the same key
+again updates its expiry; key identity ignores comments. At most 10 active keys
+and 64 KiB of public key data are permitted, including temporary keys.
+
+### List, replace, and revoke
+
+| Method and path | Body | Success (`200`) |
+| --- | --- | --- |
+| `GET /job/<jobId>/ssh/keys` | none | `{ job, sshUser, keys: [{ sshPublicKey, expiresAt? }] }` |
+| `PUT /job/<jobId>/ssh/keys` | `{ publicKeys: string[] }` | `{ job, sshUser, keys: [{ sshPublicKey, expiresAt? }] }` |
+| `DELETE /job/<jobId>/ssh/keys` | `{ sshPublicKey: string }` | `{ revoked: true, job, sshUser }` |
+
+PUT replaces all permanent keys while keeping unrelated, unexpired temporary
+CLI keys. An empty list clears permanent deployment access. DELETE removes a
+specific key, whether permanent or temporary, and is safe to retry. Both stop
+new connections; existing SSH sessions remain open. Job cleanup removes all
+keys and terminates the job user's sessions.
+
+Writes are serialized per job. Desired state is saved before applying it to the
+gateway. If gateway application fails, the request fails; retry or restoration
+applies the saved state. A failed response must never be reported as successful
+revocation. Listing returns desired state, not proof the gateway has applied it.
+
+Errors use `{ error: string }`: invalid input `400`, invalid/missing auth `401`,
+missing/ended job `404`, provider unavailable `503`, and gateway failure `502`.
+
+Deployment manager must adopt Kit's `ssh.replaceKeys` for running jobs to support
+removals. The deployed devnet schema checked on 2026-08-30 still describes only
+addition of keys to running jobs; saving deployment keys alone does not invoke
+these new replacement/revocation operations.
+
+The CLI can keep using Kit's `ssh.authorizeEphemeralKey` convenience method,
+which defaults to four minutes. CLI versions sending the old signed-body format
+must update before using this node version.
 
 ### Connecting
 
@@ -348,7 +370,7 @@ Host keys are persisted in the `nosana-ssh-gateway-host-keys` volume.
 ## Cleanup Behavior
 
 When a job ends, the node calls `cleanupSshAccessForJob` (from `TaskManager`),
-which drops the in-memory grant map for the job, removes the job's
+which persists an empty effective key set, removes the job's
 `authorized_keys` file and grant directory from the gateway, and kills the SSH
 user's processes (`pkill -KILL -u nosana-<jobId>`). The sync loop then removes
 the now-keyless user.
@@ -373,12 +395,11 @@ These reflect the current implementation and are candidates for hardening:
   terminal path does not emit equivalent audit events.
 - **No explicit web-terminal session teardown.** Sessions rely on the container
   being removed rather than on an active close/deny hook at job cleanup.
-- **`network`/`audience` are optional in signed messages.** When omitted they
-  are not checked, so a grant with no `network` field is accepted on any
-  network.
-- **The authorize endpoint is unauthenticated apart from the signature.**
-  `POST /job/<jobId>/ssh/authorize` has no rate limiting; invalid requests still
-  cost a signature verification.
+- **Web-terminal `network`/`audience` remain optional in signed messages.**
+  This HTTP SSH update does not change the terminal protocol.
+- **SSH authorization follows the standard Nosana header protocol.** Headers
+  are reusable credentials for the job owner; they do not sign the request body.
+  Use HTTPS and never expose or log them. Rate limiting remains a follow-up.
 
 ## Local Smoke Test
 
@@ -419,3 +440,9 @@ docker run --rm --name nosana-ssh-gateway \
 For local direct SSH testing, publish port 22 to loopback or run an SSH client
 from another container on `NOSANA_GATEWAY`. Production access goes through the
 FRPC hostname above.
+
+## Runtime migration
+
+The Docker image now uses Node 22.23.2. The authorization package requires Node
+20.18 or newer; the previous image pinned 20.11.1. Rebuild the image before
+starting this version so the new dependency and supported runtime are installed.

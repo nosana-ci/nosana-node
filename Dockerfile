@@ -1,4 +1,4 @@
-FROM node:20.11.1 AS base
+FROM node:22.23.2 AS base
 
 WORKDIR /nosana
 

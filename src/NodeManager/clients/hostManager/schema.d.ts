@@ -1699,7 +1699,12 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        required_images: string[];
+                        required_images: {
+                            name: string;
+                            server?: string;
+                            username?: string;
+                            password?: string;
+                        }[];
                         required_remote_resources: ({
                             /** @constant */
                             type: "Ollama";
@@ -1714,7 +1719,12 @@ export interface operations {
                         })[];
                     };
                     "multipart/form-data": {
-                        required_images: string[];
+                        required_images: {
+                            name: string;
+                            server?: string;
+                            username?: string;
+                            password?: string;
+                        }[];
                         required_remote_resources: ({
                             /** @constant */
                             type: "Ollama";
@@ -1729,7 +1739,12 @@ export interface operations {
                         })[];
                     };
                     "text/plain": {
-                        required_images: string[];
+                        required_images: {
+                            name: string;
+                            server?: string;
+                            username?: string;
+                            password?: string;
+                        }[];
                         required_remote_resources: ({
                             /** @constant */
                             type: "Ollama";
