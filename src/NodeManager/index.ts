@@ -1,29 +1,39 @@
 import type { Client } from "@nosana/sdk";
 
-import { ApiHandler } from "./node/api/ApiHandler.js";
-import { BasicNode } from "./node/Node.js";
-import { createLoggingProxy } from "./monitoring/proxy/loggingProxy.js";
-import { state } from "./monitoring/state/NodeState.js";
-import { stateStreaming } from "./monitoring/streaming/StateStreamer.js";
-import { log } from "./monitoring/log/NodeLog.js";
-import { logStreaming } from "./monitoring/streaming/LogStreamer.js";
-import { consoleLogging } from "./monitoring/log/console/ConsoleLogger.js";
-import { validateCLIVersion } from "../version/index.js";
-import { checkForMaintenance } from "./checkForMaintenance.js";
-import { configs } from "./configs/configs.js";
-import { getSDK } from "./sdk/index.js";
-import { ping } from "./monitoring/ping/PingHandler.js";
-import { LogMonitoringRegistry } from "./monitoring/LogMonitoringRegistry.js";
-import { checkWSLStatus } from "./utils/wslCheck.js";
-import { HostManager } from "./node/market/hostManager.js";
+import { ApiHandler } from './node/api/ApiHandler.js';
+import { BasicNode } from './node/Node.js';
+import { createLoggingProxy } from './monitoring/proxy/loggingProxy.js';
+import { state } from './monitoring/state/NodeState.js';
+import { stateStreaming } from './monitoring/streaming/StateStreamer.js';
+import { log } from './monitoring/log/NodeLog.js';
+import { logStreaming } from './monitoring/streaming/LogStreamer.js';
+import { consoleLogging } from './monitoring/log/console/ConsoleLogger.js';
+import { validateCLIVersion } from '../version/index.js';
+import { checkForMaintenance } from './checkForMaintenance.js';
+import { configs } from './configs/configs.js';
+import { ping } from './monitoring/ping/PingHandler.js';
+import { LogMonitoringRegistry } from './monitoring/LogMonitoringRegistry.js';
+import { checkWSLStatus } from './utils/wslCheck.js';
+import { IN_JOB_LOOP_ENV } from '../exitCodes.js';
+import { reportError } from './monitoring/reportError.js';
+import { reportPodmanDiagnostics } from './monitoring/reportPodmanDiagnostics.js';
 
 export default class NodeManager {
   private node: BasicNode;
   private apiHandler: ApiHandler;
   private exiting = false;
-  public inJobLoop = false;
+  private apiStarted = false;
+  private signalled = false;
+  private configLocation: string;
+
+  /**
+   * Seeded from the environment so the loop survives the process being
+   * replaced by an update.
+   */
+  public inJobLoop = process.env[IN_JOB_LOOP_ENV] === 'true';
 
   constructor(options: { [key: string]: any }) {
+    this.configLocation = options.config;
     this.node = createLoggingProxy(new BasicNode(options));
 
     /**
@@ -31,6 +41,7 @@ export default class NodeManager {
      * because we want the api to be independent from nodes restarts
      */
     this.apiHandler = this.node.api();
+    this.apiHandler.nodeManager = this;
 
     this.handleProcessExit();
   }
@@ -68,6 +79,12 @@ export default class NodeManager {
     consoleLogging();
 
     /**
+     * collect the diagnostics the podman container leaves in the shared
+     * directory, which has no other route off the node
+     */
+    reportPodmanDiagnostics(this.configLocation);
+
+    /**
      * start
      *
      * this includes setting up everything in the node including
@@ -80,7 +97,7 @@ export default class NodeManager {
      * start the api of the node and register all the routes of the nodes,
      * we call this here in the init so the api survives restarts between jobs
      */
-    if (!this.inJobLoop) {
+    if (!this.apiStarted) {
       await this.apiHandler.preventMultipleApiStarts();
       await this.apiHandler.start();
 
@@ -90,6 +107,8 @@ export default class NodeManager {
        * make a call to the backend per interval to show live ness to the backend
        */
       await ping();
+
+      this.apiStarted = true;
     }
   }
 
@@ -97,7 +116,7 @@ export default class NodeManager {
     this.exiting = false;
 
     if (this.inJobLoop) {
-      await Promise.all([validateCLIVersion(), checkForMaintenance()]);
+      await Promise.all([validateCLIVersion(true), checkForMaintenance(true)]);
     }
 
     /**
@@ -208,7 +227,7 @@ export default class NodeManager {
        * restarts after jobs
        */
       await this.apiHandler.stop();
-    } catch (error) {}
+    } catch (error) { }
 
     /**
      * check if the node exists then stop the node, this will involve killing and cleaning
@@ -276,6 +295,11 @@ export default class NodeManager {
     await this.node.restartDelay(sec);
   }
 
+  /** Asked to stop, which is not a failure to restart on. */
+  isStopping(): boolean {
+    return this.signalled;
+  }
+
   async error() {
     if (this.exiting) return;
     this.exiting = true;
@@ -288,6 +312,8 @@ export default class NodeManager {
   private handleProcessExit() {
     const exitHandler = async () => {
       LogMonitoringRegistry.getInstance().setLoggable(true);
+
+      this.signalled = true;
 
       if (this.exiting) return;
       this.exiting = true;
@@ -311,7 +337,7 @@ export default class NodeManager {
           error_message: e.message,
           error_stack: e.stack ?? e.trace,
         });
-      } catch (_) {}
+      } catch (_) { }
     });
     process.on("uncaughtException", async (reason) => {
       try {
@@ -322,20 +348,8 @@ export default class NodeManager {
           error_message: e.message,
           error_stack: e.stack ?? e.trace,
         });
-      } catch (_) {}
+      } catch (_) { }
     });
   }
 }
 
-const reportError = async (data: {
-  error_type: string;
-  error_name: string;
-  error_message: string;
-  error_stack: string;
-}) => {
-  const nosana = getSDK();
-  return HostManager.reportError({
-    address: nosana.solana.provider!.wallet.publicKey.toString(),
-    ...data,
-  });
-};

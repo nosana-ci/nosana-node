@@ -10,8 +10,8 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
   private api: string;
   public name: string = 'podman';
 
-  constructor(server: string, gpu: string, _teeRuntime?: string) {
-    super(server, gpu);
+  constructor(server: string, gpu: string, teeRuntime?: string) {
+    super(server, gpu, teeRuntime);
     if (this.protocol === 'socket') {
       this.api = `http://localhost/v4.5.0/libpod`;
     } else {
@@ -83,10 +83,13 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
             const container = this.docker.getContainer(createResult.Id);
             return container;
           } else {
-            throw new Error(
-              'Cannot start container: ' +
-              ((await start.json()) as any).message,
-            );
+            const message = ((await start.json()) as any).message;
+
+            // A created container holds its name whether it ran or not, and
+            // nothing else can take that name until it is gone.
+            await this.stopAndDeleteContainer(createResult.Id);
+
+            throw new Error('Cannot start container: ' + message);
           }
         }
 

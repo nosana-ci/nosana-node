@@ -39,7 +39,6 @@ import {
   subscribeStats,
   unsubscribeStats,
 } from './loggers/statsManager.js';
-import { moveTaskManagerGroupOperations } from './operations/moveTaskManagerGroupOperation.js';
 import {
   setResult,
   setResults,
@@ -58,6 +57,7 @@ import { configs } from '../../configs/configs.js';
 import { getSDK } from '../../sdk/index.js';
 import { StatsBuffer } from './loggers/StatsBuffer.js';
 import { pkg } from '../../../static/index.js';
+import { reportError } from '../../monitoring/reportError.js';
 
 export type TaskManagerOps = Array<Operation<OperationType>>;
 
@@ -287,13 +287,13 @@ export default class TaskManager {
    */
   protected statMatchers: Map<WebSocket, (stat: TaskStat) => boolean> = new Map();
 
-  protected TOTAL_LOGS_COUNT: number = 0;
+  protected TOTAL_LOGS_COUNT = 0;
 
   /**
    * Lifecycle status of the task manager.
    * Can be 'init', 'running', 'stopped', or 'done'.
    */
-  protected status: string = 'init';
+  protected status = 'init';
 
   private currentRunningStartPromise?: Promise<void>;
 
@@ -320,8 +320,6 @@ export default class TaskManager {
       stopTaskManagerGroupOperations.bind(this);
     this.restartTaskManagerGroupOperations =
       restartTaskManagerGroupOperations.bind(this);
-    this.moveTaskManagerGroupOperations =
-      moveTaskManagerGroupOperations.bind(this);
     this.stopAllTaskManagerOperations = stopAllTaskManagerOperations.bind(this);
 
     this.createOperationMap = createOperationMap.bind(this);
@@ -397,7 +395,6 @@ export default class TaskManager {
   ) => Promise<void>;
   public stopTaskManagerGroupOperations: (group: string) => Promise<void>;
   public restartTaskManagerGroupOperations: (group: string) => Promise<void>;
-  public moveTaskManagerGroupOperations: (group: string) => Promise<void>;
   public stopAllTaskManagerOperations: (reason: StopReason) => void;
 
   // executions methods
@@ -538,7 +535,8 @@ export default class TaskManager {
    * - Sets status to 'running' and updates the repository with start time.
    * - Iterates through execution groups and runs each op concurrently.
    * - Uses a dynamic while-loop to ensure all ops (including restarts) finish before advancing.
-   * - After all groups finish, updates the flow state to 'success' or keeps previous status.
+   * - After all groups finish, sets the final flow status: 'failed' if any op
+   *   failed, 'success' otherwise (including stopped/expired jobs).
    * - On any uncaught failure, marks the flow as 'failed' with end time.
    */
   public async start() {
@@ -583,6 +581,15 @@ export default class TaskManager {
 
           // Queue each operation in the group for execution
           for (const id of p.ops) {
+            // Only an operation still pending has yet to run: one released by
+            // the operation it depends on runs in that operation's group, which
+            // can be earlier than this one.
+            if (
+              this.operationStatus.get(id) !== OperationProgressStatuses.PENDING
+            ) {
+              continue;
+            }
+
             const dependencyContext = this.dependecyMap.get(
               id,
             ) as DependencyContext;
@@ -654,8 +661,15 @@ export default class TaskManager {
           }
         }
 
-        // If status is still 'running', mark the job as successful
-        this.status = this.status === 'running' ? 'success' : this.status;
+        // The final status only reflects the workload outcome: 'failed' if any
+        // operation failed, 'success' otherwise. How the job ended (stopped,
+        // expired) is tracked in the op statuses/diagnostics, so
+        // ops that were merely stopped don't fail the job.
+        const hasFailedOp = this.repository
+          .getFlowState(this.job)
+          .opStates.some((opState) => opState.status === Statuses.FAILED);
+
+        this.status = hasFailedOp ? Statuses.FAILED : Statuses.SUCCESS;
 
         this.repository.updateflowState(this.job, {
           status: this.status,
@@ -756,17 +770,18 @@ export default class TaskManager {
     promise.finally(() => {
       this.currentGroupOperationsPromises.delete(opId);
 
-      for (const [nextOpId, { execution }] of this.opMap) {
-        if (
-          !this.currentGroup ||
-          !execution ||
-          !execution.depends_on ||
-          !execution.stop_if_dependent_stops
-        )
-          continue;
+      // Read from the dependency map rather than the op's own `depends_on`, so
+      // the pair can be declared from either side: the server naming what it
+      // serves, or those operations naming the server they wait for. Both
+      // produce the same dependents, and only that direction says whose ending
+      // stops the server.
+      for (const [candidateId, { execution }] of this.opMap) {
+        if (!this.currentGroup || !execution?.stop_if_dependent_stops) continue;
 
-        if (execution.depends_on.includes(opId)) {
-          this.stopTaskManagerOperation(this.currentGroup, nextOpId);
+        const dependents = this.dependecyMap.get(candidateId)?.dependents ?? [];
+
+        if (dependents.includes(opId)) {
+          this.stopTaskManagerOperation(this.currentGroup, candidateId);
         }
       }
     });
@@ -787,7 +802,27 @@ export default class TaskManager {
       [StopReasons.UNKNOWN]: { ops: Statuses.FAILED, flow: Statuses.FAILED },
     };
 
-    return map[reason][type];
+    const stop = map[reason];
+
+    // A reason outside the known stops, undefined included, reads as unknown.
+    // Reported, since it means the caller lost the reason and the flow is about
+    // to be recorded as failed on the strength of that.
+    if (!stop) {
+      const description = `Unknown stop reason '${reason}', reading it as unknown.`;
+
+      console.warn(description);
+
+      void reportError({
+        error_type: 'unknownStopReason',
+        error_name: 'Error',
+        error_message: description,
+        error_stack: new Error(description).stack ?? '',
+      });
+
+      return map[StopReasons.UNKNOWN][type];
+    }
+
+    return stop[type];
   }
 
   protected getOpStateIndex(opId: string): number {

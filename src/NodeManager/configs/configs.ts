@@ -1,6 +1,13 @@
 import { NodeConfigsSingleton } from './NodeConfigs.js';
 import { loadConfigurationValue } from '../utils/utils.js';
 
+/**
+ * The published ssh-gateway image. Bumped automatically by the release
+ * pipeline of nosana-ci/tools/containers/ssh-gateway (which matches the
+ * double-quoted tag after "ssh-gateway:"); NOSANA_SSH_GATEWAY_IMAGE overrides it.
+ */
+export const sshGatewayImage = "registry.hub.docker.com/nosana/ssh-gateway:0.1.1";
+
 export type configType = {
   isNodeRun: boolean;
   hostManagerBaseUrl: string;
@@ -44,7 +51,7 @@ export const configs = (options?: { [key: string]: any }): configType => {
       enabled: loadConfigurationValue('NOSANA_SSH_GATEWAY_ENABLED', 'false') === 'true',
       containerImage: loadConfigurationValue(
         'NOSANA_SSH_GATEWAY_IMAGE',
-        'registry.hub.docker.com/nosana/ssh-gateway:latest',
+        sshGatewayImage,
       ),
     },
     webTerminal: {

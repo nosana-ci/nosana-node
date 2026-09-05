@@ -1,12 +1,19 @@
-import type { operations } from '../../../clients/hostManager/schema.js';
+import { DockerAuth } from '@nosana/sdk';
+
 import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
 import { ContainerOrchestrationInterface } from '../../../provider/containerOrchestration/interface.js';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';
 import { repoTagsContainsImage } from '../helpers/repoTagsContainsImage.js';
 
-type MarketRequiredImage =
-  operations['getMarketsByIdRequired-resources']['responses'][200]['content']['application/json']['required_images'][number];
+/**
+ * An image the market requires, and the registry credentials it takes to pull
+ * it. Public images carry none.
+ */
+export type RequiredImage = {
+  name: string;
+  auth?: DockerAuth;
+};
 
 export class ImageManager {
   private fetched: boolean = false;
@@ -20,39 +27,30 @@ export class ImageManager {
   }
 
   public async pullMarketRequiredImages(
-    required_images: (MarketRequiredImage | string)[],
+    required_images: RequiredImage[],
   ): Promise<void> {
-    const images = required_images.map((image, index): MarketRequiredImage => {
-      const entry = typeof image === 'string' ? { name: image } : image;
-      if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) {
-        throw new Error(
-          `Invalid required image at index ${index}: expected a non-empty image name`,
-        );
-      }
-      return entry;
-    });
-
     this.fetched = true;
-    this.market_required_images = images.map(({ name }) => name);
+    this.market_required_images = required_images.map(({ name }) => name);
 
-    for (const { name, server, username, password } of images) {
-      const auth =
-        server !== undefined || username !== undefined || password !== undefined
-          ? { server, username, password }
-          : undefined;
-
+    for (const { name, auth } of required_images) {
       if (!(await this.containerOrchestration.hasImage(name))) {
         await this.containerOrchestration.pullImage(name, auth);
       }
 
-      if (!this.repository.getImageResource(name)) {
-        this.repository.updateImageResource(name, {
-          required: true,
-          lastUsed: new Date(),
-          usage: 1,
-          isPrivate: Boolean(username || password),
-        });
-      }
+      // Written whether or not the image is already known: an image a job
+      // pulled first has an entry that says nothing about the market requiring
+      // it, and `pruneImages` deletes anything not marked required. `isPrivate`
+      // carries the same weight it does for a job image — a credentialed image
+      // is dropped rather than left cached — and only takes effect once the
+      // market stops requiring this one.
+      const known = this.repository.getImageResource(name);
+
+      this.repository.updateImageResource(name, {
+        required: true,
+        isPrivate: !!auth,
+        lastUsed: known?.lastUsed ?? new Date(),
+        usage: known?.usage ?? 1,
+      });
     }
   }
 

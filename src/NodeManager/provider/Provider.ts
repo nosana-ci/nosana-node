@@ -9,7 +9,6 @@ import {
   OperationType,
   Ops,
   Resource,
-  TrustedExecutionEnv,
 } from '@nosana/sdk';
 import EventEmitter from 'events';
 import Dockerode from 'dockerode';
@@ -17,7 +16,10 @@ import Dockerode from 'dockerode';
 import { configs } from '../configs/configs.js';
 import { NodeConfigsSingleton } from '../configs/NodeConfigs.js';
 import { NodeRepository } from '../repository/NodeRepository.js';
-import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
+import {
+  ExposedPortHealthCheck,
+  RestartableHealthCheck,
+} from './ExposedPortHealthCheck.js';
 import { s3HelperImage } from '../node/resource/definition/index.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
 import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
@@ -77,8 +79,8 @@ export class Provider {
     applyLoggingProxyToClass(this);
   }
 
-  public async hasTrustedExecutionEnvCapability(required_environment: TrustedExecutionEnv): Promise<boolean> {
-    return this.containerOrchestration.teeRuntime === required_environment;
+  public async hasTrustedExecutionEnvCapability(): Promise<boolean> {
+    return this.containerOrchestration.teeRuntime !== undefined;
   }
 
   public async stopReverseProxyApi(address: string): Promise<boolean> {
@@ -131,20 +133,27 @@ export class Provider {
       const networks: { [key: string]: {} } = {};
       networks[networkName] = {};
 
-      this.proxyStartupAbortController = new AbortController();
+      const startup = new AbortController();
+      this.proxyStartupAbortController = startup;
 
       await this.ensureSshGatewayContainer();
 
       await this.containerOrchestration.pullImage(
         this.frpcImage,
         undefined,
-        this.proxyStartupAbortController,
+        startup,
       );
 
       this.resourceManager.images.setImage(this.frpcImage);
 
       const doesFrpcExist =
         await this.containerOrchestration.doesContainerExist(frpc_name);
+
+      // Stopped while the image was being pulled, so the proxy is not wanted:
+      // creating it now would put back what the caller has taken down.
+      if (startup.signal.aborted) {
+        throw new Error('API proxy setup was stopped');
+      }
 
       if (!doesFrpcExist) {
         await this.containerOrchestration.runFlowContainer(this.frpcImage, {
@@ -387,24 +396,22 @@ export class Provider {
     try {
       emitter.emit('start');
       let frpcContainer;
-      let container = await this.containerOrchestration.getContainer(op.id);
 
-      const exist = await this.containerOrchestration.doesContainerExist(op.id);
-      const exited = await this.containerOrchestration.isContainerExited(op.id);
+      // A resumed flow re-runs operations that may already have a container, and
+      // the name below is the only handle on it.
+      const index = getOpStateIndex(flow.jobDefinition.ops, op.id);
+      const name = flow.id + '-' + index;
 
-      if (exist && !exited && container.id) {
-        stateManager = new ContainerStateManager(
-          container,
-          controller,
-          emitter,
-          op.args.restart_policy,
-        );
-        await stateManager.startMonitoring();
+      // An operation runs the same way whether or not the flow it belongs to has
+      // already run, so whatever a previous run left behind under these names is
+      // removed rather than resumed from. The runtime refuses to create a
+      // container whose name is still taken, and all three are recreated below.
+      for (const leftover of [name, `frpc-${name}`, `bridge-${name}`]) {
+        if (await this.containerOrchestration.doesContainerExist(leftover)) {
+          await this.containerOrchestration.stopAndDeleteContainer(leftover);
+        }
+      }
 
-        // Reused container is already running (no pull needed) — start the
-        // op-execution timeout clock here too.
-        emitter.emit('container:started');
-      } else {
         await this.containerOrchestration.pullImage(
           op.args.image,
           op.args.authentication?.docker,
@@ -415,8 +422,6 @@ export class Provider {
           this.resourceManager.images.setImage(op.args.image);
         }
 
-        const index = getOpStateIndex(flow.jobDefinition.ops, op.id);
-        const name = flow.id + '-' + index;
         const volumes = getVolumes(op.args, flow);
         const gpu = getGpu(op.args, flow);
         const entrypoint = getEntrypoint(op.args, flow);
@@ -432,6 +437,13 @@ export class Provider {
         const networks: { [key: string]: {} } = {};
         let idMaps: Map<string, ExposedPort> = new Map();
         const ports = getExposePorts(op);
+        // A liveness probe restarts the container under the running op, so the
+        // state manager has to know a stop may not be the op finishing.
+        const restartsOnUnhealthy = ports.some((port) =>
+          port.health_checks?.some(
+            (check) => (check as RestartableHealthCheck).restart_on_failure,
+          ),
+        );
         networks[name] = {};
         await this.containerOrchestration.createNetwork(name, controller);
 
@@ -523,9 +535,16 @@ export class Provider {
           const resourceVolumes = await this.resourceManager.getResourceVolumes(
             (op.args.resources as Resource[]) ?? [],
             controller,
+            { id: flow.id, opIndex: index },
           );
           volumes.push(...resourceVolumes);
         }
+
+        // The op only declares that it wants a TEE; the node's configured
+        // runtime decides how that is fulfilled.
+        const teeRuntime = op.args.trusted_execution_env
+          ? this.containerOrchestration.teeRuntime
+          : undefined;
 
         const createContainerOptions: RunContainerArgs = {
           name,
@@ -541,7 +560,7 @@ export class Provider {
           volumes,
           aliases,
           restart_policy: op.args.restart_policy,
-          runtime: op.args.trusted_execution_env,
+          runtime: teeRuntime,
           labels: {
             [SSH_JOB_LABEL]: flow.id,
             [SSH_OP_LABEL]: op.id,
@@ -549,7 +568,7 @@ export class Provider {
           },
         };
 
-        if (op.args.trusted_execution_env) {
+        if (teeRuntime === 'SEV-SNP') {
           await this.containerOrchestration.pullImage("busybox");
           await this.resourceManager.images.setImage("busybox");
 
@@ -571,7 +590,7 @@ export class Provider {
           }
         }
 
-        container = await this.containerOrchestration.runFlowContainer(
+        const container = await this.containerOrchestration.runFlowContainer(
           op.args.image ?? flow.jobDefinition.global?.image!,
           createContainerOptions
         );
@@ -581,12 +600,12 @@ export class Provider {
         // counted against it.
         emitter.emit('container:started');
 
-        const info = await container.inspect();
+        const startedInfo = await container.inspect();
 
         emitter.emit('updateOpState', { providerId: container.id });
 
-        if (!op.args.trusted_execution_env && info.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
-          emitter.emit('setContainerInternalIp', info.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
+        if (teeRuntime !== 'SEV-SNP' && startedInfo.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
+          emitter.emit('setContainerInternalIp', startedInfo.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
         }
 
         stateManager = new ContainerStateManager(
@@ -594,6 +613,7 @@ export class Provider {
           controller,
           emitter,
           op.args.restart_policy,
+          restartsOnUnhealthy,
         );
         await stateManager.startMonitoring();
 
@@ -603,6 +623,9 @@ export class Provider {
             frpcContainer as Dockerode.Container,
             emitter,
             name,
+            restartsOnUnhealthy
+              ? () => stateManager!.restartContainer()
+              : undefined,
           );
 
           exposedPortHealthCheck.addExposedPortsMap(idMaps);
@@ -612,7 +635,11 @@ export class Provider {
         }
 
         await stateManager.waitForExit();
-      }
+
+        // `wait()` reporting the exit and the log stream finishing its final
+        // flush are independent; drain the stream before results are read off
+        // the logs so the last line (e.g. the op's result) isn't lost.
+        await stateManager.waitForLogsDrained();
 
       const info = await promiseTimeoutWrapper(
         container.inspect({

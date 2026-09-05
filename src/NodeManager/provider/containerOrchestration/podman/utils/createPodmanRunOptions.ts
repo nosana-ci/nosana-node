@@ -47,6 +47,7 @@ export function createPodmanRunOptions(
     restart_policy,
     labels,
     security,
+    runtime,
   } = args;
 
   const devices = gpu
@@ -58,6 +59,10 @@ export function createPodmanRunOptions(
       ]
       : gpuOption.split(',').map((id) => ({ path: `nvidia.com/gpu=${id}` }))
     : [];
+
+  if (runtime === 'SEV-GUEST') {
+    devices.push({ path: '/dev/sev-guest' });
+  }
 
   return {
     image,

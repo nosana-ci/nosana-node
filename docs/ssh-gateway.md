@@ -29,26 +29,24 @@ Relevant code:
 - `src/NodeManager/node/api/routes/post/ssh-authorize.ts` — grant endpoint.
 - `src/NodeManager/node/api/routes/wss/terminal/*` — web-terminal route + auth.
 - `src/NodeManager/configs/configs.ts` — feature flags.
-- `containers/ssh-gateway/*` — the gateway image.
+- [nosana-ci/tools/containers/ssh-gateway](https://gitlab.com/nosana-ci/tools/containers/ssh-gateway)
+  — the gateway image, in its own repository.
 
 ## Enable Host Support
 
 Hosts opt in with the environment variables above. Production defaults keep both
 features disabled; operators must explicitly enable the ones they want.
 
-The SSH gateway image defaults to:
+The SSH gateway image is pinned in `src/NodeManager/configs/configs.ts`
+(`sshGatewayImage`) and bumped automatically when the
+[ssh-gateway](https://gitlab.com/nosana-ci/tools/containers/ssh-gateway)
+repository publishes a release; `NOSANA_SSH_GATEWAY_IMAGE` overrides the pin.
+To test local gateway changes, build the image from a checkout of that
+repository and point the node at it (`docker-run.sh` forwards the variable):
 
 ```sh
-NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:latest
-```
-
-For local devnet runs, `.env.dev` enables both features and pins a specific
-published tag. `docker-run.sh` additionally builds a `nosana/ssh-gateway:local`
-image from `containers/ssh-gateway/`; point `NOSANA_SSH_GATEWAY_IMAGE` at that
-tag if you want to test local gateway changes:
-
-```sh
-npm run dev:start -- --network devnet
+docker build -t nosana/ssh-gateway:local ../ssh-gateway
+NOSANA_SSH_GATEWAY_IMAGE=nosana/ssh-gateway:local npm run dev:start -- --network devnet
 ```
 
 ## Gateway Architecture
@@ -335,7 +333,7 @@ socket access to the runtime.
 
 ## Security Model
 
-The SSH daemon (`containers/ssh-gateway/sshd_config`) is locked down for its
+The SSH daemon (`sshd_config` in the ssh-gateway repository) is locked down for its
 forced-command role:
 
 - `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
@@ -403,10 +401,11 @@ These reflect the current implementation and are candidates for hardening:
 
 ## Local Smoke Test
 
-Build the gateway image and run a labeled workload on the shared network:
+Build the gateway image from a checkout of the ssh-gateway repository and run a
+labeled workload on the shared network:
 
 ```sh
-docker build -t nosana/ssh-gateway:local containers/ssh-gateway
+docker build -t nosana/ssh-gateway:local ../ssh-gateway
 docker network create NOSANA_GATEWAY || true
 docker run -d --name test-job-0 \
   --network NOSANA_GATEWAY \

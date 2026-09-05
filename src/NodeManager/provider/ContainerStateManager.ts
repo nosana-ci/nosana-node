@@ -1,7 +1,7 @@
 import { Readable } from 'stream';
 import { createInterface } from 'readline';
 
-import { parseBuffer } from './utils/parseBuffer.js';
+import { parseLogFrames } from './utils/parseBuffer.js';
 import { parseDockerStat } from './utils/parseDockerStat.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
 
@@ -22,16 +22,24 @@ export class ContainerStateManager {
   private state: ContainerState = 'starting';
   private exitedCheckCount: number = 0;
   private lastLogTimestamp: number = 0; // Unix timestamp in seconds from actual container logs
+  private logRemainder: Buffer = Buffer.alloc(0); // trailing partial frame between chunks
   private readonly EXITED_CHECKS_REQUIRED = 3; // Require 3 consecutive checks before confirming exit
   private currentLogStream: NodeJS.ReadableStream | null = null;
   private currentStatsStream: NodeJS.ReadableStream | null = null;
   private pollingInterval: NodeJS.Timeout | null = null;
+  private restarting = false;
 
   constructor(
     private container: Dockerode.Container,
     private controller: AbortController,
     private emitter: EventEmitter,
     private restartPolicy: RestartPolicy | undefined,
+    /**
+     * Whether a failed liveness probe may restart this container. Like a
+     * restart policy it means a stop is not necessarily the op finishing, so
+     * the container has to be polled rather than waited on.
+     */
+    private restartsOnUnhealthy: boolean = false,
   ) { }
 
   getState(): ContainerState {
@@ -41,7 +49,7 @@ export class ContainerStateManager {
   async startMonitoring() {
     await Promise.all([this.attachLogStream(), this.attachStatsStream()]);
 
-    if (!this.restartPolicy) {
+    if (!this.restartPolicy && !this.restartsOnUnhealthy) {
       this.container
         .wait({ abortSignal: liveAbortSignal(this.controller.signal) })
         .finally(() => {
@@ -59,6 +67,13 @@ export class ContainerStateManager {
     this.pollingInterval = setInterval(async () => {
       if (this.controller.signal.aborted) {
         this.stopMonitoring();
+        return;
+      }
+
+      // A restart takes the container through a stop, which is not the op
+      // ending; hold off on exit detection until it is back.
+      if (this.restarting) {
+        this.exitedCheckCount = 0;
         return;
       }
 
@@ -92,6 +107,10 @@ export class ContainerStateManager {
     // container we're tearing down. Mirrors `attachStatsStream`.
     if (this.controller.signal.aborted) return;
 
+    // Any partial frame buffered from a previous stream can never be completed
+    // by this freshly re-attached stream, so start clean.
+    this.logRemainder = Buffer.alloc(0);
+
     try {
       this.currentLogStream = await this.container.logs({
         stdout: true,
@@ -102,20 +121,35 @@ export class ContainerStateManager {
         abortSignal: liveAbortSignal(this.controller.signal),
       });
 
-      this.currentLogStream.on('data', (data) => {
-        const { log, type, timestamp } = parseBuffer(data);
-        if (!log) return;
-
-        this.lastLogTimestamp = Math.floor(
-          new Date(timestamp).getTime() / 1000,
+      this.currentLogStream.on('data', (data: Buffer) => {
+        // A single 'data' event can carry several multiplexed frames (Docker
+        // coalesces output, especially the final flush at container exit) and
+        // can split one frame across events. Decode every complete frame and
+        // carry any partial trailing frame over to the next chunk.
+        const { logs, rest } = parseLogFrames(
+          Buffer.concat([this.logRemainder, data]),
         );
-        this.emitter.emit('log', log, type, 'container', timestamp);
+        this.logRemainder = rest;
+
+        for (const { log, type, timestamp } of logs) {
+          if (!log) continue;
+
+          this.lastLogTimestamp = Math.floor(
+            new Date(timestamp).getTime() / 1000,
+          );
+          this.emitter.emit('log', log, type, 'container', timestamp);
+        }
       });
 
       this.currentLogStream.on('close', () => {
         this.currentLogStream = null;
 
-        if (this.state === 'running' && !this.controller.signal.aborted) {
+        // A restart closes the stream while the container is briefly stopped;
+        // re-attach so the logs it writes on the way back up aren't lost.
+        if (
+          (this.state === 'running' || this.restarting) &&
+          !this.controller.signal.aborted
+        ) {
           setTimeout(() => this.attachLogStream(), 100);
         }
       });
@@ -135,6 +169,26 @@ export class ContainerStateManager {
     }
   }
 
+  /**
+   * Restart the container in place after a failed liveness probe, keeping the
+   * op alive across it. Returns whether the container came back.
+   */
+  async restartContainer(): Promise<boolean> {
+    if (this.controller.signal.aborted || this.state === 'exited') return false;
+
+    this.restarting = true;
+    try {
+      await this.container.restart();
+      this.state = 'running';
+      return true;
+    } catch (error) {
+      return false;
+    } finally {
+      this.exitedCheckCount = 0;
+      this.restarting = false;
+    }
+  }
+
   async waitForExit(): Promise<void> {
     return new Promise<void>((resolve) => {
       const checkInterval = setInterval(() => {
@@ -144,6 +198,26 @@ export class ContainerStateManager {
         }
       }, 500);
     });
+  }
+
+  /**
+   * Wait for the followed log stream to finish delivering its final buffered
+   * frames after the container has exited.
+   *
+   * `container.wait()` (which drives `waitForExit`) and the log stream are
+   * independent connections, so when `wait()` reports the exit the stream may
+   * still be flushing the last lines (e.g. an op's final result line). Reading
+   * logs or tearing the stream down at that point loses them. The stream's
+   * `close` handler nulls `currentLogStream`, and it won't re-attach once the
+   * container has exited, so a null stream means the flush is complete. Bounded
+   * so a stream that never closes can't stall completion.
+   */
+  async waitForLogsDrained(timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.currentLogStream !== null) {
+      if (this.controller.signal.aborted || Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   stopMonitoring() {

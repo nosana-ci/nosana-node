@@ -11,6 +11,7 @@ import {
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
 } from '../sshGateway.js';
+import { Readable } from 'stream';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
@@ -103,10 +104,7 @@ describe('Provider', () => {
       pullImage: vi.fn().mockResolvedValue(undefined),
       runFlowContainer: vi.fn().mockResolvedValue({
         id: TEST_CONTAINER_ID,
-        logs: vi.fn().mockResolvedValue({
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        }),
+        logs: vi.fn().mockImplementation(async () => Readable.from([])),
         wait: vi.fn().mockResolvedValue(undefined),
         inspect: vi.fn().mockResolvedValue({ State: { ExitCode: 0 } }),
       }),
@@ -116,15 +114,6 @@ describe('Provider', () => {
       createNetwork: vi.fn().mockResolvedValue(undefined),
       deleteNetwork: vi.fn().mockResolvedValue(undefined),
       hasNetwork: vi.fn().mockResolvedValue(false),
-      getContainer: vi.fn().mockReturnValue({
-        id: TEST_CONTAINER_ID,
-        logs: vi.fn().mockResolvedValue({
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        }),
-        wait: vi.fn().mockResolvedValue(undefined),
-        inspect: vi.fn().mockResolvedValue({ State: { ExitCode: 0 } }),
-      }),
       getContainersByName: vi.fn().mockResolvedValue([]),
       getContainerByName: vi.fn().mockResolvedValue({
         putArchive: vi.fn().mockResolvedValue(undefined),
@@ -161,6 +150,21 @@ describe('Provider', () => {
       mockRepository,
       mockResourceManager,
     );
+  });
+
+  describe('hasTrustedExecutionEnvCapability', () => {
+    it('is true when the node has any TEE runtime configured', async () => {
+      mockContainerOrchestration.teeRuntime = 'SEV-GUEST';
+      expect(await provider.hasTrustedExecutionEnvCapability()).toBe(true);
+
+      mockContainerOrchestration.teeRuntime = 'SEV-SNP';
+      expect(await provider.hasTrustedExecutionEnvCapability()).toBe(true);
+    });
+
+    it('is false when no TEE runtime is configured', async () => {
+      mockContainerOrchestration.teeRuntime = undefined;
+      expect(await provider.hasTrustedExecutionEnvCapability()).toBe(false);
+    });
   });
 
   describe('generateFrpcContainerConfig', () => {
@@ -612,6 +616,107 @@ describe('Provider', () => {
         );
         expect(frpcContainerCall).toBeDefined();
         expect(frpcContainerCall[0]).toBe(TEST_FRPC_IMAGE);
+      });
+    });
+
+    describe('when operation requests a TEE', () => {
+      const teeFlow: Flow = {
+        ...baseFlow,
+        jobDefinition: {
+          ...baseFlow.jobDefinition,
+          ops: [
+            {
+              id: TEST_OP_ID,
+              type: TEST_OP_TYPE,
+              args: {
+                image: TEST_OP_CONTAINER_IMAGE,
+                trusted_execution_env: 'SEV-SNP',
+              },
+            },
+          ],
+        },
+      };
+
+      const teeOp: Operation<'container/run'> = {
+        id: TEST_OP_ID,
+        type: TEST_OP_TYPE,
+        args: {
+          image: TEST_OP_CONTAINER_IMAGE,
+          trusted_execution_env: 'SEV-SNP',
+        },
+      };
+
+      beforeEach(() => {
+        (isOpExposed as any).mockReturnValue(false);
+        (getExposePorts as any).mockReturnValue([]);
+      });
+
+      const findOpContainerCall = () =>
+        mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === TEST_OP_CONTAINER_IMAGE,
+        );
+
+      const findBridgeContainerCall = () =>
+        mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === 'busybox',
+        );
+
+      it('on a SEV-SNP node, runs the op behind a bridge container with the custom runtime', async () => {
+        mockContainerOrchestration.teeRuntime = 'SEV-SNP';
+
+        await provider.taskManagerContainerRunOperation(
+          teeFlow,
+          teeOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(mockContainerOrchestration.pullImage).toHaveBeenCalledWith(
+          'busybox',
+        );
+        const bridgeCall = findBridgeContainerCall();
+        expect(bridgeCall[1].name).toBe(`bridge-${TEST_FLOW_ID}-0`);
+
+        const opCall = findOpContainerCall();
+        expect(opCall[1].runtime).toBe('SEV-SNP');
+        expect(opCall[1].bind_network_to_container).toBe(
+          `container:bridge-${TEST_FLOW_ID}-0`,
+        );
+        expect(opCall[1].aliases).toBeUndefined();
+      });
+
+      it('on a SEV-GUEST node, runs the op directly with the SEV-GUEST runtime', async () => {
+        mockContainerOrchestration.teeRuntime = 'SEV-GUEST';
+
+        await provider.taskManagerContainerRunOperation(
+          teeFlow,
+          teeOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findBridgeContainerCall()).toBeUndefined();
+
+        const opCall = findOpContainerCall();
+        expect(opCall[1].runtime).toBe('SEV-GUEST');
+        expect(opCall[1].bind_network_to_container).toBeUndefined();
+      });
+
+      it('without a TEE request, passes no runtime even on a TEE-capable node', async () => {
+        mockContainerOrchestration.teeRuntime = 'SEV-GUEST';
+
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findBridgeContainerCall()).toBeUndefined();
+
+        const opCall = findOpContainerCall();
+        expect(opCall[1].runtime).toBeUndefined();
+        expect(opCall[1].bind_network_to_container).toBeUndefined();
       });
     });
 
