@@ -140,6 +140,8 @@ describe('Provider', () => {
       getFlow: vi.fn().mockReturnValue({ id: TEST_FLOW_ID, state: { status: 'running' }, jobDefinition: {} }),
       getSshKeyGrants: vi.fn(),
       setSshKeyGrants: vi.fn(),
+      getSshHostKey: vi.fn(),
+      setSshHostKey: vi.fn(),
     };
 
     mockResourceManager = {
@@ -862,17 +864,32 @@ describe('Provider', () => {
         expect(JSON.parse(sidecarCall[1].env.FRP_PROXIES)).toStrictEqual([
           sshProxy,
         ]);
+        expect(mockRepository.updateflowStateSecret).not.toHaveBeenCalled();
 
-        const sidecar = await mockContainerOrchestration.runFlowContainer.mock
-          .results[0].value;
-        expect(sidecar.putArchive).toHaveBeenCalledWith(expect.anything(), {
+        // The seed runs between create and start, through the hook.
+        expect(sidecarCall[1].beforeStart).toEqual(expect.any(Function));
+        const created = { putArchive: vi.fn().mockResolvedValue(undefined) };
+        await sidecarCall[1].beforeStart(created);
+        expect(created.putArchive).toHaveBeenCalledWith(expect.anything(), {
           path: SSH_SIDECAR_KEYS_DIR,
         });
         expect(mockRepository.setSshKeyGrants).toHaveBeenCalledWith(
           TEST_FLOW_ID,
           [],
         );
-        expect(mockRepository.updateflowStateSecret).not.toHaveBeenCalled();
+        expect(mockRepository.setSshHostKey).toHaveBeenCalledWith(
+          TEST_FLOW_ID,
+          expect.stringContaining('BEGIN PRIVATE KEY'),
+        );
+      });
+
+      it('reuses the job host key for every sidecar it seeds', async () => {
+        mockRepository.getSshHostKey.mockReturnValue('-----BEGIN PRIVATE KEY-----\nstored\n');
+        const sidecarCall = await runOperation();
+        await sidecarCall[1].beforeStart({
+          putArchive: vi.fn().mockResolvedValue(undefined),
+        });
+        expect(mockRepository.setSshHostKey).not.toHaveBeenCalled();
       });
 
       it('adds the SSH proxy next to the exposed ports', async () => {

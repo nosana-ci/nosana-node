@@ -1,5 +1,5 @@
 import { Readable } from 'stream';
-import { randomUUID } from 'crypto';
+import { generateKeyPairSync, randomUUID } from 'crypto';
 import type { SshKeyGrant } from '../db/index.js';
 import type { Container } from 'dockerode';
 
@@ -14,6 +14,7 @@ export const SSH_SIDECAR_USER = 'nosana';
 export const SSH_SIDECAR_PORT = 22;
 export const SSH_SIDECAR_KEYS_DIR = '/nosana-ssh';
 export const SSH_SIDECAR_KEYS_FILE = 'authorized_keys';
+export const SSH_SIDECAR_HOST_KEY_FILE = 'host_key';
 export const SSH_AUTHORIZED_KEY_OPTIONS = 'restrict,pty';
 
 export const MAX_SSH_PUBLIC_KEYS = 10;
@@ -87,10 +88,46 @@ export function getSshKeyIdentity(key: string): string {
   return key.trim().split(/\s+/).slice(0, 2).join(' ');
 }
 
+/** An ed25519 host key as PKCS#8 PEM, which sshgw reads as it is. */
+export function generateSshHostKey(): string {
+  return generateKeyPairSync('ed25519').privateKey.export({
+    type: 'pkcs8',
+    format: 'pem',
+  }) as string;
+}
+
 /**
- * Atomically replaces a sidecar's authorized_keys. sshgw re-reads the file on
- * every attempt and enforces expiry-time itself, so no reload or timer is
- * needed.
+ * Seeds a created, not yet started sidecar with the job's host key and its
+ * current authorized_keys, so sshgw finds both on its first start and never
+ * answers with a fresh identity or an empty key file.
+ */
+export async function seedSshSidecar(
+  container: Container,
+  seed: { hostKey: string; keys: SshKeyGrant[] },
+): Promise<void> {
+  await container.putArchive(
+    Readable.from(
+      createTar([
+        {
+          name: SSH_SIDECAR_HOST_KEY_FILE,
+          content: Buffer.from(seed.hostKey, 'utf8'),
+          mode: 0o600,
+        },
+        {
+          name: SSH_SIDECAR_KEYS_FILE,
+          content: formatAuthorizedKeys(seed.keys),
+          mode: 0o600,
+        },
+      ]),
+    ),
+    { path: SSH_SIDECAR_KEYS_DIR },
+  );
+}
+
+/**
+ * Atomically replaces a running sidecar's authorized_keys. sshgw re-reads the
+ * file on every attempt and enforces expiry-time itself, so no reload or timer
+ * is needed.
  */
 export async function replaceSshAuthorizedKeys(
   container: Container,
@@ -99,6 +136,20 @@ export async function replaceSshAuthorizedKeys(
   const target = `${SSH_SIDECAR_KEYS_DIR}/${SSH_SIDECAR_KEYS_FILE}`;
   const stagedName = `.keys-${randomUUID()}`;
   const staged = `${SSH_SIDECAR_KEYS_DIR}/${stagedName}`;
+  const content = formatAuthorizedKeys(keys);
+  await container.putArchive(
+    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
+    { path: SSH_SIDECAR_KEYS_DIR },
+  );
+  await execInSidecar(
+    container,
+    'mv -f "$1" "$2"',
+    [staged, target],
+    'Failed to apply SSH keys in the sidecar',
+  );
+}
+
+function formatAuthorizedKeys(keys: SshKeyGrant[]): Buffer {
   const lines = keys.map(({ sshPublicKey, expiresAt }) => {
     if (!isSshPublicKey(sshPublicKey))
       throw new Error('Invalid SSH public key');
@@ -111,20 +162,7 @@ export async function replaceSshAuthorizedKeys(
             .replace(/[-:T]/g, '')}Z"`;
     return `${SSH_AUTHORIZED_KEY_OPTIONS}${expiry} ${sshPublicKey}`;
   });
-  const content = Buffer.from(
-    lines.length ? `${lines.join('\n')}\n` : '',
-    'utf8',
-  );
-  await container.putArchive(
-    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
-    { path: SSH_SIDECAR_KEYS_DIR },
-  );
-  await execInSidecar(
-    container,
-    'mv -f "$1" "$2"',
-    [staged, target],
-    'Failed to apply SSH keys in the sidecar',
-  );
+  return Buffer.from(lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
 }
 
 /** Runs a shell script in the sidecar and fails on a non-zero exit code. */
@@ -229,16 +267,36 @@ export function isSafeIdentifier(value: string): boolean {
   return /^[A-Za-z0-9._:-]+$/.test(value);
 }
 
-/**
- * Builds an in-memory POSIX ustar archive containing a single regular file.
- * Used to ship small authorized_keys files into the sidecar container via the
- * runtime's putArchive endpoint without pulling in a tar dependency.
- */
 export function createSingleFileTar(
   name: string,
   content: Buffer,
   mode: number,
 ): Buffer {
+  return createTar([{ name, content, mode }]);
+}
+
+/**
+ * Builds an in-memory POSIX ustar archive of small regular files. Used to
+ * ship the key files into the sidecar container via the runtime's putArchive
+ * endpoint without pulling in a tar dependency.
+ */
+export function createTar(
+  files: Array<{ name: string; content: Buffer; mode: number }>,
+): Buffer {
+  // Two zero-filled 512-byte blocks mark the end of the archive.
+  const trailer = Buffer.alloc(1024, 0);
+  return Buffer.concat([...files.map(tarEntry), trailer]);
+}
+
+function tarEntry({
+  name,
+  content,
+  mode,
+}: {
+  name: string;
+  content: Buffer;
+  mode: number;
+}): Buffer {
   const header = Buffer.alloc(512, 0);
 
   const writeOctal = (value: number, offset: number, length: number) => {
@@ -267,8 +325,5 @@ export function createSingleFileTar(
   const body = Buffer.alloc(paddedContentLength, 0);
   content.copy(body);
 
-  // Two zero-filled 512-byte blocks mark the end of the archive.
-  const trailer = Buffer.alloc(1024, 0);
-
-  return Buffer.concat([header, body, trailer]);
+  return Buffer.concat([header, body]);
 }

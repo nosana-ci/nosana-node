@@ -392,8 +392,7 @@ export class Provider {
             );
           }
 
-          frpcContainer = await this.containerOrchestration.runFlowContainer(
-            this.frpcImage,
+          const sidecarConfig: RunContainerArgs =
             this.generateFrpcContainerConfig(
               name,
               networks,
@@ -402,14 +401,19 @@ export class Provider {
               isLoadBalanced,
               deploymentHash,
               sshEnabled ? { opIndex: index } : undefined,
-            ),
-          );
-
-          // Keys are job wide and may have been authorized before this
-          // operation started; every sidecar begins from the effective set.
+            );
           if (sshEnabled) {
-            await this.sshAccess.prepare(flow.id, frpcContainer);
+            // Keys are job wide and may have been authorized before this
+            // operation started. The sidecar is seeded with the effective set
+            // and the job's host key before sshgw starts, so it never answers
+            // with a fresh identity or an empty key file.
+            sidecarConfig.beforeStart = (sidecar) =>
+              this.sshAccess.prepare(flow.id, sidecar);
           }
+          frpcContainer = await this.containerOrchestration.runFlowContainer(
+            this.frpcImage,
+            sidecarConfig,
+          );
 
           if (exposed) {
             if (op.args.private) {

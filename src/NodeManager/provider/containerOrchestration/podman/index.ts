@@ -73,6 +73,14 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
 
         if (create.status === 201) {
           const createResult: any = await create.json();
+          if (args.beforeStart) {
+            try {
+              await args.beforeStart(this.docker.getContainer(createResult.Id));
+            } catch (error) {
+              await this.stopAndDeleteContainer(createResult.Id);
+              throw error;
+            }
+          }
           const start = await this.libPodAPICall(
             `/containers/${createResult.Id}/start`,
             {

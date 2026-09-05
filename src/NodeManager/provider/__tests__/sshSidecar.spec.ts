@@ -1,12 +1,15 @@
+import { createPrivateKey } from 'crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
   createSingleFileTar,
   createSshSidecarProxy,
   extractSshPublicKeys,
+  generateSshHostKey,
   getSshHostname,
   getSshSidecarName,
   replaceSshAuthorizedKeys,
+  seedSshSidecar,
   SSH_SIDECAR_KEYS_DIR,
 } from '../sshSidecar.js';
 
@@ -94,6 +97,36 @@ describe('sshSidecar', () => {
     expect(contents).toBe('');
   });
 
+  it('generates an ed25519 host key and seeds a sidecar with it and the keys in one archive', async () => {
+    const hostKey = generateSshHostKey();
+    expect(hostKey).toMatch(/^-----BEGIN PRIVATE KEY-----\n/);
+    expect(createPrivateKey(hostKey).asymmetricKeyType).toBe('ed25519');
+    expect(generateSshHostKey()).not.toBe(hostKey);
+
+    let archive: Buffer | undefined;
+    let destination: string | undefined;
+    const container = {
+      putArchive: async (stream: NodeJS.ReadableStream, options: { path: string }) => {
+        archive = await streamToBuffer(stream);
+        destination = options.path;
+      },
+      exec: async () => {
+        throw new Error('a created container cannot exec');
+      },
+    } as any;
+
+    await seedSshSidecar(container, {
+      hostKey,
+      keys: [{ sshPublicKey: publicKeyA }],
+    });
+
+    expect(destination).toBe(SSH_SIDECAR_KEYS_DIR);
+    expect(readTarFiles(archive!)).toStrictEqual({
+      host_key: hostKey,
+      authorized_keys: `restrict,pty ${publicKeyA}\n`,
+    });
+  });
+
   it('rejects an unsuccessful sidecar exec', async () => {
     const container = {
       putArchive: async () => {},
@@ -157,4 +190,16 @@ function readTarFileName(tar: Buffer): string {
 function readTarFileContent(tar: Buffer): string {
   const size = parseInt(tar.toString('ascii', 124, 135).trim(), 8);
   return tar.toString('utf8', 512, 512 + size);
+}
+
+function readTarFiles(tar: Buffer): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (let offset = 0; offset + 512 <= tar.length; ) {
+    const name = readTarFileName(tar.subarray(offset));
+    if (!name) break;
+    const size = parseInt(tar.toString('ascii', offset + 124, offset + 135).trim(), 8);
+    files[name] = tar.toString('utf8', offset + 512, offset + 512 + size);
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
 }

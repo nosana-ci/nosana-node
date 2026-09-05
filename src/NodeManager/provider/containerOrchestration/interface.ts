@@ -83,6 +83,12 @@ export type RunContainerArgs = {
     pidsLimit?: number;
     memoryBytes?: number;
   };
+  /**
+   * Runs between create and start with the container handle, so files can be
+   * put in place before the entrypoint runs. A failure removes the created
+   * container and fails the run.
+   */
+  beforeStart?: (container: Container) => Promise<void>;
 };
 
 export interface ContainerOrchestrationInterface {

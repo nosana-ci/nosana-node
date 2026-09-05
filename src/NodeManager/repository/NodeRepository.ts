@@ -98,6 +98,16 @@ export class NodeRepository {
     this.persist();
   }
 
+  public getSshHostKey(id: string): string | undefined {
+    return this.db.data.sshHostKeys?.[id];
+  }
+
+  public setSshHostKey(id: string, privateKeyPem: string): void {
+    this.db.data.sshHostKeys ??= {};
+    this.db.data.sshHostKeys[id] = privateKeyPem;
+    this.persist();
+  }
+
   public getFlow(id: string): Flow {
     return this.db.data.flows[id];
   }
@@ -114,6 +124,7 @@ export class NodeRepository {
   public deleteflow(id: string): void {
     delete this.db.data.flows[id];
     if (this.db.data.sshKeyGrants) delete this.db.data.sshKeyGrants[id];
+    if (this.db.data.sshHostKeys) delete this.db.data.sshHostKeys[id];
     this.persist();
   }
 

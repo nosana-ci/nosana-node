@@ -8,7 +8,9 @@ import {
   extractSshPublicKeys,
   getSshKeyIdentity,
   isSshPublicKey,
+  generateSshHostKey,
   replaceSshAuthorizedKeys,
+  seedSshSidecar,
 } from './sshSidecar.js';
 
 export class SshAccessError extends Error {
@@ -195,9 +197,29 @@ export class SshAccessManager {
     ]);
   }
 
-  /** Seeds a freshly created sidecar with the job's current effective keys. */
+  /**
+   * Seeds a created, not yet started sidecar with the job's host key and its
+   * current effective keys.
+   */
   async prepare(jobId: string, sidecar: Container): Promise<void> {
-    await this.apply([sidecar], jobId, (keys) => keys);
+    await this.serial(jobId, async () => {
+      const keys = this.read(jobId);
+      checkLimits(keys);
+      this.repository.setSshKeyGrants(jobId, keys);
+      await seedSshSidecar(sidecar, { hostKey: this.hostKey(jobId), keys });
+    });
+  }
+
+  /**
+   * One host key per job, kept in the database so every sidecar of the job,
+   * including recreated ones and later operations, presents the same identity.
+   */
+  private hostKey(jobId: string): string {
+    const stored = this.repository.getSshHostKey(jobId);
+    if (stored) return stored;
+    const generated = generateSshHostKey();
+    this.repository.setSshHostKey(jobId, generated);
+    return generated;
   }
 
   /** Sidecars die with their operation; only the saved state needs clearing. */
