@@ -340,15 +340,12 @@ export class ApiHandler {
 
     this.api.use(express.json());
 
-    // SSH routes validate the standard header themselves, against the owner
-    // recorded in the local flow rather than an on-chain lookup, so they are
-    // registered ahead of the shared job-owner middleware on purpose.
+    this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
+
     this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
     this.api.get('/job/:jobId/ssh/keys', getSshKeysRoute);
     this.api.put('/job/:jobId/ssh/keys', putSshKeysRoute);
     this.api.delete('/job/:jobId/ssh/keys', deleteSshKeyRoute);
-
-    this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
 
     // GET Routes
     this.api.get('/node/info', getNodeInfoRoute);

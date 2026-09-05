@@ -1,5 +1,3 @@
-import { Keypair } from '@solana/web3.js';
-import { AuthorizationManager } from '@nosana/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import {
   postSshAuthorizeRoute,
@@ -8,32 +6,17 @@ import {
   deleteSshKeyRoute,
 } from '../ssh-authorize.js';
 
-vi.mock('../../../../../sdk/index.js', async () => {
-  const { AuthorizationManager } = await import('@nosana/sdk');
-  const { Keypair } = await import('@solana/web3.js');
-  return {
-    getSDK: () => ({
-      authorization: new AuthorizationManager(Keypair.generate()),
-    }),
-  };
-});
-
 const sshPublicKey =
   'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a';
-const owner = Keypair.generate();
-async function fixture(body: unknown, signer = owner) {
-  const headers = await new AuthorizationManager(signer).generateHeader(
-    'job-123',
-  );
+
+// The job owner's signature is checked by the shared middleware before these
+// handlers run, so the fixture carries no header.
+function fixture(body: unknown) {
   const req: any = {
     params: { jobId: 'job-123' },
-    headers: { authorization: headers.get('authorization') },
     body,
     repository: {
-      getFlow: vi.fn(() => ({
-        project: owner.publicKey.toString(),
-        state: { status: 'running' },
-      })),
+      getFlow: vi.fn(() => ({ project: 'owner', state: { status: 'running' } })),
     },
     provider: {
       authorizeSshKeyForJob: vi.fn().mockResolvedValue(undefined),
@@ -49,9 +32,9 @@ async function fixture(body: unknown, signer = owner) {
   return { req, res };
 }
 
-describe('SSH header authorization routes', () => {
-  it('accepts the standard Kit header and a permanent key without expiry', async () => {
-    const { req, res } = await fixture({ sshPublicKey });
+describe('SSH key routes', () => {
+  it('accepts a permanent key without expiry', async () => {
+    const { req, res } = fixture({ sshPublicKey });
     await postSshAuthorizeRoute(req, res);
     expect(req.provider.authorizeSshKeyForJob).toHaveBeenCalledWith(
       'job-123',
@@ -67,7 +50,7 @@ describe('SSH header authorization routes', () => {
   });
   it('accepts an explicit expiry beyond five minutes', async () => {
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const { req, res } = await fixture({ sshPublicKey, expiresAt });
+    const { req, res } = fixture({ sshPublicKey, expiresAt });
     await postSshAuthorizeRoute(req, res);
     expect(res.status).toHaveBeenCalledWith(201);
     expect(res.json.mock.calls[0][0].expiresAt).toBe(expiresAt);
@@ -80,59 +63,36 @@ describe('SSH header authorization routes', () => {
     new Date(0).toISOString(),
     '2030-02-30T00:00:00Z',
   ])('rejects invalid expiry %s', async (expiresAt) => {
-    const { req, res } = await fixture({ sshPublicKey, expiresAt });
+    const { req, res } = fixture({ sshPublicKey, expiresAt });
     await postSshAuthorizeRoute(req, res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(req.provider.authorizeSshKeyForJob).not.toHaveBeenCalled();
   });
-  it.each([undefined, 'bad', ['bad'], 'job-123:not-base58'])(
-    'rejects malformed auth %s',
-    async (header) => {
-      const { req, res } = await fixture({ sshPublicKey });
-      req.headers.authorization = header;
+  it.each([undefined, { project: 'owner', state: { status: 'success' } }])(
+    'rejects a missing or ended job',
+    async (flow) => {
+      const { req, res } = fixture({ sshPublicKey });
+      req.repository.getFlow.mockReturnValue(flow);
       await postSshAuthorizeRoute(req, res);
-      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.status).toHaveBeenCalledWith(404);
       expect(req.provider.authorizeSshKeyForJob).not.toHaveBeenCalled();
     },
   );
-  it('rejects a valid signature from another wallet', async () => {
-    const { req, res } = await fixture({ sshPublicKey }, Keypair.generate());
-    await postSshAuthorizeRoute(req, res);
-    expect(res.status).toHaveBeenCalledWith(401);
-  });
-  it('rejects the old signed body when no header is supplied', async () => {
-    const { req, res } = await fixture({ message: 'old', signature: 'old' });
-    req.headers = {};
-    await postSshAuthorizeRoute(req, res);
-    expect(res.status).toHaveBeenCalledWith(401);
-  });
-  it.each([
-    undefined,
-    {
-      project: owner.publicKey.toString(),
-      state: { endTime: 1, status: 'success' },
-    },
-  ])('rejects a missing or ended job', async (flow) => {
-    const { req, res } = await fixture({ sshPublicKey });
-    req.repository.getFlow.mockReturnValue(flow);
-    await postSshAuthorizeRoute(req, res);
-    expect(res.status).toHaveBeenCalledWith(404);
-  });
-  it.each([getSshKeysRoute, putSshKeysRoute, deleteSshKeyRoute])(
-    'protects every key-management route',
-    async (route) => {
-      const { req, res } = await fixture(
-        { sshPublicKey, publicKeys: [] },
-        Keypair.generate(),
-      );
+  it('answers 503 on every key route when the provider is unavailable', async () => {
+    for (const route of [
+      postSshAuthorizeRoute,
+      getSshKeysRoute,
+      putSshKeysRoute,
+      deleteSshKeyRoute,
+    ]) {
+      const { req, res } = fixture({ sshPublicKey, publicKeys: [] });
+      req.provider = undefined;
       await route(req, res);
-      expect(res.status).toHaveBeenCalledWith(401);
-      for (const method of Object.values(req.provider))
-        expect(method).not.toHaveBeenCalled();
-    },
-  );
-  it('lists, replaces, and revokes through authenticated provider operations', async () => {
-    const { req, res } = await fixture({ sshPublicKey, publicKeys: [] });
+      expect(res.status).toHaveBeenCalledWith(503);
+    }
+  });
+  it('lists, replaces, and revokes through the provider', async () => {
+    const { req, res } = fixture({ sshPublicKey, publicKeys: [] });
     await getSshKeysRoute(req, res);
     expect(res.json).toHaveBeenCalledWith({
       job: 'job-123',
@@ -150,8 +110,8 @@ describe('SSH header authorization routes', () => {
       sshPublicKey,
     );
   });
-  it('never reports success when the gateway write fails', async () => {
-    const { req, res } = await fixture({ sshPublicKey });
+  it('never reports success when the sidecar write fails', async () => {
+    const { req, res } = fixture({ sshPublicKey });
     req.provider.authorizeSshKeyForJob.mockRejectedValue(
       new Error('internal detail'),
     );

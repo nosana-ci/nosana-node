@@ -168,11 +168,13 @@ comment), **not** full `authorized_keys` entries with options. The node:
 
 ## SSH — Option 2: Authorize And Manage Keys
 
-All SSH HTTP routes validate the standard Nosana `Authorization: message:signature`
-header using the SDK's `authorization.validateHeader`, against the active job's
-`flow.project` wallet. Clients should use Kit's SSH service, which generates the
-header through `generateHeaders`. Deployment manager must sign with the deployment
-wallet, not the dashboard user's wallet. Do not log headers or signatures.
+All SSH HTTP routes sit behind the node's shared job-owner middleware, like
+every other `/job/:jobId/*` route: the standard Nosana
+`Authorization: message:signature` header is validated with the SDK against the
+job poster looked up on chain. Clients should use Kit's SSH service, which
+generates the header through `generateHeaders`. Deployment manager must sign
+with the deployment wallet, not the dashboard user's wallet. Do not log headers
+or signatures.
 
 ### Authorize a key
 
@@ -365,6 +367,7 @@ cleanup. In practice they end when the workload container is removed.
 - **SSH authorization follows the standard Nosana header protocol.** Headers
   are reusable credentials for the job owner; they do not sign the request body.
   Use HTTPS and never expose or log them. Rate limiting remains a follow-up.
+  Each request costs the shared middleware one on-chain job lookup.
 
 ## Local Smoke Test
 

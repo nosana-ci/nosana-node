@@ -1,6 +1,4 @@
-import { PublicKey } from '@solana/web3.js';
 import { Response } from 'express';
-import { getSDK } from '../../../../sdk/index.js';
 import { SSH_SIDECAR_USER } from '../../../../provider/sshSidecar.js';
 import {
   isActiveSshFlow,
@@ -15,6 +13,11 @@ export type SshAuthorizationRequestBody = {
   expiresAt?: string;
 };
 
+/**
+ * The job owner's signature has already been checked by the shared
+ * verifyJobOwnerSignatureMiddleware; this only maps the SSH operation onto
+ * an active flow and onto HTTP statuses.
+ */
 async function handleSshRequest(
   req: NodeAPIRequest<{ jobId: string }, unknown>,
   res: Response,
@@ -27,19 +30,6 @@ async function handleSshRequest(
     const flow = req.repository?.getFlow(jobId);
     if (!flow || !isActiveSshFlow(flow))
       throw new SshAccessError('Could not find active job', 404);
-    let authorized = false;
-    try {
-      authorized = getSDK().authorization.validateHeader(req.headers, {
-        publicKey: new PublicKey(flow.project),
-      });
-    } catch {
-      /* Return a stable error without including credentials. */
-    }
-    if (!authorized)
-      throw new SshAccessError(
-        'Unauthorized Request: expected a valid Authorization header',
-        401,
-      );
     if (!req.provider)
       throw new SshAccessError('SSH provider is not available', 503);
     const result = await action(jobId);
