@@ -1,17 +1,19 @@
+import { createPrivateKey } from 'crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
   createSingleFileTar,
-  createSshGatewayProxy,
+  createSshSidecarProxy,
   extractSshPublicKeys,
-  getAuthorizedKeysFileName,
+  generateSshHostKey,
+  getSshHostname,
+  getSshSidecarName,
   replaceSshAuthorizedKeys,
-  removeSshAuthorizedKeys,
-  SSH_GATEWAY_GRANTS_DIR,
-  SSH_GATEWAY_KEYS_DIR,
-} from '../sshGateway.js';
+  seedSshSidecar,
+  SSH_SIDECAR_KEYS_DIR,
+} from '../sshSidecar.js';
 
-describe('sshGateway', () => {
+describe('sshSidecar', () => {
   const publicKeyA =
     'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a';
   const publicKeyB =
@@ -60,13 +62,14 @@ describe('sshGateway', () => {
     expect(keys).toStrictEqual([]);
   });
 
-  it('derives the per-job authorized_keys file name', () => {
-    expect(getAuthorizedKeysFileName('test-job')).toBe(
-      'nosana-test-job.authorized_keys',
+  it('derives the sidecar name and SSH hostname of an operation', () => {
+    expect(getSshSidecarName('test-job', 1)).toBe('frpc-test-job-1');
+    expect(getSshHostname('test-job', 1, 'node.k8s.dev.nos.ci')).toBe(
+      'test-job-1-ssh.node.k8s.dev.nos.ci',
     );
   });
 
-  it('atomically replaces keys, encodes UTC expiry, and clears legacy grants', async () => {
+  it('atomically replaces the sidecar keys and encodes UTC expiry', async () => {
     const commands: string[][] = [];
     let contents = '';
     const container = {
@@ -81,23 +84,50 @@ describe('sshGateway', () => {
         };
       },
     } as any;
-    await replaceSshAuthorizedKeys(container, 'test-job', [
+    await replaceSshAuthorizedKeys(container, [
       { sshPublicKey: publicKeyA },
       { sshPublicKey: publicKeyB, expiresAt: '2026-08-30T12:30:45.000Z' },
     ]);
     expect(contents).toBe(
       `restrict,pty ${publicKeyA}\nrestrict,pty,expiry-time="20260830123045Z" ${publicKeyB}\n`,
     );
-    expect(commands[0]).toContain(
-      '/nosana-ssh/keys/nosana-test-job.authorized_keys',
-    );
-    expect(commands[0]).toContain('/nosana-ssh/grants/nosana-test-job');
+    expect(commands[0]).toContain(`${SSH_SIDECAR_KEYS_DIR}/authorized_keys`);
     expect(commands[0][2]).toContain('mv -f');
-    await replaceSshAuthorizedKeys(container, 'test-job', []);
+    await replaceSshAuthorizedKeys(container, []);
     expect(contents).toBe('');
   });
 
-  it('rejects an unsuccessful gateway exec', async () => {
+  it('generates an ed25519 host key and seeds a sidecar with it and the keys in one archive', async () => {
+    const hostKey = generateSshHostKey();
+    expect(hostKey).toMatch(/^-----BEGIN PRIVATE KEY-----\n/);
+    expect(createPrivateKey(hostKey).asymmetricKeyType).toBe('ed25519');
+    expect(generateSshHostKey()).not.toBe(hostKey);
+
+    let archive: Buffer | undefined;
+    let destination: string | undefined;
+    const container = {
+      putArchive: async (stream: NodeJS.ReadableStream, options: { path: string }) => {
+        archive = await streamToBuffer(stream);
+        destination = options.path;
+      },
+      exec: async () => {
+        throw new Error('a created container cannot exec');
+      },
+    } as any;
+
+    await seedSshSidecar(container, {
+      hostKey,
+      keys: [{ sshPublicKey: publicKeyA }],
+    });
+
+    expect(destination).toBe(SSH_SIDECAR_KEYS_DIR);
+    expect(readTarFiles(archive!)).toStrictEqual({
+      host_key: hostKey,
+      authorized_keys: `restrict,pty ${publicKeyA}\n`,
+    });
+  });
+
+  it('rejects an unsuccessful sidecar exec', async () => {
     const container = {
       putArchive: async () => {},
       exec: async () => ({
@@ -105,36 +135,9 @@ describe('sshGateway', () => {
         inspect: async () => ({ ExitCode: 1 }),
       }),
     } as any;
-    await expect(
-      replaceSshAuthorizedKeys(container, 'test-job', []),
-    ).rejects.toThrow('Failed to apply');
-  });
-
-  it('removes the per-job authorized_keys file and kills active sessions', async () => {
-    let cmd: string[] | undefined;
-    const container = {
-      exec: async ({ Cmd }: { Cmd: string[] }) => {
-        cmd = Cmd;
-        return {
-          inspect: async () => ({ ExitCode: 0 }),
-          start: async () => {
-            const { Readable } = await import('stream');
-            return Readable.from([]);
-          },
-        };
-      },
-    } as any;
-
-    await removeSshAuthorizedKeys(container, 'test-job');
-    expect(cmd).toStrictEqual([
-      'sh',
-      '-c',
-      'set -e; rm -f "$1"; rm -rf "$2"; pkill -KILL -u "$3" 2>/dev/null || true',
-      '--',
-      `${SSH_GATEWAY_KEYS_DIR}/nosana-test-job.authorized_keys`,
-      `${SSH_GATEWAY_GRANTS_DIR}/nosana-test-job`,
-      'nosana-test-job',
-    ]);
+    await expect(replaceSshAuthorizedKeys(container, [])).rejects.toThrow(
+      'Failed to apply',
+    );
   });
 
   it('builds a valid single-file ustar archive', () => {
@@ -156,16 +159,16 @@ describe('sshGateway', () => {
     expect(stored).toBe(sum);
   });
 
-  it('generates the tcpmux/httpconnect FRP proxy for SSH', () => {
+  it('generates the per-operation tcpmux/httpconnect FRP proxy for SSH', () => {
     expect(
-      createSshGatewayProxy('node-id', 'node.k8s.dev.nos.ci'),
+      createSshSidecarProxy('job-id', 1, 'node.k8s.dev.nos.ci'),
     ).toStrictEqual({
-      name: 'ssh-gateway-node-id',
+      name: 'ssh-job-id-1',
       type: 'tcpmux',
       multiplexer: 'httpconnect',
-      localIp: 'nosana-ssh-gateway',
+      localIp: '127.0.0.1',
       localPort: 22,
-      customDomain: 'node-id-ssh.node.k8s.dev.nos.ci',
+      customDomain: 'job-id-1-ssh.node.k8s.dev.nos.ci',
     });
   });
 });
@@ -187,4 +190,16 @@ function readTarFileName(tar: Buffer): string {
 function readTarFileContent(tar: Buffer): string {
   const size = parseInt(tar.toString('ascii', 124, 135).trim(), 8);
   return tar.toString('utf8', 512, 512 + size);
+}
+
+function readTarFiles(tar: Buffer): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (let offset = 0; offset + 512 <= tar.length; ) {
+    const name = readTarFileName(tar.subarray(offset));
+    if (!name) break;
+    const size = parseInt(tar.toString('ascii', offset + 124, offset + 135).trim(), 8);
+    files[name] = tar.toString('utf8', offset + 512, offset + 512 + size);
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
 }

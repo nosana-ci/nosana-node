@@ -8,9 +8,10 @@ import {
   extractSshPublicKeys,
   getSshKeyIdentity,
   isSshPublicKey,
+  generateSshHostKey,
   replaceSshAuthorizedKeys,
-  removeSshAuthorizedKeys,
-} from './sshGateway.js';
+  seedSshSidecar,
+} from './sshSidecar.js';
 
 export class SshAccessError extends Error {
   constructor(message: string, public readonly status: number) {
@@ -73,12 +74,17 @@ function checkLimits(keys: SshKeyGrant[]): void {
   }
 }
 
-/** Persists the effective key set, including an empty set after revocation. */
+/**
+ * Owns a job's effective SSH key set. The node database is the source of
+ * truth; every running sidecar of the job is written from it, and a sidecar
+ * created later starts from it, so keys authorized mid-job reach operations
+ * that have not started yet.
+ */
 export class SshAccessManager {
   private queues = new Map<string, Promise<unknown>>();
   constructor(
     private repository: NodeRepository,
-    private gateway: () => Promise<Container>,
+    private sidecars: (jobId: string) => Promise<Container[]>,
     private now: () => number = Date.now,
   ) {}
 
@@ -118,17 +124,21 @@ export class SshAccessManager {
   }
 
   private apply(
-    container: Container,
+    containers: Container[],
     jobId: string,
     change: (keys: SshKeyGrant[]) => SshKeyGrant[],
   ): Promise<SshKeyGrant[]> {
     return this.serial(jobId, async () => {
       const keys = change(this.read(jobId));
       checkLimits(keys);
-      // Save desired state first. A failed gateway write must not resurrect revoked
-      // keys on restart; callers receive an error and can safely retry the update.
+      // Save desired state first. A failed sidecar write must not resurrect
+      // revoked keys later; callers receive an error and can safely retry.
       this.repository.setSshKeyGrants(jobId, keys);
-      await replaceSshAuthorizedKeys(container, jobId, keys);
+      await Promise.all(
+        containers.map((container) =>
+          replaceSshAuthorizedKeys(container, keys),
+        ),
+      );
       return keys;
     });
   }
@@ -137,8 +147,7 @@ export class SshAccessManager {
     jobId: string,
     change: (keys: SshKeyGrant[]) => SshKeyGrant[],
   ): Promise<SshKeyGrant[]> {
-    // Gateway restoration acquires the same per-job locks; do it before locking.
-    return this.apply(await this.gateway(), jobId, change);
+    return this.apply(await this.sidecars(jobId), jobId, change);
   }
 
   async authorize(
@@ -188,22 +197,36 @@ export class SshAccessManager {
     ]);
   }
 
-  async prepare(jobId: string): Promise<void> {
-    await this.update(jobId, (keys) => keys);
+  /**
+   * Seeds a created, not yet started sidecar with the job's host key and its
+   * current effective keys.
+   */
+  async prepare(jobId: string, sidecar: Container): Promise<void> {
+    await this.serial(jobId, async () => {
+      const keys = this.read(jobId);
+      checkLimits(keys);
+      this.repository.setSshKeyGrants(jobId, keys);
+      await seedSshSidecar(sidecar, { hostKey: this.hostKey(jobId), keys });
+    });
   }
 
-  async restore(container: Container): Promise<void> {
-    for (const flow of Object.values(this.repository.getFlows())) {
-      if (isActiveSshFlow(flow)) await this.apply(container, flow.id, (keys) => keys);
-      else await this.cleanup(flow.id, container);
-    }
+  /**
+   * One host key per job, kept in the database so every sidecar of the job,
+   * including recreated ones and later operations, presents the same identity.
+   */
+  private hostKey(jobId: string): string {
+    const stored = this.repository.getSshHostKey(jobId);
+    if (stored) return stored;
+    const generated = generateSshHostKey();
+    this.repository.setSshHostKey(jobId, generated);
+    return generated;
   }
 
-  async cleanup(jobId: string, container?: Container): Promise<void> {
+  /** Sidecars die with their operation; only the saved state needs clearing. */
+  async cleanup(jobId: string): Promise<void> {
     await this.serial(jobId, async () => {
       // Retain the empty override until the flow is deleted.
       this.repository.setSshKeyGrants(jobId, []);
-      if (container) await removeSshAuthorizedKeys(container, jobId);
     });
   }
 }

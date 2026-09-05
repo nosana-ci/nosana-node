@@ -5,19 +5,19 @@ import { isOpExposed, getExposePorts } from '@nosana/sdk';
 import { generateProxies } from '../../utils/expose-util.js';
 import EventEmitter from 'events';
 import {
-  SSH_GATEWAY_CONTAINER_NAME,
-  SSH_GATEWAY_HOST_KEYS_DIR,
   SSH_JOB_LABEL,
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
-} from '../sshGateway.js';
+  SSH_SERVICE_LABEL,
+  SSH_SIDECAR_KEYS_DIR,
+  SSH_SIDECAR_SERVICE,
+} from '../sshSidecar.js';
 import { Readable } from 'stream';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
-const TEST_SSH_GATEWAY_IMAGE = 'test-ssh-gateway-image:latest';
-let TEST_SSH_GATEWAY_ENABLED = false;
+let TEST_SSH_ENABLED = false;
 
 
 vi.mock('../../configs/configs.js', () => ({
@@ -28,9 +28,8 @@ vi.mock('../../configs/configs.js', () => ({
       containerImage: TEST_FRPC_IMAGE,
       nodeInternalHostName: 'nosana-node',
     },
-    sshGateway: {
-      enabled: TEST_SSH_GATEWAY_ENABLED,
-      containerImage: TEST_SSH_GATEWAY_IMAGE,
+    ssh: {
+      enabled: TEST_SSH_ENABLED,
     },
   }),
 }));
@@ -98,7 +97,7 @@ describe('Provider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    TEST_SSH_GATEWAY_ENABLED = false;
+    TEST_SSH_ENABLED = false;
 
     mockContainerOrchestration = {
       pullImage: vi.fn().mockResolvedValue(undefined),
@@ -107,6 +106,11 @@ describe('Provider', () => {
         logs: vi.fn().mockImplementation(async () => Readable.from([])),
         wait: vi.fn().mockResolvedValue(undefined),
         inspect: vi.fn().mockResolvedValue({ State: { ExitCode: 0 } }),
+        putArchive: vi.fn().mockResolvedValue(undefined),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn(async () => Readable.from([])),
+          inspect: vi.fn().mockResolvedValue({ ExitCode: 0 }),
+        }),
       }),
       doesContainerExist: vi.fn().mockResolvedValue(false),
       isContainerExited: vi.fn().mockResolvedValue(false),
@@ -136,6 +140,8 @@ describe('Provider', () => {
       getFlow: vi.fn().mockReturnValue({ id: TEST_FLOW_ID, state: { status: 'running' }, jobDefinition: {} }),
       getSshKeyGrants: vi.fn(),
       setSshKeyGrants: vi.fn(),
+      getSshHostKey: vi.fn(),
+      setSshHostKey: vi.fn(),
     };
 
     mockResourceManager = {
@@ -328,6 +334,55 @@ describe('Provider', () => {
       expect(result.env.JOB_ID).toBe(TEST_CUSTOM_FLOW_ID);
     });
 
+    it('adds the SSH sidecar settings when an operation index is given', () => {
+      const result = provider.generateFrpcContainerConfig(
+        TEST_CONTAINER_NAME,
+        baseNetworks,
+        baseFlow,
+        baseProxies,
+        false,
+        undefined,
+        { opIndex: 2 },
+      );
+
+      expect(result).toStrictEqual({
+        name: TEST_FRPC_CONTAINER_NAME,
+        cmd: ['/entrypoint.sh'],
+        networks: baseNetworks,
+        requires_network_mode: true,
+        restart_policy: 'on-failure',
+        env: {
+          FRP_SERVER_ADDR: TEST_SERVER_ADDRESS,
+          FRP_SERVER_PORT: TEST_SERVER_PORT.toString(),
+          NOSANA_ID: TEST_FLOW_ID,
+          FRP_PROXIES: JSON.stringify(baseProxies),
+          DEPLOYMENT_ID: '',
+          JOB_ID: TEST_FLOW_ID,
+          SSH_GATEWAY_ENABLED: '1',
+          SSHGW_JOB_ID: TEST_FLOW_ID,
+          SSHGW_OP_INDEX: '2',
+          DOCKER_HOST: 'unix:///var/run/docker.sock',
+        },
+        volumes: [
+          {
+            type: 'bind',
+            name: '/var/run/docker.sock',
+            dest: '/var/run/docker.sock',
+            readonly: true,
+          },
+        ],
+        labels: {
+          [SSH_JOB_LABEL]: TEST_FLOW_ID,
+          [SSH_OP_INDEX_LABEL]: '2',
+          [SSH_SERVICE_LABEL]: SSH_SIDECAR_SERVICE,
+        },
+        security: {
+          capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+          pidsLimit: 128,
+        },
+      });
+    });
+
     it('should prefix container name with frpc-', () => {
       const result = provider.generateFrpcContainerConfig(
         TEST_CONTAINER_NAME,
@@ -361,8 +416,8 @@ describe('Provider', () => {
   });
 
   describe('generateApiFrpcProxies', () => {
-    it('adds the SSH tcpmux/httpconnect proxy when SSH gateway is enabled', () => {
-      TEST_SSH_GATEWAY_ENABLED = true;
+    it('publishes only the node API; SSH is served per operation', () => {
+      TEST_SSH_ENABLED = true;
 
       expect(provider.generateApiFrpcProxies(TEST_ADDRESS, TEST_API_PORT))
         .toStrictEqual([
@@ -371,14 +426,6 @@ describe('Provider', () => {
             localIp: 'nosana-node',
             localPorts: TEST_API_PORT,
             customDomain: TEST_ADDRESS + '.' + TEST_SERVER_ADDRESS,
-          },
-          {
-            name: `ssh-gateway-${TEST_ADDRESS}`,
-            type: 'tcpmux',
-            multiplexer: 'httpconnect',
-            localIp: 'nosana-ssh-gateway',
-            localPort: 22,
-            customDomain: `${TEST_ADDRESS}-ssh.${TEST_SERVER_ADDRESS}`,
           },
         ]);
     });
@@ -435,80 +482,69 @@ describe('Provider', () => {
       expect(frpcContainerCall).toBeDefined();
       expect(frpcContainerCall[0]).toBe(TEST_FRPC_IMAGE);
     });
-
-    it('should run SSH gateway without publishing a host port when enabled', async () => {
-      TEST_SSH_GATEWAY_ENABLED = true;
-      mockContainerOrchestration.doesContainerExist.mockResolvedValue(false);
-
-      await provider.setUpReverseProxyApi(testAddress, TEST_API_PORT);
-
-      const gatewayCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
-        (call: any[]) => call[0] === TEST_SSH_GATEWAY_IMAGE,
-      );
-
-      expect(gatewayCall).toBeDefined();
-      expect(gatewayCall[1]).toMatchObject({
-        name: SSH_GATEWAY_CONTAINER_NAME,
-        aliases: [SSH_GATEWAY_CONTAINER_NAME],
-        env: {
-          RUNTIME: 'docker',
-          DOCKER_HOST: 'unix:///var/run/docker.sock',
-        },
-        volumes: [
-          {
-            type: 'bind',
-            name: '/var/run/docker.sock',
-            dest: '/var/run/docker.sock',
-            readonly: true,
-          },
-          {
-            name: `${SSH_GATEWAY_CONTAINER_NAME}-host-keys`,
-            dest: SSH_GATEWAY_HOST_KEYS_DIR,
-          },
-        ],
-        security: {
-          capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
-          pidsLimit: 128,
-          memoryBytes: 256 * 1024 * 1024,
-        },
-      });
-      expect(gatewayCall[1]).not.toHaveProperty('ports');
-    });
   });
 
   describe('authorizeSshKeyForJob', () => {
-    it('pushes an expiring SSH grant into the gateway container', async () => {
-      TEST_SSH_GATEWAY_ENABLED = true;
-      mockContainerOrchestration.doesContainerExist.mockResolvedValue(false);
-      const gatewayContainer = {
-        exec: vi.fn().mockResolvedValue({
-          inspect: vi.fn().mockResolvedValue({ ExitCode: 0 }),
-          start: vi.fn(async () => {
-            const { Readable } = await import('stream');
-            return Readable.from([]);
-          }),
-        }),
-        putArchive: vi.fn().mockResolvedValue(undefined),
-      };
-      mockContainerOrchestration.getContainerByName.mockResolvedValue(
-        gatewayContainer,
-      );
+    const publicKey =
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a';
+    const sidecar = (running: boolean) => ({
+      inspect: vi.fn().mockResolvedValue({ State: { Running: running } }),
+      putArchive: vi.fn().mockResolvedValue(undefined),
+      exec: vi.fn().mockResolvedValue({
+        inspect: vi.fn().mockResolvedValue({ ExitCode: 0 }),
+        start: vi.fn(async () => Readable.from([])),
+      }),
+    });
 
-      await provider.authorizeSshKeyForJob(
-        TEST_FLOW_ID,
-        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a',
-        new Date(Date.now() + 60000).toISOString(),
-      );
+    it('saves the key and writes it into every running sidecar of the job', async () => {
+      TEST_SSH_ENABLED = true;
+      const first = sidecar(true);
+      const stopped = sidecar(false);
+      mockRepository.getFlow.mockReturnValue({
+        id: TEST_FLOW_ID,
+        state: { status: 'running' },
+        jobDefinition: { ops: [{}, {}] },
+      });
+      mockContainerOrchestration.getContainersByName.mockResolvedValue([
+        first,
+        stopped,
+      ]);
+      const expiresAt = new Date(Date.now() + 60000).toISOString();
 
-      expect(gatewayContainer.exec).toHaveBeenCalledWith(
+      await provider.authorizeSshKeyForJob(TEST_FLOW_ID, publicKey, expiresAt);
+
+      expect(mockContainerOrchestration.getContainersByName).toHaveBeenCalledWith([
+        `frpc-${TEST_FLOW_ID}-0`,
+        `frpc-${TEST_FLOW_ID}-1`,
+      ]);
+      expect(mockRepository.setSshKeyGrants).toHaveBeenCalledWith(TEST_FLOW_ID, [
+        { sshPublicKey: publicKey, expiresAt },
+      ]);
+      expect(first.putArchive).toHaveBeenCalledWith(expect.anything(), {
+        path: SSH_SIDECAR_KEYS_DIR,
+      });
+      expect(first.exec).toHaveBeenCalledWith(
         expect.objectContaining({
-          Cmd: expect.arrayContaining(['/nosana-ssh/keys/nosana-flow-123.authorized_keys']),
+          Cmd: expect.arrayContaining([`${SSH_SIDECAR_KEYS_DIR}/authorized_keys`]),
         }),
       );
-      expect(gatewayContainer.putArchive).toHaveBeenCalledWith(
-        expect.anything(),
-        { path: '/nosana-ssh/keys' },
-      );
+      expect(stopped.putArchive).not.toHaveBeenCalled();
+    });
+
+    it('still saves the key when no sidecar is running yet', async () => {
+      TEST_SSH_ENABLED = true;
+      mockRepository.getFlow.mockReturnValue({
+        id: TEST_FLOW_ID,
+        state: { status: 'running' },
+        jobDefinition: { ops: [{}] },
+      });
+      mockContainerOrchestration.getContainersByName.mockResolvedValue([]);
+
+      await provider.authorizeSshKeyForJob(TEST_FLOW_ID, publicKey);
+
+      expect(mockRepository.setSshKeyGrants).toHaveBeenCalledWith(TEST_FLOW_ID, [
+        { sshPublicKey: publicKey },
+      ]);
     });
   });
 
@@ -780,6 +816,106 @@ describe('Provider', () => {
           [SSH_OP_LABEL]: TEST_OP_ID,
           [SSH_OP_INDEX_LABEL]: '0',
         });
+      });
+    });
+
+    describe('when SSH is enabled', () => {
+      const sshProxy = {
+        name: `ssh-${TEST_FLOW_ID}-0`,
+        type: 'tcpmux',
+        multiplexer: 'httpconnect',
+        localIp: '127.0.0.1',
+        localPort: 22,
+        customDomain: `${TEST_FLOW_ID}-0-ssh.${TEST_SERVER_ADDRESS}`,
+      };
+
+      const runOperation = async () => {
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+        return mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === TEST_FRPC_IMAGE,
+        );
+      };
+
+      beforeEach(() => {
+        TEST_SSH_ENABLED = true;
+        (isOpExposed as any).mockReturnValue(false);
+        (getExposePorts as any).mockReturnValue([]);
+      });
+
+      it('runs a sidecar for an operation without exposed ports and seeds its keys', async () => {
+        const sidecarCall = await runOperation();
+
+        expect(sidecarCall).toBeDefined();
+        expect(sidecarCall[1]).toMatchObject({
+          name: `frpc-${TEST_FLOW_ID}-0`,
+          restart_policy: 'on-failure',
+          env: {
+            SSH_GATEWAY_ENABLED: '1',
+            SSHGW_JOB_ID: TEST_FLOW_ID,
+            SSHGW_OP_INDEX: '0',
+            DOCKER_HOST: 'unix:///var/run/docker.sock',
+          },
+        });
+        expect(JSON.parse(sidecarCall[1].env.FRP_PROXIES)).toStrictEqual([
+          sshProxy,
+        ]);
+        expect(mockRepository.updateflowStateSecret).not.toHaveBeenCalled();
+
+        // The seed runs between create and start, through the hook.
+        expect(sidecarCall[1].beforeStart).toEqual(expect.any(Function));
+        const created = { putArchive: vi.fn().mockResolvedValue(undefined) };
+        await sidecarCall[1].beforeStart(created);
+        expect(created.putArchive).toHaveBeenCalledWith(expect.anything(), {
+          path: SSH_SIDECAR_KEYS_DIR,
+        });
+        expect(mockRepository.setSshKeyGrants).toHaveBeenCalledWith(
+          TEST_FLOW_ID,
+          [],
+        );
+        expect(mockRepository.setSshHostKey).toHaveBeenCalledWith(
+          TEST_FLOW_ID,
+          expect.stringContaining('BEGIN PRIVATE KEY'),
+        );
+      });
+
+      it('reuses the job host key for every sidecar it seeds', async () => {
+        mockRepository.getSshHostKey.mockReturnValue('-----BEGIN PRIVATE KEY-----\nstored\n');
+        const sidecarCall = await runOperation();
+        await sidecarCall[1].beforeStart({
+          putArchive: vi.fn().mockResolvedValue(undefined),
+        });
+        expect(mockRepository.setSshHostKey).not.toHaveBeenCalled();
+      });
+
+      it('adds the SSH proxy next to the exposed ports', async () => {
+        (isOpExposed as any).mockReturnValue(true);
+        (getExposePorts as any).mockReturnValue([
+          // @ts-ignore
+          { port: parseInt(TEST_CONTAINER_PORT_1), type: 'http' },
+        ]);
+        (generateProxies as any).mockReturnValue({
+          proxies: [{ name: TEST_PROXY_NAME_1 }],
+          idMap: new Map(),
+        });
+
+        const sidecarCall = await runOperation();
+
+        expect(JSON.parse(sidecarCall[1].env.FRP_PROXIES)).toStrictEqual([
+          { name: TEST_PROXY_NAME_1 },
+          sshProxy,
+        ]);
+        expect(mockRepository.updateflowStateSecret).toHaveBeenCalled();
+      });
+
+      it('does not run a sidecar when the runtime is not reached over a socket', async () => {
+        mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
+
+        expect(await runOperation()).toBeUndefined();
       });
     });
   });

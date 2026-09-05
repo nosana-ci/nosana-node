@@ -62,7 +62,7 @@ describe('SSH header authorization routes', () => {
     expect(res.json).toHaveBeenCalledWith({
       authorized: true,
       job: 'job-123',
-      sshUser: 'nosana-job-123',
+      sshUser: 'nosana',
     });
   });
   it('accepts an explicit expiry beyond five minutes', async () => {
@@ -136,7 +136,7 @@ describe('SSH header authorization routes', () => {
     await getSshKeysRoute(req, res);
     expect(res.json).toHaveBeenCalledWith({
       job: 'job-123',
-      sshUser: 'nosana-job-123',
+      sshUser: 'nosana',
       keys: [{ sshPublicKey }],
     });
     await putSshKeysRoute(req, res);

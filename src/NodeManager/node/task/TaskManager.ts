@@ -559,7 +559,6 @@ export default class TaskManager {
           status: this.status,
           startTime: Date.now(),
         });
-        await this.provider.prepareSshAccessForJob(flow.id);
         this.events.emit('flow:updated', {
           jobId: this.job,
           type: 'status:start',

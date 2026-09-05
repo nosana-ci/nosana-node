@@ -323,6 +323,7 @@ export class DockerContainerOrchestration
       });
 
       try {
+        if (args.beforeStart) await args.beforeStart(container);
         await container.start();
       } catch (error) {
         // A created container holds its name whether it ran or not, and nothing

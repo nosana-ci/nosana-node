@@ -1,17 +1,20 @@
 import { Readable } from 'stream';
-import { randomUUID } from 'crypto';
+import { generateKeyPairSync, randomUUID } from 'crypto';
 import type { SshKeyGrant } from '../db/index.js';
 import type { Container } from 'dockerode';
 
 export const SSH_JOB_LABEL = 'com.nosana.job';
 export const SSH_OP_LABEL = 'com.nosana.op';
 export const SSH_OP_INDEX_LABEL = 'com.nosana.opIndex';
-export const SSH_GATEWAY_CONTAINER_NAME = 'nosana-ssh-gateway';
-export const SSH_GATEWAY_MOUNT_PATH = '/nosana-ssh';
-export const SSH_GATEWAY_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/keys`;
-export const SSH_GATEWAY_GRANTS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/grants`;
-export const SSH_GATEWAY_HOST_KEYS_DIR = `${SSH_GATEWAY_MOUNT_PATH}/host-keys`;
-export const SSH_GATEWAY_PORT = 22;
+export const SSH_SERVICE_LABEL = 'com.nosana.service';
+export const SSH_SIDECAR_SERVICE = 'ssh-sidecar';
+/** The only user name sshgw accepts; the hostname identifies the job. */
+export const SSH_SIDECAR_USER = 'nosana';
+/** sshgw listens on loopback inside the sidecar; only frpc can reach it. */
+export const SSH_SIDECAR_PORT = 22;
+export const SSH_SIDECAR_KEYS_DIR = '/nosana-ssh';
+export const SSH_SIDECAR_KEYS_FILE = 'authorized_keys';
+export const SSH_SIDECAR_HOST_KEY_FILE = 'host_key';
 export const SSH_AUTHORIZED_KEY_OPTIONS = 'restrict,pty';
 
 export const MAX_SSH_PUBLIC_KEYS = 10;
@@ -27,13 +30,17 @@ const SSH_PUBLIC_KEY_ALGORITHMS = new Set([
   'sk-ecdsa-sha2-nistp256@openssh.com',
 ]);
 
-export function getSshUserForJob(jobId: string): string {
-  assertSafeJobId(jobId);
-  return `nosana-${jobId}`;
+/** The frpc sidecar of an operation, which also runs sshgw when SSH is on. */
+export function getSshSidecarName(jobId: string, opIndex: number): string {
+  return `frpc-${jobId}-${opIndex}`;
 }
 
-export function getAuthorizedKeysFileName(jobId: string): string {
-  return `${getSshUserForJob(jobId)}.authorized_keys`;
+export function getSshHostname(
+  jobId: string,
+  opIndex: number,
+  serverAddr: string,
+): string {
+  return `${jobId}-${opIndex}-ssh.${serverAddr}`;
 }
 
 export function extractSshPublicKeys(jobDefinition: unknown): string[] {
@@ -81,15 +88,68 @@ export function getSshKeyIdentity(key: string): string {
   return key.trim().split(/\s+/).slice(0, 2).join(' ');
 }
 
-/** Atomically replaces all grants; OpenSSH enforces expiry without a timer. */
+/** An ed25519 host key as PKCS#8 PEM, which sshgw reads as it is. */
+export function generateSshHostKey(): string {
+  return generateKeyPairSync('ed25519').privateKey.export({
+    type: 'pkcs8',
+    format: 'pem',
+  }) as string;
+}
+
+/**
+ * Seeds a created, not yet started sidecar with the job's host key and its
+ * current authorized_keys, so sshgw finds both on its first start and never
+ * answers with a fresh identity or an empty key file.
+ */
+export async function seedSshSidecar(
+  container: Container,
+  seed: { hostKey: string; keys: SshKeyGrant[] },
+): Promise<void> {
+  await container.putArchive(
+    Readable.from(
+      createTar([
+        {
+          name: SSH_SIDECAR_HOST_KEY_FILE,
+          content: Buffer.from(seed.hostKey, 'utf8'),
+          mode: 0o600,
+        },
+        {
+          name: SSH_SIDECAR_KEYS_FILE,
+          content: formatAuthorizedKeys(seed.keys),
+          mode: 0o600,
+        },
+      ]),
+    ),
+    { path: SSH_SIDECAR_KEYS_DIR },
+  );
+}
+
+/**
+ * Atomically replaces a running sidecar's authorized_keys. sshgw re-reads the
+ * file on every attempt and enforces expiry-time itself, so no reload or timer
+ * is needed.
+ */
 export async function replaceSshAuthorizedKeys(
   container: Container,
-  jobId: string,
   keys: SshKeyGrant[],
 ): Promise<void> {
-  const target = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(jobId)}`;
+  const target = `${SSH_SIDECAR_KEYS_DIR}/${SSH_SIDECAR_KEYS_FILE}`;
   const stagedName = `.keys-${randomUUID()}`;
-  const staged = `${SSH_GATEWAY_KEYS_DIR}/${stagedName}`;
+  const staged = `${SSH_SIDECAR_KEYS_DIR}/${stagedName}`;
+  const content = formatAuthorizedKeys(keys);
+  await container.putArchive(
+    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
+    { path: SSH_SIDECAR_KEYS_DIR },
+  );
+  await execInSidecar(
+    container,
+    'mv -f "$1" "$2"',
+    [staged, target],
+    'Failed to apply SSH keys in the sidecar',
+  );
+}
+
+function formatAuthorizedKeys(keys: SshKeyGrant[]): Buffer {
   const lines = keys.map(({ sshPublicKey, expiresAt }) => {
     if (!isSshPublicKey(sshPublicKey))
       throw new Error('Invalid SSH public key');
@@ -102,45 +162,11 @@ export async function replaceSshAuthorizedKeys(
             .replace(/[-:T]/g, '')}Z"`;
     return `${SSH_AUTHORIZED_KEY_OPTIONS}${expiry} ${sshPublicKey}`;
   });
-  const content = Buffer.from(
-    lines.length ? `${lines.join('\n')}\n` : '',
-    'utf8',
-  );
-  await container.putArchive(
-    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
-    { path: SSH_GATEWAY_KEYS_DIR },
-  );
-  await execInGateway(
-    container,
-    'set -e; mv -f "$1" "$2"; rm -rf "$3"',
-    [staged, target, `${SSH_GATEWAY_GRANTS_DIR}/${getSshUserForJob(jobId)}`],
-    'Failed to apply SSH keys in the gateway',
-  );
+  return Buffer.from(lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
 }
 
-/**
- * Removes a per-job authorized_keys file from the gateway container.
- */
-export async function removeSshAuthorizedKeys(
-  container: Container,
-  jobId: string,
-): Promise<void> {
-  const user = getSshUserForJob(jobId);
-  const keysTarget = `${SSH_GATEWAY_KEYS_DIR}/${getAuthorizedKeysFileName(
-    jobId,
-  )}`;
-  const grantsTarget = `${SSH_GATEWAY_GRANTS_DIR}/${user}`;
-
-  await execInGateway(
-    container,
-    'set -e; rm -f "$1"; rm -rf "$2"; pkill -KILL -u "$3" 2>/dev/null || true',
-    [keysTarget, grantsTarget, user],
-    'Failed to clean up SSH access',
-  );
-}
-
-/** Runs a shell script in the gateway and fails on a non-zero exit code. */
-async function execInGateway(
+/** Runs a shell script in the sidecar and fails on a non-zero exit code. */
+async function execInSidecar(
   container: Container,
   script: string,
   args: string[],
@@ -163,14 +189,23 @@ async function consumeExecStream(stream: NodeJS.ReadableStream): Promise<void> {
   });
 }
 
-export function createSshGatewayProxy(nodeId: string, serverAddr: string) {
+/**
+ * The frpc proxy that publishes an operation's sshgw. It is deliberately not
+ * part of any deployment load-balancer group: a shell has to land on this
+ * replica.
+ */
+export function createSshSidecarProxy(
+  jobId: string,
+  opIndex: number,
+  serverAddr: string,
+) {
   return {
-    name: `ssh-gateway-${nodeId}`,
+    name: `ssh-${jobId}-${opIndex}`,
     type: 'tcpmux',
     multiplexer: 'httpconnect',
-    localIp: SSH_GATEWAY_CONTAINER_NAME,
-    localPort: SSH_GATEWAY_PORT,
-    customDomain: `${nodeId}-ssh.${serverAddr}`,
+    localIp: '127.0.0.1',
+    localPort: SSH_SIDECAR_PORT,
+    customDomain: getSshHostname(jobId, opIndex, serverAddr),
   };
 }
 
@@ -232,22 +267,36 @@ export function isSafeIdentifier(value: string): boolean {
   return /^[A-Za-z0-9._:-]+$/.test(value);
 }
 
-function assertSafeJobId(jobId: string): void {
-  if (!isSafeIdentifier(jobId)) {
-    throw new Error(`Invalid job id for SSH access: ${jobId}`);
-  }
-}
-
-/**
- * Builds an in-memory POSIX ustar archive containing a single regular file.
- * Used to ship small authorized_keys files into the gateway container via the
- * runtime's putArchive endpoint without pulling in a tar dependency.
- */
 export function createSingleFileTar(
   name: string,
   content: Buffer,
   mode: number,
 ): Buffer {
+  return createTar([{ name, content, mode }]);
+}
+
+/**
+ * Builds an in-memory POSIX ustar archive of small regular files. Used to
+ * ship the key files into the sidecar container via the runtime's putArchive
+ * endpoint without pulling in a tar dependency.
+ */
+export function createTar(
+  files: Array<{ name: string; content: Buffer; mode: number }>,
+): Buffer {
+  // Two zero-filled 512-byte blocks mark the end of the archive.
+  const trailer = Buffer.alloc(1024, 0);
+  return Buffer.concat([...files.map(tarEntry), trailer]);
+}
+
+function tarEntry({
+  name,
+  content,
+  mode,
+}: {
+  name: string;
+  content: Buffer;
+  mode: number;
+}): Buffer {
   const header = Buffer.alloc(512, 0);
 
   const writeOctal = (value: number, offset: number, length: number) => {
@@ -276,8 +325,5 @@ export function createSingleFileTar(
   const body = Buffer.alloc(paddedContentLength, 0);
   content.copy(body);
 
-  // Two zero-filled 512-byte blocks mark the end of the archive.
-  const trailer = Buffer.alloc(1024, 0);
-
-  return Buffer.concat([header, body, trailer]);
+  return Buffer.concat([header, body]);
 }

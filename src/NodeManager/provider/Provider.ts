@@ -33,14 +33,14 @@ import {
 } from '../utils/expose-util.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
 import {
-  SSH_GATEWAY_CONTAINER_NAME,
-  SSH_GATEWAY_HOST_KEYS_DIR,
-  SSH_GATEWAY_PORT,
   SSH_JOB_LABEL,
   SSH_OP_INDEX_LABEL,
   SSH_OP_LABEL,
-  createSshGatewayProxy,
-} from './sshGateway.js';
+  SSH_SERVICE_LABEL,
+  SSH_SIDECAR_SERVICE,
+  createSshSidecarProxy,
+  getSshSidecarName,
+} from './sshSidecar.js';
 import {
   createJobTerminalExec,
   type TerminalSession,
@@ -50,19 +50,11 @@ import { SshAccessManager } from './SshAccessManager.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
-  private readonly sshGatewayImage = configs().sshGateway.containerImage;
   private sshAccessManager?: SshAccessManager;
-  private sshGatewayStartup?: Promise<void>;
-  private sshGatewayRestored = false;
   private get sshAccess(): SshAccessManager {
     return (this.sshAccessManager ??= new SshAccessManager(
       this.repository,
-      async () => {
-        if (!configs().sshGateway.enabled)
-          throw new Error('SSH gateway is not enabled');
-        await this.ensureSshGatewayContainer();
-        return this.getSshGatewayContainer();
-      },
+      (jobId) => this.getSshSidecars(jobId),
     ));
   }
   private proxyStartupAbortController: AbortController | undefined = undefined;
@@ -94,12 +86,6 @@ export class Provider {
         await this.containerOrchestration.stopAndDeleteContainer(frpc_name);
       }
 
-      const doesSshGatewayExist =
-        await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
-      if (doesSshGatewayExist) {
-        await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
-      }
-
       // check if network then delete
       if (await this.containerOrchestration.hasNetwork(networkName)) {
         await this.containerOrchestration.deleteNetwork(networkName);
@@ -127,8 +113,6 @@ export class Provider {
 
       const startup = new AbortController();
       this.proxyStartupAbortController = startup;
-
-      await this.ensureSshGatewayContainer();
 
       await this.containerOrchestration.pullImage(
         this.frpcImage,
@@ -201,7 +185,7 @@ export class Provider {
   }
 
   public generateApiFrpcProxies(address: string, port: string) {
-    const { frp, sshGateway } = configs();
+    const { frp } = configs();
     const proxies: any[] = [
       {
         name: 'API-' + address,
@@ -211,25 +195,12 @@ export class Provider {
       },
     ];
 
-    if (sshGateway.enabled) {
-      proxies.push(createSshGatewayProxy(address, frp.serverAddr));
-    }
-
     return proxies;
   }
 
-  public async prepareSshAccessForJob(jobId: string): Promise<void> {
-    if (!configs().sshGateway.enabled) return;
-    await this.sshAccess.prepare(jobId);
-  }
-
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
-    if (!configs().sshGateway.enabled) return;
-    // Clears the stored grants even when the gateway container is gone.
-    const container = await this.containerOrchestration.getContainerByName(
-      SSH_GATEWAY_CONTAINER_NAME,
-    );
-    await this.sshAccess.cleanup(jobId, container);
+    if (!configs().ssh.enabled) return;
+    await this.sshAccess.cleanup(jobId);
   }
 
   /**
@@ -242,7 +213,7 @@ export class Provider {
     jobId: string,
     options: { op?: string; cols?: number; rows?: number } = {},
   ): Promise<TerminalSession> {
-    if (!configs().sshGateway.enabled) {
+    if (!configs().ssh.enabled) {
       throw new Error('Web terminal is not enabled');
     }
 
@@ -273,98 +244,32 @@ export class Provider {
     return this.sshAccess.revoke(jobId, publicKey);
   }
 
-  private async getSshGatewayContainer(): Promise<Container> {
-    const container = await this.containerOrchestration.getContainerByName(
-      SSH_GATEWAY_CONTAINER_NAME,
+  /**
+   * The sidecar can only reach the runtime through a socket mounted into it,
+   * so SSH is only offered when the node itself talks to the runtime that way.
+   */
+  private get sshSidecarEnabled(): boolean {
+    return (
+      configs().ssh.enabled &&
+      this.containerOrchestration.getProtocol() === 'socket'
     );
-    if (!container) throw new Error('SSH gateway container is not available');
-    return container;
   }
 
-  private async repushAllSshAuthorizedKeys(): Promise<void> {
-    await this.sshAccess.restore(await this.getSshGatewayContainer());
-    this.sshGatewayRestored = true;
-  }
-
-  private async ensureSshGatewayContainer(): Promise<void> {
-    if (!this.sshGatewayStartup) {
-      this.sshGatewayStartup = this.startSshGatewayContainer().finally(() => {
-        this.sshGatewayStartup = undefined;
-      });
-    }
-    await this.sshGatewayStartup;
-  }
-
-  private async startSshGatewayContainer(): Promise<void> {
-    if (!configs().sshGateway.enabled) return;
-
-    if (this.containerOrchestration.getProtocol() !== 'socket') {
-      throw new Error('SSH gateway requires Docker/Podman socket access');
-    }
-
-    const exists =
-      await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
-
-    if (exists) {
-      const exited =
-        await this.containerOrchestration.isContainerExited(SSH_GATEWAY_CONTAINER_NAME);
-      if (!exited) {
-        if (!this.sshGatewayRestored) await this.repushAllSshAuthorizedKeys();
-        return;
-      }
-      await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
-    }
-
-    const runtime = this.containerOrchestration.name === 'podman' ? 'podman' : 'docker';
-    const socketPath = this.containerOrchestration.host;
-    const socketDest =
-      runtime === 'podman'
-        ? '/run/podman/podman.sock'
-        : '/var/run/docker.sock';
-
-    await this.containerOrchestration.pullImage(
-      this.sshGatewayImage,
-      undefined,
-      this.proxyStartupAbortController,
+  /** The running sidecars of a job, one per operation, looked up by name. */
+  private async getSshSidecars(jobId: string): Promise<Container[]> {
+    const flow = this.repository.getFlow(jobId);
+    const names = (flow?.jobDefinition?.ops ?? []).map((_, index) =>
+      getSshSidecarName(jobId, index),
     );
-    this.resourceManager.images.setImage(this.sshGatewayImage);
-
-    await this.containerOrchestration.runFlowContainer(this.sshGatewayImage, {
-      name: SSH_GATEWAY_CONTAINER_NAME,
-      restart_policy: 'on-failure',
-      aliases: [SSH_GATEWAY_CONTAINER_NAME],
-      env: {
-        RUNTIME: runtime,
-        DOCKER_HOST: `unix://${socketDest}`,
-        CONTAINER_HOST: `unix://${socketDest}`,
-        PODMAN_HOST: `unix://${socketDest}`,
-      },
-      volumes: [
-        {
-          type: 'bind',
-          name: socketPath,
-          dest: socketDest,
-          readonly: true,
-        },
-        {
-          name: `${SSH_GATEWAY_CONTAINER_NAME}-host-keys`,
-          dest: SSH_GATEWAY_HOST_KEYS_DIR,
-        },
-      ],
-      security: {
-        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
-        pidsLimit: 128,
-        memoryBytes: 256 * 1024 * 1024,
-      },
-      labels: {
-        'com.nosana.service': 'ssh-gateway',
-        'com.nosana.port': SSH_GATEWAY_PORT.toString(),
-      },
-    });
-
-    // The gateway is stateless: keys live only inside its filesystem, so a
-    // freshly created container must be repopulated from active jobs.
-    await this.repushAllSshAuthorizedKeys();
+    if (names.length === 0) return [];
+    const containers =
+      await this.containerOrchestration.getContainersByName(names);
+    const running = await Promise.all(
+      containers.map(async (container) =>
+        (await container.inspect()).State.Running ? container : undefined,
+      ),
+    );
+    return running.filter((c): c is Container => c !== undefined);
   }
 
   async taskManagerContainerRunOperation(
@@ -436,7 +341,9 @@ export class Provider {
         networks[name] = {};
         await this.containerOrchestration.createNetwork(name, controller);
 
-        if (isOpExposed(op as Operation<'container/run'>)) {
+        const exposed = isOpExposed(op as Operation<'container/run'>);
+        const sshEnabled = this.sshSidecarEnabled;
+        if (exposed || sshEnabled) {
           await this.containerOrchestration.pullImage(
             this.frpcImage,
             undefined,
@@ -445,34 +352,47 @@ export class Provider {
 
           this.resourceManager.images.setImage(this.frpcImage);
 
-          /**
-           * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
-           * deterministic url generation
-           */
-          const config = NodeConfigsSingleton.getInstance();
-          const isLoadBalanced = !!flow.jobDefinition.deployment_id;
-          const deploymentHash = isLoadBalanced
-            ? // @ts-ignore
-            config.options.isNodeRun
-              ? flow.jobDefinition.deployment_id
-              : createHash(
-                `${flow.jobDefinition.deployment_id}:${flow.project}`,
-                45,
-              )
-            : undefined;
+          const proxies: any[] = [];
+          let isLoadBalanced = false;
+          let deploymentHash: string | undefined;
 
-          const { proxies, idMap } = generateProxies(
-            flow.id,
-            op,
-            index,
-            ports,
-            name,
-            op.id,
-            deploymentHash,
-          );
-          idMaps = idMap;
-          frpcContainer = await this.containerOrchestration.runFlowContainer(
-            this.frpcImage,
+          if (exposed) {
+            /**
+             * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
+             * deterministic url generation
+             */
+            const config = NodeConfigsSingleton.getInstance();
+            isLoadBalanced = !!flow.jobDefinition.deployment_id;
+            deploymentHash = isLoadBalanced
+              ? // @ts-ignore
+              config.options.isNodeRun
+                ? flow.jobDefinition.deployment_id
+                : createHash(
+                  `${flow.jobDefinition.deployment_id}:${flow.project}`,
+                  45,
+                )
+              : undefined;
+
+            const generated = generateProxies(
+              flow.id,
+              op,
+              index,
+              ports,
+              name,
+              op.id,
+              deploymentHash,
+            );
+            idMaps = generated.idMap;
+            proxies.push(...generated.proxies);
+          }
+
+          if (sshEnabled) {
+            proxies.push(
+              createSshSidecarProxy(flow.id, index, configs().frp.serverAddr),
+            );
+          }
+
+          const sidecarConfig: RunContainerArgs =
             this.generateFrpcContainerConfig(
               name,
               networks,
@@ -480,35 +400,50 @@ export class Provider {
               proxies,
               isLoadBalanced,
               deploymentHash,
-            ),
+              sshEnabled ? { opIndex: index } : undefined,
+            );
+          if (sshEnabled) {
+            // Keys are job wide and may have been authorized before this
+            // operation started. The sidecar is seeded with the effective set
+            // and the job's host key before sshgw starts, so it never answers
+            // with a fresh identity or an empty key file.
+            sidecarConfig.beforeStart = (sidecar) =>
+              this.sshAccess.prepare(flow.id, sidecar);
+          }
+          frpcContainer = await this.containerOrchestration.runFlowContainer(
+            this.frpcImage,
+            sidecarConfig,
           );
-          if (op.args.private) {
-            this.repository.updateflowStateSecret(flow.id, {
-              [flow.id]: generateUrlSecretObject(idMap, op.id),
-              urlmode: 'private',
-            });
-            emitter.emit('flow:secrets-updated', {
-              flowId: flow.id,
-              opId: op.id,
-            });
-          } else {
-            const newSecret = generateUrlSecretObject(idMap, op.id);
 
-            const currentSecrets =
-              this.repository.getFlowSecret(flow.id, flow.id) || {};
-            const mergedSecrets = {
-              ...currentSecrets,
-              ...newSecret,
-            };
+          if (exposed) {
+            if (op.args.private) {
+              this.repository.updateflowStateSecret(flow.id, {
+                [flow.id]: generateUrlSecretObject(idMaps, op.id),
+                urlmode: 'private',
+              });
+              emitter.emit('flow:secrets-updated', {
+                flowId: flow.id,
+                opId: op.id,
+              });
+            } else {
+              const newSecret = generateUrlSecretObject(idMaps, op.id);
 
-            this.repository.updateflowStateSecret(flow.id, {
-              [flow.id]: mergedSecrets,
-              urlmode: 'public',
-            });
-            emitter.emit('flow:secrets-updated', {
-              flowId: flow.id,
-              opId: op.id,
-            });
+              const currentSecrets =
+                this.repository.getFlowSecret(flow.id, flow.id) || {};
+              const mergedSecrets = {
+                ...currentSecrets,
+                ...newSecret,
+              };
+
+              this.repository.updateflowStateSecret(flow.id, {
+                [flow.id]: mergedSecrets,
+                urlmode: 'public',
+              });
+              emitter.emit('flow:secrets-updated', {
+                flowId: flow.id,
+                opId: op.id,
+              });
+            }
           }
         }
 
@@ -661,8 +596,9 @@ export class Provider {
     proxies: any[],
     isLoadBalanced: boolean,
     deploymentHash: string | undefined,
+    ssh?: { opIndex: number },
   ) {
-    return {
+    const config = {
       name: 'frpc-' + name,
       cmd: ['/entrypoint.sh'],
       networks,
@@ -679,6 +615,44 @@ export class Provider {
         }),
       },
     };
+    if (!ssh) return config;
+
+    // SSH mode: sshgw runs next to frpc and needs the runtime socket to exec
+    // into the workload. The entrypoint keeps frpc off that socket and exits
+    // when either process stops, so the runtime restarts the pair.
+    const socketDest =
+      this.containerOrchestration.name === 'podman'
+        ? '/run/podman/podman.sock'
+        : '/var/run/docker.sock';
+    const sidecar: RunContainerArgs = {
+      ...config,
+      restart_policy: 'on-failure',
+      env: {
+        ...config.env,
+        SSH_GATEWAY_ENABLED: '1',
+        SSHGW_JOB_ID: flow.id,
+        SSHGW_OP_INDEX: ssh.opIndex.toString(),
+        DOCKER_HOST: `unix://${socketDest}`,
+      },
+      volumes: [
+        {
+          type: 'bind',
+          name: this.containerOrchestration.host,
+          dest: socketDest,
+          readonly: true,
+        },
+      ],
+      labels: {
+        [SSH_JOB_LABEL]: flow.id,
+        [SSH_OP_INDEX_LABEL]: ssh.opIndex.toString(),
+        [SSH_SERVICE_LABEL]: SSH_SIDECAR_SERVICE,
+      },
+      security: {
+        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+        pidsLimit: 128,
+      },
+    };
+    return sidecar;
   }
 
   async taskManagerContainerStopRunOperation(

@@ -43,7 +43,7 @@ describe('NodeConfigs', () => {
     delete process.env.FRP_SERVER_IMAGE;
     delete process.env.API_PORT;
     delete process.env.MIN_DISK_SPACE;
-    delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+    delete process.env.NOSANA_SSH_ENABLED;
   });
 
   afterEach(() => {
@@ -185,33 +185,32 @@ describe('NodeConfigs', () => {
     });
   });
 
-  describe('ssh gateway', () => {
-    it('is disabled on mainnet when no gateway image is configured', async () => {
+  describe('ssh', () => {
+    it('is disabled on mainnet unless the host opts in', async () => {
       const { configs } = await import('../configs.js');
 
-      expect(configs({ network: MAINNET }).sshGateway).toStrictEqual({
-        enabled: false,
-        containerImage: '',
-      });
+      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: false });
     });
 
-    it('is enabled on devnet by the image pinned in .env.dev', async () => {
+    it('is enabled on devnet by .env.dev', async () => {
       const { configs } = await import('../configs.js');
 
-      expect(configs({ network: DEVNET }).sshGateway).toStrictEqual({
-        enabled: true,
-        containerImage: envDev.NOSANA_SSH_GATEWAY_IMAGE,
-      });
+      expect(envDev.NOSANA_SSH_ENABLED).toBe('true');
+      expect(configs({ network: DEVNET }).ssh).toStrictEqual({ enabled: true });
     });
 
-    it('is enabled when NOSANA_SSH_GATEWAY_IMAGE is set in the environment', async () => {
-      process.env.NOSANA_SSH_GATEWAY_IMAGE = 'nosana/ssh-gateway:local';
+    it('is enabled when NOSANA_SSH_ENABLED is set in the environment', async () => {
+      process.env.NOSANA_SSH_ENABLED = 'true';
       const { configs } = await import('../configs.js');
 
-      expect(configs({ network: MAINNET }).sshGateway).toStrictEqual({
-        enabled: true,
-        containerImage: 'nosana/ssh-gateway:local',
-      });
+      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: true });
+    });
+
+    it('treats anything but true or 1 as disabled', async () => {
+      process.env.NOSANA_SSH_ENABLED = 'false';
+      const { configs } = await import('../configs.js');
+
+      expect(configs({ network: DEVNET }).ssh).toStrictEqual({ enabled: false });
     });
   });
 
@@ -228,7 +227,7 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+      delete process.env.NOSANA_SSH_ENABLED;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
@@ -251,7 +250,7 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
+      delete process.env.NOSANA_SSH_ENABLED;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
