@@ -73,32 +73,26 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
 
         if (create.status === 201) {
           const createResult: any = await create.json();
-          if (args.beforeStart) {
-            try {
-              await args.beforeStart(this.docker.getContainer(createResult.Id));
-            } catch (error) {
-              await this.stopAndDeleteContainer(createResult.Id);
-              throw error;
+          const container = this.docker.getContainer(createResult.Id);
+          try {
+            if (args.beforeStart) await args.beforeStart(container);
+            const start = await this.libPodAPICall(
+              `/containers/${createResult.Id}/start`,
+              {
+                method: 'POST',
+              },
+            );
+            if (start.status !== 204) {
+              const message = ((await start.json()) as any).message;
+              throw new Error('Cannot start container: ' + message);
             }
-          }
-          const start = await this.libPodAPICall(
-            `/containers/${createResult.Id}/start`,
-            {
-              method: 'POST',
-            },
-          );
-          if (start.status === 204) {
-            const container = this.docker.getContainer(createResult.Id);
-            return container;
-          } else {
-            const message = ((await start.json()) as any).message;
-
+          } catch (error) {
             // A created container holds its name whether it ran or not, and
             // nothing else can take that name until it is gone.
             await this.stopAndDeleteContainer(createResult.Id);
-
-            throw new Error('Cannot start container: ' + message);
+            throw error;
           }
+          return container;
         }
 
         error = await create.json();

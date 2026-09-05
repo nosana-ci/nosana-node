@@ -2,16 +2,20 @@ import { createPrivateKey } from 'crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
-  createSingleFileTar,
-  createSshSidecarProxy,
+  createTar,
   extractSshPublicKeys,
   generateSshHostKey,
-  getSshHostname,
-  getSshSidecarName,
   replaceSshAuthorizedKeys,
   seedSshSidecar,
+  withSshSidecar,
   SSH_SIDECAR_KEYS_DIR,
+  SSH_SIDECAR_SERVICE,
 } from '../sshSidecar.js';
+import {
+  JOB_LABEL,
+  OP_INDEX_LABEL,
+  SERVICE_LABEL,
+} from '../containerOrchestration/labels.js';
 
 describe('sshSidecar', () => {
   const publicKeyA =
@@ -19,19 +23,15 @@ describe('sshSidecar', () => {
   const publicKeyB =
     'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDQAjcAjRCK1yuJ7O9S23qk4eWzUJhI8GAZVZh5t3IyqfggfM0wLWie6FC4wmNuIfTrMAlRoAJqNQakXTdpKQOfeu5+mQ6isMgaU9EIu0O+xuelSwJS4xXmLb+Nbvc0awopJpPLvJ3+s0iKENJ7dzzRqOGWdROKC3rb7z9UL1A3GvLImXuRQesgjThXKmi7uUu8Fnv4A/vsWu8kGnBV8WeKZzvDv5p/rBJs6cvyyBATPpvgnCAYVUQcKAXVqHwJpZSAaHpyzjpcc73yw+D861l7mTV3s1dACTaiLF/6tdo6F4EdvxVCyuMiyTlcKv+YtuolPAcKRxBgNpyaM19VLb+v user-b';
 
-  it('extracts SSH public keys from supported job definition fields', () => {
+  it('extracts the deduplicated SSH public keys of a job definition', () => {
     const keys = extractSshPublicKeys({
       ssh: {
-        public_keys: [publicKeyA, 'not-a-key'],
-      },
-      global: {
-        ssh: {
-          authorized_keys: `${publicKeyB}\n${publicKeyA}`,
-        },
+        public_keys: [publicKeyA, 'not-a-key', ` ${publicKeyB}`, publicKeyA],
       },
     });
 
     expect(keys).toStrictEqual([publicKeyA, publicKeyB]);
+    expect(extractSshPublicKeys({})).toStrictEqual([]);
   });
 
   it('rejects malformed authorized_keys entries', () => {
@@ -42,6 +42,8 @@ describe('sshSidecar', () => {
           'ssh-ed25519 not-base64 user-a',
           'ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQABAAABAQDQAjcAjRCK1yuJ7O9S23qk4eWzUJhI8GAZVZh5t3IyqfggfM0wLWie6FC4wmNuIfTrMAlRoAJqNQakXTdpKQOfeu5+mQ6isMgaU9EIu0MgaU9EIu0O+xuelSwJS4xXmLb+Nbvc0awopJpPLvJ3+s0iKENJ7dzzRqOGWdROKC3rb7z9UL1A3GvLImXuRQesgjThXKmi7uUu8Fnv4A/vsWu8kGnBV8WeKZzvDv5p/rBJs6cvyyBATPpvgnCAYVUQcKAXVqHwJpZSAaHpyzjpcc73yw+D861l7mTV3s1dACTaiLF/6tdo6F4EdvxVCyuMiyTlcKv+YtuolPAcKRxBgNpyaM19VLb+v user-a',
           'ssh-dss AAAAB3NzaC1kc3MAAACBAK user-a',
+          // A newline inside a line would smuggle a second entry into the file.
+          publicKeyA.replace(' user-a', '\nuser-a'),
           publicKeyA,
         ],
       },
@@ -62,39 +64,28 @@ describe('sshSidecar', () => {
     expect(keys).toStrictEqual([]);
   });
 
-  it('derives the sidecar name and SSH hostname of an operation', () => {
-    expect(getSshSidecarName('test-job', 1)).toBe('frpc-test-job-1');
-    expect(getSshHostname('test-job', 1, 'node.k8s.dev.nos.ci')).toBe(
-      'test-job-1-ssh.node.k8s.dev.nos.ci',
-    );
-  });
-
-  it('atomically replaces the sidecar keys and encodes UTC expiry', async () => {
-    const commands: string[][] = [];
-    let contents = '';
+  it('rewrites the sidecar keys in place and encodes UTC expiry', async () => {
+    let files: Record<string, string> = {};
+    let destination = '';
     const container = {
-      putArchive: async (stream: NodeJS.ReadableStream) => {
-        contents = readTarFileContent(await streamToBuffer(stream));
+      putArchive: async (stream: NodeJS.ReadableStream, options: { path: string }) => {
+        files = readTarFiles(await streamToBuffer(stream));
+        destination = options.path;
       },
-      exec: async ({ Cmd }: { Cmd: string[] }) => {
-        commands.push(Cmd);
-        return {
-          start: async () => (await import('stream')).Readable.from([]),
-          inspect: async () => ({ ExitCode: 0 }),
-        };
+      exec: async () => {
+        throw new Error('no exec is needed, so created sidecars work too');
       },
     } as any;
     await replaceSshAuthorizedKeys(container, [
       { sshPublicKey: publicKeyA },
       { sshPublicKey: publicKeyB, expiresAt: '2026-08-30T12:30:45.000Z' },
     ]);
-    expect(contents).toBe(
-      `restrict,pty ${publicKeyA}\nrestrict,pty,expiry-time="20260830123045Z" ${publicKeyB}\n`,
-    );
-    expect(commands[0]).toContain(`${SSH_SIDECAR_KEYS_DIR}/authorized_keys`);
-    expect(commands[0][2]).toContain('mv -f');
+    expect(destination).toBe(SSH_SIDECAR_KEYS_DIR);
+    expect(files).toStrictEqual({
+      authorized_keys: `restrict,pty ${publicKeyA}\nrestrict,pty,expiry-time="20260830123045Z" ${publicKeyB}\n`,
+    });
     await replaceSshAuthorizedKeys(container, []);
-    expect(contents).toBe('');
+    expect(files).toStrictEqual({ authorized_keys: '' });
   });
 
   it('generates an ed25519 host key and seeds a sidecar with it and the keys in one archive', async () => {
@@ -127,22 +118,9 @@ describe('sshSidecar', () => {
     });
   });
 
-  it('rejects an unsuccessful sidecar exec', async () => {
-    const container = {
-      putArchive: async () => {},
-      exec: async () => ({
-        start: async () => (await import('stream')).Readable.from([]),
-        inspect: async () => ({ ExitCode: 1 }),
-      }),
-    } as any;
-    await expect(replaceSshAuthorizedKeys(container, [])).rejects.toThrow(
-      'Failed to apply',
-    );
-  });
-
-  it('builds a valid single-file ustar archive', () => {
+  it('builds a valid ustar archive', () => {
     const content = Buffer.from('hello\n', 'utf8');
-    const tar = createSingleFileTar('file.txt', content, 0o600);
+    const tar = createTar([{ name: 'file.txt', content, mode: 0o600 }]);
 
     // header + one content block + 1024-byte trailer
     expect(tar.length).toBe(512 + 512 + 1024);
@@ -159,16 +137,63 @@ describe('sshSidecar', () => {
     expect(stored).toBe(sum);
   });
 
-  it('generates the per-operation tcpmux/httpconnect FRP proxy for SSH', () => {
+  it('turns an operation frpc sidecar config into its SSH sidecar', () => {
+    const prepare = async () => {};
+    const base = {
+      name: 'frpc-job-1',
+      cmd: ['/entrypoint.sh'],
+      networks: { 'job-1': {} },
+      requires_network_mode: true,
+      env: { FRP_PROXIES: '[]' },
+    };
+
     expect(
-      createSshSidecarProxy('job-id', 1, 'node.k8s.dev.nos.ci'),
+      withSshSidecar(base, {
+        jobId: 'job',
+        opIndex: 1,
+        runtime: { name: 'podman', host: '/run/podman/podman.sock' },
+        prepare,
+      }),
     ).toStrictEqual({
-      name: 'ssh-job-id-1',
-      type: 'tcpmux',
-      multiplexer: 'httpconnect',
-      localIp: '127.0.0.1',
-      localPort: 22,
-      customDomain: 'job-id-1-ssh.node.k8s.dev.nos.ci',
+      ...base,
+      restart_policy: 'on-failure',
+      env: {
+        FRP_PROXIES: '[]',
+        SSH_GATEWAY_ENABLED: '1',
+        SSHGW_JOB_ID: 'job',
+        SSHGW_OP_INDEX: '1',
+        DOCKER_HOST: 'unix:///run/podman/podman.sock',
+      },
+      volumes: [
+        {
+          type: 'bind',
+          name: '/run/podman/podman.sock',
+          dest: '/run/podman/podman.sock',
+          readonly: true,
+        },
+      ],
+      labels: {
+        [JOB_LABEL]: 'job',
+        [OP_INDEX_LABEL]: '1',
+        [SERVICE_LABEL]: SSH_SIDECAR_SERVICE,
+      },
+      security: {
+        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+        pidsLimit: 128,
+      },
+      beforeStart: prepare,
+    });
+
+    const docker = withSshSidecar(base, {
+      jobId: 'job',
+      opIndex: 0,
+      runtime: { name: 'docker', host: '/var/run/docker.sock' },
+      prepare,
+    });
+    expect(docker.env?.DOCKER_HOST).toBe('unix:///var/run/docker.sock');
+    expect(docker.volumes?.[0]).toMatchObject({
+      name: '/var/run/docker.sock',
+      dest: '/var/run/docker.sock',
     });
   });
 });

@@ -102,7 +102,9 @@ export function createPodmanRunOptions(
     cgroups_mode: 'enabled',
     work_dir,
     ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
-    ...(security?.pidsLimit ? { pids_limit: security.pidsLimit } : {}),
-    ...(security?.memoryBytes ? { memory: security.memoryBytes } : {}),
+    // libpod takes limits under resource_limits; a top-level key is ignored.
+    ...(security?.pidsLimit
+      ? { resource_limits: { pids: { limit: security.pidsLimit } } }
+      : {}),
   };
 }

@@ -701,7 +701,6 @@ export default class TaskManager {
         }
 
         await Promise.all(closingOperationPromises);
-        await this.provider.cleanupSshAccessForJob(flow.id);
       }
     })();
 

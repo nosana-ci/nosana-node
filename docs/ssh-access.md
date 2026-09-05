@@ -55,14 +55,15 @@ Every `container/run` operation already gets an `frpc-<jobId>-<opIndex>`
 container when it exposes ports. With SSH enabled the node creates that
 sidecar for **every** operation, exposed or not, and:
 
-- Adds a `tcpmux`/`httpconnect` proxy named `ssh-<jobId>-<opIndex>` to
-  `FRP_PROXIES`, pointing at `127.0.0.1:22` inside the sidecar, with the
-  public hostname `<jobId>-<opIndex>-ssh.<frp-server-addr>`. Exposed ports ride
-  on the same frpc connection as additional proxies. The SSH proxy is never
-  part of a deployment load-balancer group: a shell has to land on this replica.
 - Sets `SSH_GATEWAY_ENABLED=1`, `SSHGW_JOB_ID`, `SSHGW_OP_INDEX` and
   `DOCKER_HOST`, and bind-mounts the runtime socket (`/var/run/docker.sock` or
-  `/run/podman/podman.sock`) so `sshgw` can exec into the workload.
+  `/run/podman/podman.sock`, resolved to its host path when the node itself
+  runs in a container) so `sshgw` can exec into the workload. From those
+  the sidecar's entrypoint publishes `sshgw` itself: a `tcpmux`/`httpconnect`
+  proxy named `ssh-<jobId>-<opIndex>` from `127.0.0.1:22` to the public
+  hostname `<jobId>-<opIndex>-ssh.<frp-server-addr>`, next to the exposed
+  ports on the same frpc connection. It is never part of a deployment
+  load-balancer group: a shell has to land on this replica.
 - Labels the sidecar `com.nosana.job`, `com.nosana.opIndex` and
   `com.nosana.service=ssh-sidecar`, drops `AUDIT_WRITE`, `MKNOD` and `NET_RAW`,
   limits it to 128 pids and gives it `restart_policy: on-failure`.
@@ -86,16 +87,17 @@ except the effective key set and the host key in the node database.
 The effective key set is **job wide** and lives in the node database, separate
 from the original job definition. Keys from the job definition are used only
 until the first saved override. The set is written to
-`/nosana-ssh/authorized_keys` in every **running** sidecar of the job whenever it
-changes, and a sidecar created later (a subsequent operation, a resumed flow, a
+`/nosana-ssh/authorized_keys` in every sidecar of the job, started or not,
+whenever it changes, and a sidecar created later (a subsequent operation, a resumed flow, a
 recreated sidecar) is seeded from it at creation. There is no reload step:
 `sshgw` re-reads the file on every authentication attempt.
 
 Permanent and temporary keys share this file. Temporary keys use OpenSSH's
 [`expiry-time`](https://man.openbsd.org/sshd.8#expiry-time) option
-(`YYYYMMDDHHMMSSZ`), which `sshgw` enforces itself. Files are replaced
-atomically. Public keys are not secrets; they are shipped as a small tar over
-the runtime's `putArchive` endpoint.
+(`YYYYMMDDHHMMSSZ`), which `sshgw` enforces itself. The file is rewritten in
+place; a torn read can only hide a key for an instant, never add one. Public
+keys are not secrets; they are shipped as a small tar over the runtime's
+`putArchive` endpoint.
 
 ### Host key
 
@@ -124,8 +126,9 @@ operation there is no operation selector any more; a multi-container job has one
 SSH hostname per operation.
 
 The **web terminal** (`webTerminal.ts`) selects by label instead: it lists
-containers by `com.nosana.job` (plus `com.nosana.op` when the signed grant
-carries an `op`) filtered to `status=running` and requires exactly one match.
+running containers carrying `com.nosana.job` and a `com.nosana.op` label (the
+exact `op` when the signed grant names one), which keeps the job's sidecars
+out of the selection, and requires exactly one match.
 
 ## SSH — Option 1: Key In The Job Definition
 
@@ -150,10 +153,8 @@ The job poster adds public keys to the job definition. Preferred shape:
 }
 ```
 
-For compatibility the agent also accepts these aliases (all de-duplicated
-together): `ssh.authorized_keys`, `ssh.authorizedKeys`, `ssh.publicKeys`,
-top-level `ssh_public_keys`, `sshPublicKeys`, `authorized_keys`,
-`authorizedKeys`, and the same `ssh` object nested under `global`.
+`ssh.public_keys` is the only field the SDK's job definition validator lets
+through, so it is the only one read; duplicates are collapsed.
 
 Keys must be plain OpenSSH public-key lines (algorithm + base64 blob + optional
 comment), **not** full `authorized_keys` entries with options. The node:
@@ -336,9 +337,10 @@ shared SSH daemon, no dynamic unix users and no cross-job state anywhere.
 ## Cleanup Behavior
 
 When an operation ends its sidecar is stopped and removed with the other
-support containers, which ends any SSH sessions into it. When the job ends the
-node calls `cleanupSshAccessForJob`, which persists an empty effective key set;
-the entry is removed when the flow is deleted.
+support containers, which ends any SSH sessions into it. Nothing else is torn
+down: the effective key set and the host key stay in the database, so a flow
+the node resumes after a restart gets its sidecars back with the same keys and
+host identity. Both entries are removed with the flow.
 
 Web-terminal sessions are **not** tracked or explicitly torn down on job
 cleanup. In practice they end when the workload container is removed.

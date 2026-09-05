@@ -167,13 +167,32 @@ describe('persistent SSH key lifecycle', () => {
     ]);
     await f.manager().prepare('job', f.container);
     expect(f.files.at(-1)).toBe('');
-    f.db.data.flows.job.state.endTime = now;
+    f.db.data.flows.job.state.status = 'success';
     await expect(f.manager().authorize('job', a)).rejects.toThrow('active job');
   });
-  it('persists cleanup and removes state when a flow is deleted', async () => {
+  it('serves a flow the node resumed, which still carries an endTime', async () => {
     const f = fixture();
-    await f.manager().cleanup('job');
-    expect(f.repository.getSshKeyGrants('job')).toEqual([]);
+    f.db.data.flows.job.state.endTime = now - 1;
+    await f.manager().prepare('job', f.container);
+    expect(f.files.at(-1)).toContain(a);
+    await f.manager().authorize('job', b);
+    expect(await f.manager().list('job')).toHaveLength(2);
+  });
+  it('writes a sidecar that was seeded while an update was queued behind it', async () => {
+    const f = fixture();
+    const later = f.sidecar();
+    const sidecars = [f.container];
+    const m = f.manager(sidecars);
+    const seeding = m.prepare('job', later); // queued first, from the old set
+    sidecars.push(later); // the created sidecar is visible to lookups now
+    await Promise.all([seeding, m.authorize('job', b)]);
+    expect(later.putArchive).toHaveBeenCalledTimes(2);
+    expect(f.files.at(-1)).toContain(b);
+  });
+  it('removes state when a flow is deleted', async () => {
+    const f = fixture();
+    await f.manager().authorize('job', b);
+    expect(f.repository.getSshKeyGrants('job')).toHaveLength(2);
     f.repository.deleteflow('job');
     expect(f.repository.getSshKeyGrants('job')).toBeUndefined();
   });

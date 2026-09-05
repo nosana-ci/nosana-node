@@ -91,7 +91,6 @@ function createProvider(
       },
     ),
     stopTaskManagerOperation: vi.fn(async () => {}),
-    cleanupSshAccessForJob: vi.fn(async () => {}),
   } as unknown as Provider;
 }
 
@@ -123,7 +122,6 @@ function createServiceProvider(
       },
     ),
     stopTaskManagerOperation: vi.fn(async () => {}),
-    cleanupSshAccessForJob: vi.fn(async () => {}),
   } as unknown as Provider;
 }
 
@@ -264,7 +262,6 @@ describe('TaskManager', () => {
           },
         ),
         stopTaskManagerOperation: vi.fn(async () => {}),
-            cleanupSshAccessForJob: vi.fn(async () => {}),
       } as unknown as Provider;
 
       const manager = new TaskManager(

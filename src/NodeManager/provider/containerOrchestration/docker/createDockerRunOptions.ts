@@ -98,7 +98,6 @@ export function createDockerRunOptions(
       ...(runtime === 'SEV-SNP' ? { Runtime: runtime } : {}),
       ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
       ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
-      ...(security?.memoryBytes ? { Memory: security.memoryBytes } : {}),
     },
   };
 }

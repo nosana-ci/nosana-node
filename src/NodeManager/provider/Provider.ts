@@ -32,37 +32,31 @@ import {
   generateUrlSecretObject,
 } from '../utils/expose-util.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
+import { sshSidecarFilters, withSshSidecar } from './sshSidecar.js';
 import {
-  SSH_JOB_LABEL,
-  SSH_OP_INDEX_LABEL,
-  SSH_OP_LABEL,
-  SSH_SERVICE_LABEL,
-  SSH_SIDECAR_SERVICE,
-  createSshSidecarProxy,
-  getSshSidecarName,
-} from './sshSidecar.js';
+  JOB_LABEL,
+  OP_INDEX_LABEL,
+  OP_LABEL,
+} from './containerOrchestration/labels.js';
 import {
   createJobTerminalExec,
   type TerminalSession,
 } from './webTerminal.js';
 
-import { SshAccessManager } from './SshAccessManager.js';
+import { SshAccessError, SshAccessManager } from './SshAccessManager.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
-  private sshAccessManager?: SshAccessManager;
-  private get sshAccess(): SshAccessManager {
-    return (this.sshAccessManager ??= new SshAccessManager(
-      this.repository,
-      (jobId) => this.getSshSidecars(jobId),
-    ));
-  }
+  private readonly sshAccess: SshAccessManager;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
     private resourceManager: ResourceManager,
   ) {
+    this.sshAccess = new SshAccessManager(repository, (jobId) =>
+      this.getSshSidecars(jobId),
+    );
     applyLoggingProxyToClass(this);
   }
 
@@ -198,11 +192,6 @@ export class Provider {
     return proxies;
   }
 
-  public async cleanupSshAccessForJob(jobId: string): Promise<void> {
-    if (!configs().ssh.enabled) return;
-    await this.sshAccess.cleanup(jobId);
-  }
-
   /**
    * Opens an interactive PTY exec session into a running job container for the
    * wallet-authorized web terminal. The authorization check is performed by the
@@ -213,17 +202,10 @@ export class Provider {
     jobId: string,
     options: { op?: string; cols?: number; rows?: number } = {},
   ): Promise<TerminalSession> {
-    if (!configs().ssh.enabled) {
+    if (!this.sshEnabled) {
       throw new Error('Web terminal is not enabled');
     }
-
-    if (this.containerOrchestration.getProtocol() !== 'socket') {
-      throw new Error('Web terminal requires Docker/Podman socket access');
-    }
-
-    const docker = this.containerOrchestration.getConnection();
-
-    return createJobTerminalExec(docker, jobId, options);
+    return createJobTerminalExec(this.containerOrchestration, jobId, options);
   }
 
   public async authorizeSshKeyForJob(
@@ -231,45 +213,56 @@ export class Provider {
     publicKey: string,
     expiresAt?: string,
   ): Promise<void> {
+    this.assertSshEnabled();
     await this.sshAccess.authorize(jobId, publicKey, expiresAt);
   }
 
   public async listSshKeysForJob(jobId: string) {
+    this.assertSshEnabled();
     return this.sshAccess.list(jobId);
   }
   public async replaceSshKeysForJob(jobId: string, publicKeys: string[]) {
+    this.assertSshEnabled();
     return this.sshAccess.replace(jobId, publicKeys);
   }
   public async revokeSshKeyForJob(jobId: string, publicKey: string) {
+    this.assertSshEnabled();
     return this.sshAccess.revoke(jobId, publicKey);
   }
 
   /**
-   * The sidecar can only reach the runtime through a socket mounted into it,
-   * so SSH is only offered when the node itself talks to the runtime that way.
+   * SSH is one decision for the whole node: the host opted in, and the runtime
+   * is reached over a socket the sidecar can mount to exec into the workload.
+   * Every SSH entry point, including the web terminal, checks this and
+   * nothing else.
    */
-  private get sshSidecarEnabled(): boolean {
+  private get sshEnabled(): boolean {
     return (
       configs().ssh.enabled &&
       this.containerOrchestration.getProtocol() === 'socket'
     );
   }
 
-  /** The running sidecars of a job, one per operation, looked up by name. */
-  private async getSshSidecars(jobId: string): Promise<Container[]> {
-    const flow = this.repository.getFlow(jobId);
-    const names = (flow?.jobDefinition?.ops ?? []).map((_, index) =>
-      getSshSidecarName(jobId, index),
+  private assertSshEnabled(): void {
+    if (!this.sshEnabled) {
+      throw new SshAccessError('SSH access is not enabled on this node', 503);
+    }
+  }
+
+  /** The SSH sidecars of a job, one per operation, created ones included. */
+  private getSshSidecars(jobId: string): Promise<Container[]> {
+    return this.containerOrchestration.getContainersByLabels(
+      sshSidecarFilters(jobId),
+      { all: true },
     );
-    if (names.length === 0) return [];
-    const containers =
-      await this.containerOrchestration.getContainersByName(names);
-    const running = await Promise.all(
-      containers.map(async (container) =>
-        (await container.inspect()).State.Running ? container : undefined,
-      ),
-    );
-    return running.filter((c): c is Container => c !== undefined);
+  }
+
+  private hostSocketPath?: Promise<string>;
+  /** The runtime socket as a host path, which is what a bind source must be. */
+  private resolveHostSocketPath(): Promise<string> {
+    return (this.hostSocketPath ??= this.containerOrchestration.resolveHostPath(
+      this.containerOrchestration.host,
+    ));
   }
 
   async taskManagerContainerRunOperation(
@@ -342,7 +335,7 @@ export class Provider {
         await this.containerOrchestration.createNetwork(name, controller);
 
         const exposed = isOpExposed(op as Operation<'container/run'>);
-        const sshEnabled = this.sshSidecarEnabled;
+        const sshEnabled = this.sshEnabled;
         if (exposed || sshEnabled) {
           await this.containerOrchestration.pullImage(
             this.frpcImage,
@@ -386,29 +379,26 @@ export class Provider {
             proxies.push(...generated.proxies);
           }
 
-          if (sshEnabled) {
-            proxies.push(
-              createSshSidecarProxy(flow.id, index, configs().frp.serverAddr),
-            );
-          }
-
-          const sidecarConfig: RunContainerArgs =
-            this.generateFrpcContainerConfig(
-              name,
-              networks,
-              flow,
-              proxies,
-              isLoadBalanced,
-              deploymentHash,
-              sshEnabled ? { opIndex: index } : undefined,
-            );
+          let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+            name,
+            networks,
+            flow,
+            proxies,
+            isLoadBalanced,
+            deploymentHash,
+          );
           if (sshEnabled) {
             // Keys are job wide and may have been authorized before this
-            // operation started. The sidecar is seeded with the effective set
-            // and the job's host key before sshgw starts, so it never answers
-            // with a fresh identity or an empty key file.
-            sidecarConfig.beforeStart = (sidecar) =>
-              this.sshAccess.prepare(flow.id, sidecar);
+            // operation started; the seed runs between create and start.
+            sidecarConfig = withSshSidecar(sidecarConfig, {
+              jobId: flow.id,
+              opIndex: index,
+              runtime: {
+                name: this.containerOrchestration.name,
+                host: await this.resolveHostSocketPath(),
+              },
+              prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+            });
           }
           frpcContainer = await this.containerOrchestration.runFlowContainer(
             this.frpcImage,
@@ -486,9 +476,9 @@ export class Provider {
           restart_policy: op.args.restart_policy,
           runtime: teeRuntime,
           labels: {
-            [SSH_JOB_LABEL]: flow.id,
-            [SSH_OP_LABEL]: op.id,
-            [SSH_OP_INDEX_LABEL]: index.toString(),
+            [JOB_LABEL]: flow.id,
+            [OP_LABEL]: op.id,
+            [OP_INDEX_LABEL]: index.toString(),
           },
         };
 
@@ -596,9 +586,8 @@ export class Provider {
     proxies: any[],
     isLoadBalanced: boolean,
     deploymentHash: string | undefined,
-    ssh?: { opIndex: number },
   ) {
-    const config = {
+    return {
       name: 'frpc-' + name,
       cmd: ['/entrypoint.sh'],
       networks,
@@ -615,44 +604,6 @@ export class Provider {
         }),
       },
     };
-    if (!ssh) return config;
-
-    // SSH mode: sshgw runs next to frpc and needs the runtime socket to exec
-    // into the workload. The entrypoint keeps frpc off that socket and exits
-    // when either process stops, so the runtime restarts the pair.
-    const socketDest =
-      this.containerOrchestration.name === 'podman'
-        ? '/run/podman/podman.sock'
-        : '/var/run/docker.sock';
-    const sidecar: RunContainerArgs = {
-      ...config,
-      restart_policy: 'on-failure',
-      env: {
-        ...config.env,
-        SSH_GATEWAY_ENABLED: '1',
-        SSHGW_JOB_ID: flow.id,
-        SSHGW_OP_INDEX: ssh.opIndex.toString(),
-        DOCKER_HOST: `unix://${socketDest}`,
-      },
-      volumes: [
-        {
-          type: 'bind',
-          name: this.containerOrchestration.host,
-          dest: socketDest,
-          readonly: true,
-        },
-      ],
-      labels: {
-        [SSH_JOB_LABEL]: flow.id,
-        [SSH_OP_INDEX_LABEL]: ssh.opIndex.toString(),
-        [SSH_SERVICE_LABEL]: SSH_SIDECAR_SERVICE,
-      },
-      security: {
-        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
-        pidsLimit: 128,
-      },
-    };
-    return sidecar;
   }
 
   async taskManagerContainerStopRunOperation(

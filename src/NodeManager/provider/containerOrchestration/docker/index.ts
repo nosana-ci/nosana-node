@@ -112,6 +112,40 @@ export class DockerContainerOrchestration
     }
   }
 
+  async getContainersByLabels(
+    labels: string[],
+    options: { all?: boolean } = {},
+  ): Promise<Container[]> {
+    try {
+      const containers = await this.docker.listContainers({
+        all: options.all ?? false,
+        filters: {
+          label: labels,
+          ...(options.all ? {} : { status: ['running'] }),
+        },
+      });
+      return containers.map((info) => this.docker.getContainer(info.Id));
+    } catch (_) {
+      throw new Error('could not get containers');
+    }
+  }
+
+  async resolveHostPath(path: string): Promise<string> {
+    try {
+      // A container's hostname is its id unless overridden, so this finds the
+      // node's own container; on a bare host the lookup fails and the path is
+      // already a host path.
+      const self = await this.docker.getContainer(os.hostname()).inspect();
+      const mount = self.Mounts?.find(
+        (m) => path === m.Destination || path.startsWith(`${m.Destination}/`),
+      );
+      if (!mount?.Source) return path;
+      return mount.Source + path.slice(mount.Destination.length);
+    } catch (_) {
+      return path;
+    }
+  }
+
   getConnection() {
     return this.docker;
   }

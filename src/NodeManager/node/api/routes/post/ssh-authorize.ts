@@ -87,18 +87,14 @@ export async function putSshKeysRoute(
   req: NodeAPIRequest<{ jobId: string }, { publicKeys: string[] }>,
   res: Response,
 ) {
-  return handleSshRequest(req, res, async (jobId) => {
-    if (!Array.isArray(req.body?.publicKeys))
-      throw new SshAccessError('Expected publicKeys array', 400);
-    return {
-      body: {
-        keys: await req.provider!.replaceSshKeysForJob(
-          jobId,
-          req.body.publicKeys,
-        ),
-      },
-    };
-  });
+  return handleSshRequest(req, res, async (jobId) => ({
+    body: {
+      keys: await req.provider!.replaceSshKeysForJob(
+        jobId,
+        req.body?.publicKeys,
+      ),
+    },
+  }));
 }
 
 export async function deleteSshKeyRoute(

@@ -19,11 +19,14 @@ export class SshAccessError extends Error {
   }
 }
 
+/**
+ * A job accepts SSH changes until its flow reaches a final status. A flow the
+ * node resumes after a restart keeps its stale endTime, so that alone does not
+ * mean the job has ended.
+ */
 export function isActiveSshFlow(flow: Flow | undefined): boolean {
   return (
-    !!flow &&
-    !flow.state?.endTime &&
-    !['success', 'failed', 'stopped'].includes(flow.state?.status)
+    !!flow && !['success', 'failed', 'stopped'].includes(flow.state?.status)
   );
 }
 
@@ -103,7 +106,12 @@ export class SshAccessManager {
     const flow = this.repository.getFlow(jobId);
     if (!flow || !isActiveSshFlow(flow))
       throw new SshAccessError('Could not find active job', 404);
-    const stored = this.repository.getSshKeyGrants(jobId);
+    return this.effective(flow);
+  }
+
+  /** The saved set, or the definition's keys before the first save, minus expired grants. */
+  private effective(flow: Flow): SshKeyGrant[] {
+    const stored = this.repository.getSshKeyGrants(flow.id);
     const keys: SshKeyGrant[] =
       stored ??
       extractSshPublicKeys(flow.jobDefinition).map((sshPublicKey) => ({
@@ -123,8 +131,7 @@ export class SshAccessManager {
     return this.read(jobId);
   }
 
-  private apply(
-    containers: Container[],
+  private update(
     jobId: string,
     change: (keys: SshKeyGrant[]) => SshKeyGrant[],
   ): Promise<SshKeyGrant[]> {
@@ -134,20 +141,14 @@ export class SshAccessManager {
       // Save desired state first. A failed sidecar write must not resurrect
       // revoked keys later; callers receive an error and can safely retry.
       this.repository.setSshKeyGrants(jobId, keys);
+      // Listed after the save and inside the queue, so a sidecar seeded just
+      // ahead of this update, started or not, is written as well.
+      const sidecars = await this.sidecars(jobId);
       await Promise.all(
-        containers.map((container) =>
-          replaceSshAuthorizedKeys(container, keys),
-        ),
+        sidecars.map((sidecar) => replaceSshAuthorizedKeys(sidecar, keys)),
       );
       return keys;
     });
-  }
-
-  private async update(
-    jobId: string,
-    change: (keys: SshKeyGrant[]) => SshKeyGrant[],
-  ): Promise<SshKeyGrant[]> {
-    return this.apply(await this.sidecars(jobId), jobId, change);
   }
 
   async authorize(
@@ -199,14 +200,17 @@ export class SshAccessManager {
 
   /**
    * Seeds a created, not yet started sidecar with the job's host key and its
-   * current effective keys.
+   * current effective keys. Only a host key that did not exist yet is saved.
+   * There is no liveness check: a flow the node resumes must get its sidecars
+   * back.
    */
   async prepare(jobId: string, sidecar: Container): Promise<void> {
-    await this.serial(jobId, async () => {
-      const keys = this.read(jobId);
-      checkLimits(keys);
-      this.repository.setSshKeyGrants(jobId, keys);
-      await seedSshSidecar(sidecar, { hostKey: this.hostKey(jobId), keys });
+    await this.serial(jobId, () => {
+      const flow = this.repository.getFlow(jobId);
+      return seedSshSidecar(sidecar, {
+        hostKey: this.hostKey(jobId),
+        keys: flow ? this.effective(flow) : [],
+      });
     });
   }
 
@@ -220,13 +224,5 @@ export class SshAccessManager {
     const generated = generateSshHostKey();
     this.repository.setSshHostKey(jobId, generated);
     return generated;
-  }
-
-  /** Sidecars die with their operation; only the saved state needs clearing. */
-  async cleanup(jobId: string): Promise<void> {
-    await this.serial(jobId, async () => {
-      // Retain the empty override until the flow is deleted.
-      this.repository.setSshKeyGrants(jobId, []);
-    });
   }
 }

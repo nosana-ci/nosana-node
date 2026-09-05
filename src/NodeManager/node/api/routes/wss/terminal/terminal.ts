@@ -11,6 +11,10 @@ import {
 } from './terminalAuthorization.js';
 
 const MAX_TERMINAL_INPUT_BYTES = 1024 * 64;
+/** Pause the PTY while the socket holds this much unsent output. */
+const TERMINAL_OUTPUT_HIGH_WATER_BYTES = 1024 * 1024;
+/** Close the session when a shell that stopped reading has this much queued. */
+const MAX_TERMINAL_PENDING_INPUT_BYTES = 1024 * 1024;
 
 type TerminalRawData = Buffer | ArrayBuffer | Buffer[];
 
@@ -39,7 +43,7 @@ export async function wssTerminalRoute(
 ): Promise<void> {
   const jobId = body?.jobAddress;
   if (!jobId) {
-    ws.close(1008, 'Expected body to contain jobAddress.');
+    closeWith(ws, 1008, 'Expected body to contain jobAddress.');
     return;
   }
 
@@ -50,7 +54,7 @@ export async function wssTerminalRoute(
   try {
     const job = await sdk.jobs.get(jobId);
     if (!job) {
-      ws.close(1008, `Could not find job with id ${jobId}`);
+      closeWith(ws, 1008, `Could not find job with id ${jobId}`);
       return;
     }
 
@@ -69,7 +73,7 @@ export async function wssTerminalRoute(
       rows: body.rows,
     });
   } catch (error) {
-    ws.close(4001, `Unauthorized Request: ${(error as Error).message}`);
+    closeWith(ws, 4001, `Unauthorized Request: ${(error as Error).message}`);
     return;
   }
 
@@ -95,14 +99,37 @@ function bridgeTerminalSession(ws: WebSocket, session: TerminalSession): void {
     }
   };
 
+  // A shell prints faster than a browser drains; stop reading the PTY while
+  // the socket has a backlog and resume once it has been flushed.
+  let paused = false;
+  const resumeOutput = () => {
+    if (paused && ws.bufferedAmount <= TERMINAL_OUTPUT_HIGH_WATER_BYTES) {
+      paused = false;
+      session.stream.resume();
+    }
+  };
   session.stream.on('data', (chunk: Buffer) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     try {
-      ws.send(chunk, { binary: true });
+      ws.send(chunk, { binary: true }, resumeOutput);
     } catch {
       // best effort
     }
+    if (!paused && ws.bufferedAmount > TERMINAL_OUTPUT_HIGH_WATER_BYTES) {
+      paused = true;
+      session.stream.pause();
+    }
   });
+
+  const writeInput = (buffer: Buffer) => {
+    if (buffer.byteLength > MAX_TERMINAL_INPUT_BYTES) return;
+    if (
+      !session.stream.write(buffer) &&
+      session.stream.writableLength > MAX_TERMINAL_PENDING_INPUT_BYTES
+    ) {
+      cleanup(1013);
+    }
+  };
 
   session.stream.on('end', async () => {
     const code = await session.inspectExitCode();
@@ -122,9 +149,7 @@ function bridgeTerminalSession(ws: WebSocket, session: TerminalSession): void {
     if (closed) return;
 
     if (isBinary) {
-      const buffer = toBuffer(message);
-      if (buffer.byteLength > MAX_TERMINAL_INPUT_BYTES) return;
-      session.stream.write(buffer);
+      writeInput(toBuffer(message));
       return;
     }
 
@@ -138,10 +163,7 @@ function bridgeTerminalSession(ws: WebSocket, session: TerminalSession): void {
     switch (parsed.type) {
       case 'stdin':
         if (typeof parsed.data === 'string') {
-          const buffer = Buffer.from(parsed.data, 'utf8');
-          if (buffer.byteLength <= MAX_TERMINAL_INPUT_BYTES) {
-            session.stream.write(buffer);
-          }
+          writeInput(Buffer.from(parsed.data, 'utf8'));
         }
         break;
       case 'resize':
@@ -159,6 +181,16 @@ function bridgeTerminalSession(ws: WebSocket, session: TerminalSession): void {
 
   ws.on('close', () => cleanup());
   ws.on('error', () => cleanup(1011));
+}
+
+/**
+ * A close reason is capped at 123 bytes on the wire; ws throws past that after
+ * already moving to CLOSING, which would leave the socket hanging.
+ */
+function closeWith(ws: WebSocket, code: number, reason: string): void {
+  let text = reason;
+  while (Buffer.byteLength(text, 'utf8') > 123) text = text.slice(0, -1);
+  ws.close(code, text);
 }
 
 function toBuffer(data: TerminalRawData): Buffer {

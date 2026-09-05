@@ -1,4 +1,5 @@
 import WebSocket from 'ws';
+import { sleep } from '@nosana/sdk';
 import { logStreaming } from '../../../../monitoring/streaming/LogStreamer.js';
 import { getSDK } from '../../../../sdk/index.js';
 import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
@@ -42,7 +43,7 @@ export async function wssTaskManagerLogRoute(
   // definition and registering its TaskManager. Keep the authenticated socket
   // open during that short startup window instead of forcing clients to race it.
   while (!task && Date.now() < deadline && ws.readyState === WebSocket.OPEN) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await sleep(0.25);
     task = registry.get(jobAddress);
   }
 

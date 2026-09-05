@@ -81,7 +81,6 @@ export type RunContainerArgs = {
   security?: {
     capDrop?: string[];
     pidsLimit?: number;
-    memoryBytes?: number;
   };
   /**
    * Runs between create and start with the container handle, so files can be
@@ -123,6 +122,20 @@ export interface ContainerOrchestrationInterface {
 
   getContainerByName(name: string): Promise<Container | undefined>;
   getContainersByName(names: string[]): Promise<Container[]>;
+  /**
+   * Containers matching every filter, each `key=value` or a bare `key` that
+   * only has to be present. Running ones unless `all` is set.
+   */
+  getContainersByLabels(
+    labels: string[],
+    options?: { all?: boolean },
+  ): Promise<Container[]>;
+  /**
+   * The host-side path behind a path the node sees. The node may run in a
+   * container with the runtime socket mounted elsewhere, and the daemon
+   * resolves bind sources on the host.
+   */
+  resolveHostPath(path: string): Promise<string>;
 
   runContainer(
     args: ContainerCreateOptions,

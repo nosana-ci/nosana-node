@@ -1,21 +1,23 @@
 import { Readable } from 'stream';
-import { generateKeyPairSync, randomUUID } from 'crypto';
-import type { SshKeyGrant } from '../db/index.js';
+import { generateKeyPairSync } from 'crypto';
+import type { JobDefinition } from '@nosana/sdk';
 import type { Container } from 'dockerode';
+import type { SshKeyGrant } from '../db/index.js';
+import type { RunContainerArgs } from './containerOrchestration/interface.js';
+import {
+  JOB_LABEL,
+  OP_INDEX_LABEL,
+  SERVICE_LABEL,
+} from './containerOrchestration/labels.js';
 
-export const SSH_JOB_LABEL = 'com.nosana.job';
-export const SSH_OP_LABEL = 'com.nosana.op';
-export const SSH_OP_INDEX_LABEL = 'com.nosana.opIndex';
-export const SSH_SERVICE_LABEL = 'com.nosana.service';
+/** Marks an operation's frpc sidecar that also runs sshgw. */
 export const SSH_SIDECAR_SERVICE = 'ssh-sidecar';
 /** The only user name sshgw accepts; the hostname identifies the job. */
 export const SSH_SIDECAR_USER = 'nosana';
-/** sshgw listens on loopback inside the sidecar; only frpc can reach it. */
-export const SSH_SIDECAR_PORT = 22;
 export const SSH_SIDECAR_KEYS_DIR = '/nosana-ssh';
-export const SSH_SIDECAR_KEYS_FILE = 'authorized_keys';
-export const SSH_SIDECAR_HOST_KEY_FILE = 'host_key';
-export const SSH_AUTHORIZED_KEY_OPTIONS = 'restrict,pty';
+const SSH_SIDECAR_KEYS_FILE = 'authorized_keys';
+const SSH_SIDECAR_HOST_KEY_FILE = 'host_key';
+const SSH_AUTHORIZED_KEY_OPTIONS = 'restrict,pty';
 
 export const MAX_SSH_PUBLIC_KEYS = 10;
 export const MAX_SSH_PUBLIC_KEYS_BYTES = 64 * 1024;
@@ -30,42 +32,79 @@ const SSH_PUBLIC_KEY_ALGORITHMS = new Set([
   'sk-ecdsa-sha2-nistp256@openssh.com',
 ]);
 
-/** The frpc sidecar of an operation, which also runs sshgw when SSH is on. */
-export function getSshSidecarName(jobId: string, opIndex: number): string {
-  return `frpc-${jobId}-${opIndex}`;
+/** Runtime label filters that select the running SSH sidecars of a job. */
+export function sshSidecarFilters(jobId: string): string[] {
+  return [`${JOB_LABEL}=${jobId}`, `${SERVICE_LABEL}=${SSH_SIDECAR_SERVICE}`];
 }
 
-export function getSshHostname(
-  jobId: string,
-  opIndex: number,
-  serverAddr: string,
-): string {
-  return `${jobId}-${opIndex}-ssh.${serverAddr}`;
+/**
+ * Turns an operation's frpc sidecar config into its SSH sidecar. sshgw runs
+ * next to frpc and needs the runtime socket to exec into the workload; the
+ * image's entrypoint publishes the SSH proxy from the job and operation, keeps
+ * frpc off the socket and exits when either process stops so the runtime
+ * restarts the pair. `prepare` seeds the host key and authorized keys between
+ * create and start, so sshgw never answers with a fresh identity or an empty
+ * key file.
+ */
+export function withSshSidecar(
+  config: RunContainerArgs,
+  sidecar: {
+    jobId: string;
+    opIndex: number;
+    /** Runtime name and the socket path as the daemon sees it on the host. */
+    runtime: { name: string; host: string };
+    prepare: (container: Container) => Promise<void>;
+  },
+): RunContainerArgs {
+  const socketDest =
+    sidecar.runtime.name === 'podman'
+      ? '/run/podman/podman.sock'
+      : '/var/run/docker.sock';
+  return {
+    ...config,
+    restart_policy: 'on-failure',
+    env: {
+      ...config.env,
+      SSH_GATEWAY_ENABLED: '1',
+      SSHGW_JOB_ID: sidecar.jobId,
+      SSHGW_OP_INDEX: sidecar.opIndex.toString(),
+      DOCKER_HOST: `unix://${socketDest}`,
+    },
+    volumes: [
+      ...(config.volumes ?? []),
+      {
+        type: 'bind',
+        name: sidecar.runtime.host,
+        dest: socketDest,
+        readonly: true,
+      },
+    ],
+    labels: {
+      ...config.labels,
+      [JOB_LABEL]: sidecar.jobId,
+      [OP_INDEX_LABEL]: sidecar.opIndex.toString(),
+      [SERVICE_LABEL]: SSH_SIDECAR_SERVICE,
+    },
+    security: {
+      capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+      pidsLimit: 128,
+    },
+    beforeStart: sidecar.prepare,
+  };
 }
 
-export function extractSshPublicKeys(jobDefinition: unknown): string[] {
-  const definition = jobDefinition as Record<string, any> | undefined;
-  const candidates = [
-    definition?.ssh?.authorized_keys,
-    definition?.ssh?.authorizedKeys,
-    definition?.ssh?.public_keys,
-    definition?.ssh?.publicKeys,
-    definition?.ssh_public_keys,
-    definition?.sshPublicKeys,
-    definition?.authorized_keys,
-    definition?.authorizedKeys,
-    definition?.global?.ssh?.authorized_keys,
-    definition?.global?.ssh?.authorizedKeys,
-    definition?.global?.ssh?.public_keys,
-    definition?.global?.ssh?.publicKeys,
-  ];
-
+/**
+ * The keys a job definition grants at start. The SDK validator only lets
+ * `ssh.public_keys` through, so that is the only field read.
+ */
+export function extractSshPublicKeys(
+  jobDefinition: Pick<JobDefinition, 'ssh'>,
+): string[] {
   const keys = Array.from(
     new Set(
-      candidates
-        .flatMap((value) => normalizeKeys(value))
+      (jobDefinition.ssh?.public_keys ?? [])
         .map((key) => key.trim())
-        .filter(isValidSshPublicKey),
+        .filter(isSshPublicKey),
     ),
   );
 
@@ -125,27 +164,26 @@ export async function seedSshSidecar(
 }
 
 /**
- * Atomically replaces a running sidecar's authorized_keys. sshgw re-reads the
- * file on every attempt and enforces expiry-time itself, so no reload or timer
- * is needed.
+ * Rewrites a sidecar's authorized_keys, whether the sidecar is running or
+ * still only created. sshgw re-reads the file on every attempt and enforces
+ * expiry-time itself, so no reload or timer is needed; a torn read can only
+ * hide a key for an instant, never add one.
  */
 export async function replaceSshAuthorizedKeys(
   container: Container,
   keys: SshKeyGrant[],
 ): Promise<void> {
-  const target = `${SSH_SIDECAR_KEYS_DIR}/${SSH_SIDECAR_KEYS_FILE}`;
-  const stagedName = `.keys-${randomUUID()}`;
-  const staged = `${SSH_SIDECAR_KEYS_DIR}/${stagedName}`;
-  const content = formatAuthorizedKeys(keys);
   await container.putArchive(
-    Readable.from(createSingleFileTar(stagedName, content, 0o600)),
+    Readable.from(
+      createTar([
+        {
+          name: SSH_SIDECAR_KEYS_FILE,
+          content: formatAuthorizedKeys(keys),
+          mode: 0o600,
+        },
+      ]),
+    ),
     { path: SSH_SIDECAR_KEYS_DIR },
-  );
-  await execInSidecar(
-    container,
-    'mv -f "$1" "$2"',
-    [staged, target],
-    'Failed to apply SSH keys in the sidecar',
   );
 }
 
@@ -163,61 +201,6 @@ function formatAuthorizedKeys(keys: SshKeyGrant[]): Buffer {
     return `${SSH_AUTHORIZED_KEY_OPTIONS}${expiry} ${sshPublicKey}`;
   });
   return Buffer.from(lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
-}
-
-/** Runs a shell script in the sidecar and fails on a non-zero exit code. */
-async function execInSidecar(
-  container: Container,
-  script: string,
-  args: string[],
-  failureMessage: string,
-): Promise<void> {
-  const exec = await container.exec({
-    Cmd: ['sh', '-c', script, '--', ...args],
-    AttachStdout: true,
-    AttachStderr: true,
-  });
-  await consumeExecStream(await exec.start({}));
-  if ((await exec.inspect()).ExitCode !== 0) throw new Error(failureMessage);
-}
-
-async function consumeExecStream(stream: NodeJS.ReadableStream): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    stream.on('end', resolve);
-    stream.on('error', reject);
-    stream.resume();
-  });
-}
-
-/**
- * The frpc proxy that publishes an operation's sshgw. It is deliberately not
- * part of any deployment load-balancer group: a shell has to land on this
- * replica.
- */
-export function createSshSidecarProxy(
-  jobId: string,
-  opIndex: number,
-  serverAddr: string,
-) {
-  return {
-    name: `ssh-${jobId}-${opIndex}`,
-    type: 'tcpmux',
-    multiplexer: 'httpconnect',
-    localIp: '127.0.0.1',
-    localPort: SSH_SIDECAR_PORT,
-    customDomain: getSshHostname(jobId, opIndex, serverAddr),
-  };
-}
-
-function normalizeKeys(value: unknown): string[] {
-  if (!value) return [];
-  if (Array.isArray(value))
-    return value.flatMap((entry) => normalizeKeys(entry));
-  if (typeof value !== 'string') return [];
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 function isValidSshPublicKey(key: string): boolean {
@@ -260,19 +243,6 @@ function readSshString(
     value: buffer.toString('ascii', start, end),
     nextOffset: end,
   };
-}
-
-/** Job and operation ids become file names, user names and label filters. */
-export function isSafeIdentifier(value: string): boolean {
-  return /^[A-Za-z0-9._:-]+$/.test(value);
-}
-
-export function createSingleFileTar(
-  name: string,
-  content: Buffer,
-  mode: number,
-): Buffer {
-  return createTar([{ name, content, mode }]);
 }
 
 /**

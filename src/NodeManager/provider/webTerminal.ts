@@ -1,8 +1,12 @@
 import type { Duplex } from 'stream';
-import type Dockerode from 'dockerode';
 import type { Container, Exec } from 'dockerode';
 
-import { SSH_JOB_LABEL, SSH_OP_LABEL, isSafeIdentifier } from './sshSidecar.js';
+import type { ContainerOrchestrationInterface } from './containerOrchestration/interface.js';
+import {
+  JOB_LABEL,
+  OP_LABEL,
+  isSafeIdentifier,
+} from './containerOrchestration/labels.js';
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;
@@ -19,12 +23,11 @@ export type TerminalSession = {
  * Finds the single running container that belongs to a job (optionally scoped
  * to a specific operation) and opens an interactive PTY exec session into it.
  *
- * Mirrors the container selection performed by the ssh gateway's
- * nosana-attach helper, but runs in-process over the node's own runtime
- * socket instead of going through the ssh gateway.
+ * Mirrors the selection sshgw performs in the sidecar, but runs in-process
+ * over the node's own runtime socket.
  */
 export async function createJobTerminalExec(
-  docker: Dockerode,
+  orchestration: ContainerOrchestrationInterface,
   jobId: string,
   options: {
     op?: string;
@@ -37,7 +40,7 @@ export async function createJobTerminalExec(
     assertSafeSelector(options.op, 'operation selector');
   }
 
-  const container = await findJobContainer(docker, jobId, options.op);
+  const container = await findJobContainer(orchestration, jobId, options.op);
 
   const exec = await container.exec({
     AttachStdin: true,
@@ -83,18 +86,16 @@ export async function createJobTerminalExec(
 }
 
 async function findJobContainer(
-  docker: Dockerode,
+  orchestration: ContainerOrchestrationInterface,
   jobId: string,
   op?: string,
 ): Promise<Container> {
-  const label = [`${SSH_JOB_LABEL}=${jobId}`];
-  if (op) {
-    label.push(`${SSH_OP_LABEL}=${op}`);
-  }
-
-  const containers = await docker.listContainers({
-    filters: { label, status: ['running'] },
-  });
+  // Requiring the operation label keeps the job's SSH sidecars, which carry
+  // the job label too, out of the selection.
+  const containers = await orchestration.getContainersByLabels([
+    `${JOB_LABEL}=${jobId}`,
+    op ? `${OP_LABEL}=${op}` : OP_LABEL,
+  ]);
 
   if (containers.length === 0) {
     throw new Error(`No running container found for job ${jobId}`);
@@ -105,7 +106,7 @@ async function findJobContainer(
     );
   }
 
-  return docker.getContainer(containers[0].Id);
+  return containers[0];
 }
 
 async function inspectExitCode(exec: Exec): Promise<number | null> {
