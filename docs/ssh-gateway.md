@@ -11,15 +11,14 @@ software. There are three access paths:
 Paths 1 and 2 go through the **SSH gateway** container. Path 3 does not use SSH
 at all and streams a `docker exec` / `podman exec` PTY directly from the node.
 
-The two features are independent and are toggled with separate flags:
+Both features share one switch: pointing the node at an SSH gateway image.
 
 ```sh
-NOSANA_SSH_GATEWAY_ENABLED=true      # paths 1 and 2 (SSH gateway)
-NOSANA_WEB_TERMINAL_ENABLED=true     # path 3 (web terminal)
+NOSANA_SSH_GATEWAY_IMAGE=registry.hub.docker.com/nosana/ssh-gateway:<tag>
 ```
 
-Both default to `false`. Both also require the node to talk to the container
-runtime over a **socket** (`RUNTIME` protocol `socket`); they are unavailable
+When the variable is unset both features are disabled. Both also require the
+node to talk to the container runtime over a **socket** (`RUNTIME` protocol `socket`); they are unavailable
 when the node talks to the runtime over TCP.
 
 Relevant code:
@@ -28,20 +27,19 @@ Relevant code:
 - `src/NodeManager/provider/webTerminal.ts` — PTY exec session.
 - `src/NodeManager/node/api/routes/post/ssh-authorize.ts` — grant endpoint.
 - `src/NodeManager/node/api/routes/wss/terminal/*` — web-terminal route + auth.
-- `src/NodeManager/configs/configs.ts` — feature flags.
+- `src/NodeManager/configs/configs.ts` — feature flag derivation.
 - [nosana-ci/tools/containers/ssh-gateway](https://gitlab.com/nosana-ci/tools/containers/ssh-gateway)
   — the gateway image, in its own repository.
 
 ## Enable Host Support
 
-Hosts opt in with the environment variables above. Production defaults keep both
-features disabled; operators must explicitly enable the ones they want.
-
-The SSH gateway image is pinned in `src/NodeManager/configs/configs.ts`
-(`sshGatewayImage`) and bumped automatically when the
+Hosts opt in by setting `NOSANA_SSH_GATEWAY_IMAGE`. Production leaves it unset,
+so both features are disabled until an operator sets it explicitly. Devnet
+enables them through the image pinned in `.env.dev`, which is bumped
+automatically when the
 [ssh-gateway](https://gitlab.com/nosana-ci/tools/containers/ssh-gateway)
-repository publishes a release; `NOSANA_SSH_GATEWAY_IMAGE` overrides the pin.
-To test local gateway changes, build the image from a checkout of that
+repository publishes a release; setting the variable in the host environment
+overrides that pin. To test local gateway changes, build the image from a checkout of that
 repository and point the node at it (`docker-run.sh` forwards the variable):
 
 ```sh
@@ -177,7 +175,7 @@ killed.
 ## SSH — Option 2: Authorize And Manage Keys
 
 All SSH HTTP routes validate the standard Nosana `Authorization: message:signature`
-header using `@nosana/authorization`'s `validateHeaders`, against the active job's
+header using the SDK's `authorization.validateHeader`, against the active job's
 `flow.project` wallet. Clients should use Kit's SSH service, which generates the
 header through `generateHeaders`. Deployment manager must sign with the deployment
 wallet, not the dashboard user's wallet. Do not log headers or signatures.
@@ -328,8 +326,8 @@ and bridges it to the socket:
   internal error.
 
 The web terminal needs neither the SSH gateway container, SSH keys, temporary
-keys, OpenSSH, nor FRP TCPMUX — only `NOSANA_WEB_TERMINAL_ENABLED=true` and
-socket access to the runtime.
+keys, OpenSSH, nor FRP TCPMUX — only the shared `NOSANA_SSH_GATEWAY_IMAGE`
+switch and socket access to the runtime.
 
 ## Security Model
 
@@ -439,9 +437,3 @@ docker run --rm --name nosana-ssh-gateway \
 For local direct SSH testing, publish port 22 to loopback or run an SSH client
 from another container on `NOSANA_GATEWAY`. Production access goes through the
 FRPC hostname above.
-
-## Runtime migration
-
-The Docker image now uses Node 22.23.2. The authorization package requires Node
-20.18 or newer; the previous image pinned 20.11.1. Rebuild the image before
-starting this version so the new dependency and supported runtime are installed.

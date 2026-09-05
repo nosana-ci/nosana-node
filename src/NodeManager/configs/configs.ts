@@ -1,13 +1,6 @@
 import { NodeConfigsSingleton } from './NodeConfigs.js';
 import { loadConfigurationValue } from '../utils/utils.js';
 
-/**
- * The published ssh-gateway image. Bumped automatically by the release
- * pipeline of nosana-ci/tools/containers/ssh-gateway (which matches the
- * double-quoted tag after "ssh-gateway:"); NOSANA_SSH_GATEWAY_IMAGE overrides it.
- */
-export const sshGatewayImage = "registry.hub.docker.com/nosana/ssh-gateway:0.1.1";
-
 export type configType = {
   isNodeRun: boolean;
   hostManagerBaseUrl: string;
@@ -23,9 +16,6 @@ export type configType = {
     enabled: boolean;
     containerImage: string;
   };
-  webTerminal: {
-    enabled: boolean;
-  };
   api: {
     port: number;
   };
@@ -35,6 +25,9 @@ export type configType = {
 
 export const configs = (options?: { [key: string]: any }): configType => {
   const nodeConfigs = NodeConfigsSingleton.getInstance(options);
+  // Setting NOSANA_SSH_GATEWAY_IMAGE enables both the SSH gateway and the web
+  // terminal; leaving it unset (the production default) disables them.
+  const sshGatewayImage = loadConfigurationValue('NOSANA_SSH_GATEWAY_IMAGE', '');
 
   return {
     isNodeRun: options?.isNodeRun,
@@ -48,16 +41,8 @@ export const configs = (options?: { [key: string]: any }): configType => {
       nodeInternalHostName: loadConfigurationValue('FRP_NODE_INTERNAL_HOSTNAME', "nosana-node"),
     },
     sshGateway: {
-      enabled: loadConfigurationValue('NOSANA_SSH_GATEWAY_ENABLED', 'false') === 'true',
-      containerImage: loadConfigurationValue(
-        'NOSANA_SSH_GATEWAY_IMAGE',
-        sshGatewayImage,
-      ),
-    },
-    webTerminal: {
-      enabled:
-        loadConfigurationValue('NOSANA_WEB_TERMINAL_ENABLED', 'false') ===
-        'true',
+      enabled: sshGatewayImage !== '',
+      containerImage: sshGatewayImage,
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),

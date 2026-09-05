@@ -25,6 +25,7 @@ import { ResourceManager } from '../node/resource/resourceManager.js';
 import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+import type { Container } from 'dockerode';
 import { ContainerOrchestrationInterface, RunContainerArgs } from './containerOrchestration/interface.js';
 import {
   generateProxies,
@@ -50,7 +51,6 @@ import { SshAccessManager } from './SshAccessManager.js';
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
   private readonly sshGatewayImage = configs().sshGateway.containerImage;
-  private readonly sshGatewayMemoryBytes = 256 * 1024 * 1024;
   private sshAccessManager?: SshAccessManager;
   private sshGatewayStartup?: Promise<void>;
   private sshGatewayRestored = false;
@@ -61,12 +61,7 @@ export class Provider {
         if (!configs().sshGateway.enabled)
           throw new Error('SSH gateway is not enabled');
         await this.ensureSshGatewayContainer();
-        const container = await this.containerOrchestration.getContainerByName(
-          SSH_GATEWAY_CONTAINER_NAME,
-        );
-        if (!container)
-          throw new Error('SSH gateway container is not available');
-        return container;
+        return this.getSshGatewayContainer();
       },
     ));
   }
@@ -99,12 +94,10 @@ export class Provider {
         await this.containerOrchestration.stopAndDeleteContainer(frpc_name);
       }
 
-      if (configs().sshGateway.enabled) {
-        const doesSshGatewayExist =
-          await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
-        if (doesSshGatewayExist) {
-          await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
-        }
+      const doesSshGatewayExist =
+        await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
+      if (doesSshGatewayExist) {
+        await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
       }
 
       // check if network then delete
@@ -124,7 +117,6 @@ export class Provider {
     port: string,
   ): Promise<boolean> {
     try {
-      const nodeName = configs().frp.nodeInternalHostName;
       const networkName = `api-${address}`;
       const frpc_name = `frpc-api-${address}`;
 
@@ -165,9 +157,7 @@ export class Provider {
           env: {
             FRP_SERVER_ADDR: configs().frp.serverAddr,
             FRP_SERVER_PORT: configs().frp.serverPort.toString(),
-            FRP_PROXIES: JSON.stringify([
-              ...this.generateApiFrpcProxies(address, port, nodeName),
-            ]),
+            FRP_PROXIES: JSON.stringify(this.generateApiFrpcProxies(address, port)),
           },
           volumes: [
             {
@@ -192,9 +182,7 @@ export class Provider {
             env: {
               FRP_SERVER_ADDR: configs().frp.serverAddr,
               FRP_SERVER_PORT: configs().frp.serverPort.toString(),
-              FRP_PROXIES: JSON.stringify([
-                ...this.generateApiFrpcProxies(address, port, nodeName),
-              ]),
+              FRP_PROXIES: JSON.stringify(this.generateApiFrpcProxies(address, port)),
             },
             volumes: [
               {
@@ -212,38 +200,35 @@ export class Provider {
     return true;
   }
 
-  public generateApiFrpcProxies(
-    address: string,
-    port: string,
-    nodeName = configs().frp.nodeInternalHostName,
-  ) {
+  public generateApiFrpcProxies(address: string, port: string) {
+    const { frp, sshGateway } = configs();
     const proxies: any[] = [
       {
         name: 'API-' + address,
-        localIp: nodeName,
-        localPorts: port.toString(),
-        customDomain: address + '.' + configs().frp.serverAddr,
+        localIp: frp.nodeInternalHostName,
+        localPorts: port,
+        customDomain: address + '.' + frp.serverAddr,
       },
     ];
 
-    if (configs().sshGateway.enabled) {
-      proxies.push(createSshGatewayProxy(address, configs().frp.serverAddr));
+    if (sshGateway.enabled) {
+      proxies.push(createSshGatewayProxy(address, frp.serverAddr));
     }
 
     return proxies;
   }
 
-  public async prepareSshAccessForJob(flow: Flow): Promise<void> {
+  public async prepareSshAccessForJob(jobId: string): Promise<void> {
     if (!configs().sshGateway.enabled) return;
-    await this.sshAccess.prepare(flow.id);
+    await this.sshAccess.prepare(jobId);
   }
 
   public async cleanupSshAccessForJob(jobId: string): Promise<void> {
-    const container = configs().sshGateway.enabled
-      ? await this.containerOrchestration.getContainerByName(
-          SSH_GATEWAY_CONTAINER_NAME,
-        )
-      : undefined;
+    if (!configs().sshGateway.enabled) return;
+    // Clears the stored grants even when the gateway container is gone.
+    const container = await this.containerOrchestration.getContainerByName(
+      SSH_GATEWAY_CONTAINER_NAME,
+    );
     await this.sshAccess.cleanup(jobId, container);
   }
 
@@ -257,7 +242,7 @@ export class Provider {
     jobId: string,
     options: { op?: string; cols?: number; rows?: number } = {},
   ): Promise<TerminalSession> {
-    if (!configs().webTerminal.enabled) {
+    if (!configs().sshGateway.enabled) {
       throw new Error('Web terminal is not enabled');
     }
 
@@ -288,12 +273,16 @@ export class Provider {
     return this.sshAccess.revoke(jobId, publicKey);
   }
 
-  private async repushAllSshAuthorizedKeys(): Promise<void> {
+  private async getSshGatewayContainer(): Promise<Container> {
     const container = await this.containerOrchestration.getContainerByName(
       SSH_GATEWAY_CONTAINER_NAME,
     );
     if (!container) throw new Error('SSH gateway container is not available');
-    await this.sshAccess.restore(container);
+    return container;
+  }
+
+  private async repushAllSshAuthorizedKeys(): Promise<void> {
+    await this.sshAccess.restore(await this.getSshGatewayContainer());
     this.sshGatewayRestored = true;
   }
 
@@ -313,6 +302,19 @@ export class Provider {
       throw new Error('SSH gateway requires Docker/Podman socket access');
     }
 
+    const exists =
+      await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
+
+    if (exists) {
+      const exited =
+        await this.containerOrchestration.isContainerExited(SSH_GATEWAY_CONTAINER_NAME);
+      if (!exited) {
+        if (!this.sshGatewayRestored) await this.repushAllSshAuthorizedKeys();
+        return;
+      }
+      await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
+    }
+
     const runtime = this.containerOrchestration.name === 'podman' ? 'podman' : 'docker';
     const socketPath = this.containerOrchestration.host;
     const socketDest =
@@ -326,19 +328,6 @@ export class Provider {
       this.proxyStartupAbortController,
     );
     this.resourceManager.images.setImage(this.sshGatewayImage);
-
-    const exists =
-      await this.containerOrchestration.doesContainerExist(SSH_GATEWAY_CONTAINER_NAME);
-
-    if (exists) {
-      const exited =
-        await this.containerOrchestration.isContainerExited(SSH_GATEWAY_CONTAINER_NAME);
-      if (!exited) {
-        if (!this.sshGatewayRestored) await this.repushAllSshAuthorizedKeys();
-        return;
-      }
-      await this.containerOrchestration.stopAndDeleteContainer(SSH_GATEWAY_CONTAINER_NAME);
-    }
 
     await this.containerOrchestration.runFlowContainer(this.sshGatewayImage, {
       name: SSH_GATEWAY_CONTAINER_NAME,
@@ -365,7 +354,7 @@ export class Provider {
       security: {
         capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
         pidsLimit: 128,
-        memoryBytes: this.sshGatewayMemoryBytes,
+        memoryBytes: 256 * 1024 * 1024,
       },
       labels: {
         'com.nosana.service': 'ssh-gateway',

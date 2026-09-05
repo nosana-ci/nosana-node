@@ -8,8 +8,10 @@ import { CudaCheckSuccessResponse } from '../types/index.js';
 
 import { pkg } from '../../static/index.js';
 
+export type SshKeyGrant = { sshPublicKey: string; expiresAt?: string };
+
 export type NodeDb = {
-  sshKeyGrants?: Record<string, import('../provider/SshAccessManager.js').SshKeyGrant[]>;
+  sshKeyGrants?: Record<string, SshKeyGrant[]>;
   flows: { [key: string]: Flow };
   resources: Resources;
   info: {

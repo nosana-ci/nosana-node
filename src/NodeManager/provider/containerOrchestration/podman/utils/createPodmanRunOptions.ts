@@ -104,6 +104,5 @@ export function createPodmanRunOptions(
     ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
     ...(security?.pidsLimit ? { pids_limit: security.pidsLimit } : {}),
     ...(security?.memoryBytes ? { memory: security.memoryBytes } : {}),
-    ...(security?.securityOpt ? { security_opt: security.securityOpt } : {}),
   };
 }

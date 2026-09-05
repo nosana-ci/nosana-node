@@ -3,10 +3,39 @@ import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import {
+  TERMINAL_AUTHORIZATION_AUDIENCE,
   TERMINAL_AUTHORIZATION_MAX_TTL_MS,
-  buildTerminalAuthorizationMessage,
+  TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
   validateTerminalAuthorizationRequest,
 } from '../terminalAuthorization.js';
+
+/** Builds the message a wallet signs; mirrors parseTerminalAuthorizationMessage. */
+function buildTerminalAuthorizationMessage({
+  job,
+  node,
+  expiresAt,
+  op,
+  network,
+  audience = TERMINAL_AUTHORIZATION_AUDIENCE,
+}: {
+  job: string;
+  node: string;
+  expiresAt: string;
+  op?: string;
+  network: string;
+  audience?: string;
+}): string {
+  const lines = [
+    TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
+    '',
+    `job: ${job}`,
+    `node: ${node}`,
+    `expiresAt: ${expiresAt}`,
+  ];
+  if (op) lines.push(`op: ${op}`);
+  lines.push(`network: ${network}`, `audience: ${audience}`);
+  return lines.join('\n');
+}
 
 describe('terminal authorization grants', () => {
   const jobId = 'job-123';

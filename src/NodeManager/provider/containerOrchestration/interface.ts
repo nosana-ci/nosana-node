@@ -82,7 +82,6 @@ export type RunContainerArgs = {
     capDrop?: string[];
     pidsLimit?: number;
     memoryBytes?: number;
-    securityOpt?: string[];
   };
 };
 

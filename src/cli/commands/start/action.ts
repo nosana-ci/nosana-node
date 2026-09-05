@@ -13,7 +13,6 @@ export async function startNode(
   },
 ): Promise<void> {
   options.provider = process.argv.some(arg => arg === '--docker') ? 'docker' : 'podman';
-  console.log('MARKET', market);
 
   const nodeManager = new NodeManager(options);
 

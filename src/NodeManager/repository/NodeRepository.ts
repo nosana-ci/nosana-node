@@ -4,6 +4,7 @@ import type { Flow, OpState, FlowState } from '@nosana/sdk';
 import type {
   NodeDb,
   ResourceHistory,
+  SshKeyGrant,
   VolumeResource,
 } from '../db/index.js';
 import { reportError } from '../monitoring/reportError.js';
@@ -90,7 +91,7 @@ export class NodeRepository {
 
   public setSshKeyGrants(
     id: string,
-    keys: import('../provider/SshAccessManager.js').SshKeyGrant[],
+    keys: SshKeyGrant[],
   ): void {
     this.db.data.sshKeyGrants ??= {};
     this.db.data.sshKeyGrants[id] = keys.map((key) => ({ ...key }));

@@ -40,13 +40,10 @@ describe('NodeConfigs', () => {
     delete process.env.SIGN_MESSAGE;
     delete process.env.FRP_SERVER_ADDRESS;
     delete process.env.FRP_SERVER_PORT;
-    delete process.env.FRPC_CONTAINER_IMAGE;
     delete process.env.FRP_SERVER_IMAGE;
     delete process.env.API_PORT;
     delete process.env.MIN_DISK_SPACE;
-    delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
     delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
-    delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
   });
 
   afterEach(() => {
@@ -188,6 +185,36 @@ describe('NodeConfigs', () => {
     });
   });
 
+  describe('ssh gateway', () => {
+    it('is disabled on mainnet when no gateway image is configured', async () => {
+      const { configs } = await import('../configs.js');
+
+      expect(configs({ network: MAINNET }).sshGateway).toStrictEqual({
+        enabled: false,
+        containerImage: '',
+      });
+    });
+
+    it('is enabled on devnet by the image pinned in .env.dev', async () => {
+      const { configs } = await import('../configs.js');
+
+      expect(configs({ network: DEVNET }).sshGateway).toStrictEqual({
+        enabled: true,
+        containerImage: envDev.NOSANA_SSH_GATEWAY_IMAGE,
+      });
+    });
+
+    it('is enabled when NOSANA_SSH_GATEWAY_IMAGE is set in the environment', async () => {
+      process.env.NOSANA_SSH_GATEWAY_IMAGE = 'nosana/ssh-gateway:local';
+      const { configs } = await import('../configs.js');
+
+      expect(configs({ network: MAINNET }).sshGateway).toStrictEqual({
+        enabled: true,
+        containerImage: 'nosana/ssh-gateway:local',
+      });
+    });
+  });
+
   describe('startup without exceptions', () => {
     it('should load configs for mainnet without throwing when all required variables have defaults', async () => {
       // Clear all config-related environment variables to test defaults
@@ -198,13 +225,10 @@ describe('NodeConfigs', () => {
       delete process.env.SIGN_MESSAGE;
       delete process.env.FRP_SERVER_ADDRESS;
       delete process.env.FRP_SERVER_PORT;
-      delete process.env.FRPC_CONTAINER_IMAGE;
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
       delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
-      delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
@@ -224,13 +248,10 @@ describe('NodeConfigs', () => {
       delete process.env.SIGN_MESSAGE;
       delete process.env.FRP_SERVER_ADDRESS;
       delete process.env.FRP_SERVER_PORT;
-      delete process.env.FRPC_CONTAINER_IMAGE;
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_GATEWAY_ENABLED;
       delete process.env.NOSANA_SSH_GATEWAY_IMAGE;
-      delete process.env.NOSANA_SSH_GATEWAY_KEYS_DIR;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');

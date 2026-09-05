@@ -1,5 +1,5 @@
 import { Keypair } from '@solana/web3.js';
-import { createNosanaAuthorization } from '@nosana/authorization';
+import { AuthorizationManager } from '@nosana/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import {
   postSshAuthorizeRoute,
@@ -8,13 +8,23 @@ import {
   deleteSshKeyRoute,
 } from '../ssh-authorize.js';
 
+vi.mock('../../../../../sdk/index.js', async () => {
+  const { AuthorizationManager } = await import('@nosana/sdk');
+  const { Keypair } = await import('@solana/web3.js');
+  return {
+    getSDK: () => ({
+      authorization: new AuthorizationManager(Keypair.generate()),
+    }),
+  };
+});
+
 const sshPublicKey =
   'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a';
 const owner = Keypair.generate();
 async function fixture(body: unknown, signer = owner) {
-  const headers = await createNosanaAuthorization(
-    signer.secretKey,
-  ).generateHeaders('job-123');
+  const headers = await new AuthorizationManager(signer).generateHeader(
+    'job-123',
+  );
   const req: any = {
     params: { jobId: 'job-123' },
     headers: { authorization: headers.get('authorization') },

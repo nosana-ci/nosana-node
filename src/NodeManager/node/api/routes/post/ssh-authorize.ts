@@ -1,6 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
-import { validateHeaders } from '@nosana/authorization';
 import { Response } from 'express';
+import { getSDK } from '../../../../sdk/index.js';
 import { getSshUserForJob } from '../../../../provider/sshGateway.js';
 import {
   isActiveSshFlow,
@@ -29,10 +29,9 @@ async function handleSshRequest(
       throw new SshAccessError('Could not find active job', 404);
     let authorized = false;
     try {
-      authorized = validateHeaders(
-        req.headers,
-        new PublicKey(flow.project).toBytes(),
-      );
+      authorized = getSDK().authorization.validateHeader(req.headers, {
+        publicKey: new PublicKey(flow.project),
+      });
     } catch {
       /* Return a stable error without including credentials. */
     }

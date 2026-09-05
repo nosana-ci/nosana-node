@@ -1,27 +1,20 @@
-import EventEmitter from "events";
-import { PublicKey } from "@solana/web3.js";
-import {
-  Job,
-  Run,
-  Client as SDK,
-  JobDefinition,
-  validateJobDefinition,
-  OperationArgsMap,
-} from "@nosana/sdk";
-import { ipfsHashToSolBytesArray } from "@nosana/ipfs";
-import { Provider } from "../../provider/Provider.js";
-import { IpfsClientSingleton } from "../../../ipfs/IpfsClient.js";
+import EventEmitter from 'events';
+import { PublicKey } from '@solana/web3.js';
+import { Job, Run, Client as SDK, JobDefinition, validateJobDefinition, OperationArgsMap } from '@nosana/sdk';
+import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
+import { Provider } from '../../provider/Provider.js';
+import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import {
   applyLoggingProxyToClass,
   createLoggingProxy,
-} from "../../monitoring/proxy/loggingProxy.js";
-import { NodeRepository } from "../../repository/NodeRepository.js";
-import { JobExternalUtil } from "./jobExternalUtil.js";
-import { abortControllerSelector } from "../abort/abortControllerSelector.js";
-import { TaskManagerRegistry } from "../task/TaskManagerRegistry.js";
-import TaskManager, { StopReason, StopReasons } from "../task/TaskManager.js";
-import { JobRegistry } from "./JobRegistry.js";
-import { createInitialFlow } from "../task/helpers/createInitialFlow.js";
+} from '../../monitoring/proxy/loggingProxy.js';
+import { NodeRepository } from '../../repository/NodeRepository.js';
+import { JobExternalUtil } from './jobExternalUtil.js';
+import { abortControllerSelector } from '../abort/abortControllerSelector.js';
+import { TaskManagerRegistry } from '../task/TaskManagerRegistry.js';
+import TaskManager, { StopReason, StopReasons } from '../task/TaskManager.js';
+import { JobRegistry } from './JobRegistry.js';
+import { createInitialFlow } from '../task/helpers/createInitialFlow.js';
 
 export const jobEmitter = new EventEmitter();
 
@@ -34,7 +27,7 @@ export class JobHandler {
 
   private eventEmitter: EventEmitter;
 
-  private finishing = false;
+  private finishing: boolean = false;
 
   public accountEmitter: EventEmitter;
 
@@ -71,14 +64,14 @@ export class JobHandler {
 
   private jobId(): string {
     if (!this.id) {
-      throw new Error("Job ID is not set");
+      throw new Error('Job ID is not set');
     }
     return this.id;
   }
 
   private getJobOrThrow(): Job {
     if (!this.job) {
-      throw new Error("Job is not set");
+      throw new Error('Job is not set');
     }
     return this.job;
   }
@@ -115,7 +108,7 @@ export class JobHandler {
       details.push(`cause: ${String(cause)}`);
     }
 
-    return details.join(" | ");
+    return details.join(' | ');
   }
 
   async claim(jobAddress: string): Promise<Job> {
@@ -150,7 +143,7 @@ export class JobHandler {
 
     if (!validation.success) {
       this.repository.updateflowStateError(this.jobId(), {
-        status: "validation-error",
+        status: 'validation-error',
         error: validation.errors,
       });
       return false;
@@ -159,8 +152,8 @@ export class JobHandler {
     if (jobDefinition.ops.some(op => op.type === "container/run" && (op.args as OperationArgsMap["container/run"]).trusted_execution_env)) {
       if (!await this.provider.hasTrustedExecutionEnvCapability()) {
         this.repository.updateflowStateError(this.jobId(), {
-          status: "validation-error",
-          error: "Node does not support Trusted Execution Environments",
+          status: 'validation-error',
+          error: 'Node does not support Trusted Execution Environments',
         });
         return false;
       }
@@ -183,12 +176,12 @@ export class JobHandler {
 
             if ((jobAccount.state as number) >= 2) {
               this.finishing = true;
-              this.accountEmitter.emit("stopped", jobAccount);
+              this.accountEmitter.emit('stopped', jobAccount);
               resolve();
               return;
             }
 
-            this.accountEmitter.emit("changed", jobAccount);
+            this.accountEmitter.emit('changed', jobAccount);
           },
         );
       } catch (error) {
@@ -213,7 +206,7 @@ export class JobHandler {
       const jobDefinition: JobDefinition | null = await Promise.race([
         this.jobExternalUtil.resolveJobDefinition(this.jobId(), job),
         new Promise<JobDefinition | null>((resolve) =>
-          abortControllerSelector().signal.addEventListener("abort", () =>
+          abortControllerSelector().signal.addEventListener('abort', () =>
             resolve(null),
           ),
         ),
@@ -253,7 +246,7 @@ export class JobHandler {
             job.project.toString(),
             jobDefinition,
             [],
-            "init error",
+            'init error',
             Date.now(),
             error,
           ),
@@ -281,7 +274,7 @@ export class JobHandler {
         task.bootstrap();
       } catch (error) {
         this.repository.updateflowStateError(this.jobId(), {
-          status: "init error",
+          status: 'init error',
           error: error,
         });
 
@@ -308,7 +301,7 @@ export class JobHandler {
       return;
     }
 
-    this.accountEmitter.emit("completed");
+    this.accountEmitter.emit('completed');
   }
 
   async finish(run: Run, reason: StopReason): Promise<void> {
@@ -333,9 +326,7 @@ export class JobHandler {
         );
       }
     } catch (error) {
-      throw new Error(
-        `Failed to finish job: ${this.formatErrorDetails(error)}`,
-      );
+      throw new Error(`Failed to finish job: ${this.formatErrorDetails(error)}`);
     }
   }
 

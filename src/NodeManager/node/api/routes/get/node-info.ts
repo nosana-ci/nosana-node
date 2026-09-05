@@ -1,13 +1,13 @@
-import { Response } from "express";
+import { Response } from 'express';
 
-import { state } from "../../../../monitoring/state/NodeState.js";
-import { NodeAPIRequest } from "../../types/index.js";
+import { state } from '../../../../monitoring/state/NodeState.js';
+import { NodeAPIRequest } from '../../types/index.js';
 
 export function getNodeInfoRoute(req: NodeAPIRequest<{}>, res: Response) {
   const info = req.repository!.getNodeInfo();
 
   const networkRedacted: any = { ...info.network };
-  delete networkRedacted["ip"];
+  delete networkRedacted['ip'];
 
   const images = Object.keys(req.repository!.getImagesResources());
   const volumes = Object.keys(req.repository!.getVolumesResources());

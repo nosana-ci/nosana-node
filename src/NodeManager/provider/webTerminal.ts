@@ -2,8 +2,7 @@ import type { Duplex } from 'stream';
 import type Dockerode from 'dockerode';
 import type { Container, Exec } from 'dockerode';
 
-export const TERMINAL_JOB_LABEL = 'com.nosana.job';
-export const TERMINAL_OP_LABEL = 'com.nosana.op';
+import { SSH_JOB_LABEL, SSH_OP_LABEL, isSafeIdentifier } from './sshGateway.js';
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;
@@ -11,7 +10,7 @@ const MAX_TERMINAL_DIMENSION = 1000;
 
 export type TerminalSession = {
   stream: Duplex;
-  resize: (size: { cols: number; rows: number }) => Promise<void>;
+  resize: (size: { cols?: number; rows?: number }) => Promise<void>;
   inspectExitCode: () => Promise<number | null>;
   close: () => void;
 };
@@ -33,15 +32,12 @@ export async function createJobTerminalExec(
     rows?: number;
   } = {},
 ): Promise<TerminalSession> {
-  assertSafeJobId(jobId);
+  assertSafeSelector(jobId, 'job id');
   if (options.op !== undefined) {
-    assertSafeOpSelector(options.op);
+    assertSafeSelector(options.op, 'operation selector');
   }
 
   const container = await findJobContainer(docker, jobId, options.op);
-
-  const cols = clampDimension(options.cols, DEFAULT_TERMINAL_COLS);
-  const rows = clampDimension(options.rows, DEFAULT_TERMINAL_ROWS);
 
   const exec = await container.exec({
     AttachStdin: true,
@@ -62,18 +58,19 @@ export async function createJobTerminalExec(
     Tty: true,
   })) as unknown as Duplex;
 
-  await exec.resize({ h: rows, w: cols }).catch(() => undefined);
+  const resize = async ({ cols, rows }: { cols?: number; rows?: number }) => {
+    await exec
+      .resize({
+        h: clampDimension(rows, DEFAULT_TERMINAL_ROWS),
+        w: clampDimension(cols, DEFAULT_TERMINAL_COLS),
+      })
+      .catch(() => undefined);
+  };
+  await resize(options);
 
   return {
     stream,
-    resize: async ({ cols: nextCols, rows: nextRows }) => {
-      await exec
-        .resize({
-          h: clampDimension(nextRows, DEFAULT_TERMINAL_ROWS),
-          w: clampDimension(nextCols, DEFAULT_TERMINAL_COLS),
-        })
-        .catch(() => undefined);
-    },
+    resize,
     inspectExitCode: () => inspectExitCode(exec),
     close: () => {
       try {
@@ -90,9 +87,9 @@ async function findJobContainer(
   jobId: string,
   op?: string,
 ): Promise<Container> {
-  const label = [`${TERMINAL_JOB_LABEL}=${jobId}`];
+  const label = [`${SSH_JOB_LABEL}=${jobId}`];
   if (op) {
-    label.push(`${TERMINAL_OP_LABEL}=${op}`);
+    label.push(`${SSH_OP_LABEL}=${op}`);
   }
 
   const containers = await docker.listContainers({
@@ -129,14 +126,8 @@ function clampDimension(value: number | undefined, fallback: number): number {
   return rounded;
 }
 
-function assertSafeJobId(jobId: string): void {
-  if (!/^[A-Za-z0-9._:-]+$/.test(jobId)) {
-    throw new Error(`Invalid job id for terminal access: ${jobId}`);
-  }
-}
-
-function assertSafeOpSelector(op: string): void {
-  if (!/^[A-Za-z0-9._:-]+$/.test(op)) {
-    throw new Error(`Invalid operation selector for terminal access: ${op}`);
+function assertSafeSelector(value: string, what: string): void {
+  if (!isSafeIdentifier(value)) {
+    throw new Error(`Invalid ${what} for terminal access: ${value}`);
   }
 }

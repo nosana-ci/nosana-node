@@ -1,15 +1,16 @@
 import type { Container } from 'dockerode';
 import type { Flow } from '@nosana/sdk';
 import type { NodeRepository } from '../repository/NodeRepository.js';
+import type { SshKeyGrant } from '../db/index.js';
 import {
+  MAX_SSH_PUBLIC_KEYS,
+  MAX_SSH_PUBLIC_KEYS_BYTES,
   extractSshPublicKeys,
   getSshKeyIdentity,
   isSshPublicKey,
   replaceSshAuthorizedKeys,
   removeSshAuthorizedKeys,
 } from './sshGateway.js';
-
-export type SshKeyGrant = { sshPublicKey: string; expiresAt?: string };
 
 export class SshAccessError extends Error {
   constructor(message: string, public readonly status: number) {
@@ -26,11 +27,7 @@ export function isActiveSshFlow(flow: Flow | undefined): boolean {
 }
 
 export function validateSshKey(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    /[\r\n]/.test(value) ||
-    !isSshPublicKey(value)
-  ) {
+  if (typeof value !== 'string' || !isSshPublicKey(value)) {
     throw new SshAccessError('Invalid SSH public key', 400);
   }
   return value.trim();
@@ -63,12 +60,14 @@ export function validateSshExpiry(
 
 function checkLimits(keys: SshKeyGrant[]): void {
   if (
-    keys.length > 10 ||
+    keys.length > MAX_SSH_PUBLIC_KEYS ||
     keys.reduce((n, key) => n + Buffer.byteLength(key.sshPublicKey), 0) >
-      64 * 1024
+      MAX_SSH_PUBLIC_KEYS_BYTES
   ) {
     throw new SshAccessError(
-      'A job can contain at most 10 SSH keys and 64 KiB of key data',
+      `A job can contain at most ${MAX_SSH_PUBLIC_KEYS} SSH keys and ${
+        MAX_SSH_PUBLIC_KEYS_BYTES / 1024
+      } KiB of key data`,
       400,
     );
   }
@@ -106,15 +105,8 @@ export class SshAccessManager {
       }));
     const unique = new Map<string, SshKeyGrant>();
     for (const key of keys) {
-      if (
-        key.expiresAt !== undefined &&
-        Date.parse(key.expiresAt) <= this.now()
-      )
-        continue;
-      if (
-        key.expiresAt !== undefined &&
-        !Number.isFinite(Date.parse(key.expiresAt))
-      )
+      // Drops expired grants and unparsable expiries (NaN fails the comparison).
+      if (key.expiresAt !== undefined && !(Date.parse(key.expiresAt) > this.now()))
         continue;
       unique.set(getSshKeyIdentity(key.sshPublicKey), { ...key });
     }
@@ -122,15 +114,14 @@ export class SshAccessManager {
   }
 
   async list(jobId: string): Promise<SshKeyGrant[]> {
-    return this.serial(jobId, async () => this.read(jobId));
+    return this.read(jobId);
   }
 
-  private async update(
+  private apply(
+    container: Container,
     jobId: string,
     change: (keys: SshKeyGrant[]) => SshKeyGrant[],
   ): Promise<SshKeyGrant[]> {
-    // Gateway restoration acquires the same per-job locks; do it before locking.
-    const container = await this.gateway();
     return this.serial(jobId, async () => {
       const keys = change(this.read(jobId));
       checkLimits(keys);
@@ -140,6 +131,14 @@ export class SshAccessManager {
       await replaceSshAuthorizedKeys(container, jobId, keys);
       return keys;
     });
+  }
+
+  private async update(
+    jobId: string,
+    change: (keys: SshKeyGrant[]) => SshKeyGrant[],
+  ): Promise<SshKeyGrant[]> {
+    // Gateway restoration acquires the same per-job locks; do it before locking.
+    return this.apply(await this.gateway(), jobId, change);
   }
 
   async authorize(
@@ -195,15 +194,8 @@ export class SshAccessManager {
 
   async restore(container: Container): Promise<void> {
     for (const flow of Object.values(this.repository.getFlows())) {
-      if (!isActiveSshFlow(flow)) {
-        await this.cleanup(flow.id, container);
-        continue;
-      }
-      await this.serial(flow.id, async () => {
-        const keys = this.read(flow.id);
-        this.repository.setSshKeyGrants(flow.id, keys);
-        await replaceSshAuthorizedKeys(container, flow.id, keys);
-      });
+      if (isActiveSshFlow(flow)) await this.apply(container, flow.id, (keys) => keys);
+      else await this.cleanup(flow.id, container);
     }
   }
 

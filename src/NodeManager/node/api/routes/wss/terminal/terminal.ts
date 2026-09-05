@@ -30,7 +30,6 @@ export type TerminalWSBody = TerminalAuthorizationRequest & {
  *      { "type": "resize", "cols": <n>, "rows": <n> }
  *  - node -> client : binary frames carry raw stdout/stderr bytes
  *      JSON text frame { "type": "exit",  "code": <n> } on shell exit
- *      JSON text frame { "type": "error", "message": "..." } on failure
  */
 export async function wssTerminalRoute(
   ws: WebSocket,

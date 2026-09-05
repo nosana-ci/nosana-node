@@ -99,7 +99,6 @@ export function createDockerRunOptions(
       ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
       ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
       ...(security?.memoryBytes ? { Memory: security.memoryBytes } : {}),
-      ...(security?.securityOpt ? { SecurityOpt: security.securityOpt } : {}),
     },
   };
 }

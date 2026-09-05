@@ -1,7 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import nacl from 'tweetnacl';
 
-import { configs } from '../../../../../configs/configs.js';
+import { isSafeIdentifier } from '../../../../../provider/sshGateway.js';
 
 export const TERMINAL_AUTHORIZATION_MESSAGE_HEADER =
   'Nosana Terminal Authorization v1';
@@ -21,32 +21,6 @@ export type ParsedTerminalAuthorizationMessage = {
   network?: string;
   audience?: string;
 };
-
-export function buildTerminalAuthorizationMessage({
-  job,
-  node,
-  expiresAt,
-  op,
-  network,
-  audience = TERMINAL_AUTHORIZATION_AUDIENCE,
-}: ParsedTerminalAuthorizationMessage): string {
-  const lines = [
-    TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
-    '',
-    `job: ${job}`,
-    `node: ${node}`,
-    `expiresAt: ${expiresAt}`,
-  ];
-
-  if (op) {
-    lines.push(`op: ${op}`);
-  }
-
-  lines.push(`network: ${network ?? configs().network}`);
-  lines.push(`audience: ${audience}`);
-
-  return lines.join('\n');
-}
 
 export function validateTerminalAuthorizationRequest({
   body,
@@ -81,7 +55,7 @@ export function validateTerminalAuthorizationRequest({
   if (parsed.audience && parsed.audience !== TERMINAL_AUTHORIZATION_AUDIENCE) {
     throw new Error('Terminal authorization audience mismatch');
   }
-  if (parsed.op && !isSafeOperationSelector(parsed.op)) {
+  if (parsed.op && !isSafeIdentifier(parsed.op)) {
     throw new Error('Invalid terminal operation selector');
   }
 
@@ -145,10 +119,6 @@ export function parseTerminalAuthorizationMessage(
   }
 
   return fields as ParsedTerminalAuthorizationMessage;
-}
-
-export function isSafeOperationSelector(op: string): boolean {
-  return /^[A-Za-z0-9._:-]+$/.test(op);
 }
 
 function decodeSignature(signature: string | number[]): Uint8Array {
