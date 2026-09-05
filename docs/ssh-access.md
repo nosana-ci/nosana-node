@@ -354,9 +354,11 @@ cleanup. In practice they end when the workload container is removed.
   returning client has to drop the old `known_hosts` entry.
 - **Revocation does not cut live sessions.** A removed key is refused on the
   next attempt; an open shell stays open until it exits or the operation ends.
-- **Shell processes can outlive the SSH session.** As with any `docker exec`,
-  closing the client does not kill the shell inside the workload; it ends with
-  the container.
+- **Abandoned shells are hung up, not killed.** When a client disconnects
+  before the shell exits, `sshgw` sends SIGHUP to the shell and everything it
+  started (found by a per-session environment marker). A process that ignores
+  SIGHUP, or that scrubbed its environment, keeps running until the container
+  ends.
 - **Web-terminal grants are bearer tokens.** Possession of a valid signed
   terminal message + signature is sufficient to open a shell within its 5-minute
   TTL. There is no single-use / nonce enforcement.
