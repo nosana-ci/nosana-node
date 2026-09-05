@@ -44,10 +44,10 @@ function fixture() {
       inspect: async () => ({ ExitCode: 0 }),
     })),
   };
-  const manager = () =>
+  const manager = (sidecars: any[] = [container]) =>
     new SshAccessManager(
       repository,
-      async () => container,
+      async () => sidecars,
       () => now,
     );
   return { db, repository, container, files, manager };
@@ -76,7 +76,7 @@ describe('persistent SSH key lifecycle', () => {
     await m.revoke('job', a);
     expect(await m.list('job')).toEqual([]);
     expect(f.files.at(-1)).toBe('');
-    await f.manager().restore(f.container);
+    await f.manager().prepare('job', f.container);
     expect(f.files.at(-1)).toBe('');
   });
   it('replaces permanent keys and preserves temporary CLI access', async () => {
@@ -100,28 +100,69 @@ describe('persistent SSH key lifecycle', () => {
     await Promise.all([m.authorize('job', b), m.authorize('job', c)]);
     expect(await m.list('job')).toHaveLength(3);
   });
-  it('keeps a revocation persisted if gateway application fails', async () => {
+  it('keeps a revocation persisted if a sidecar write fails', async () => {
     const f = fixture();
     const m = f.manager();
     f.container.putArchive.mockRejectedValueOnce(new Error('offline'));
     await expect(m.revoke('job', a)).rejects.toThrow('offline');
     expect(f.repository.getSshKeyGrants('job')).toEqual([]);
-    await f.manager().restore(f.container);
+    await f.manager().prepare('job', f.container);
     expect(f.files.at(-1)).toBe('');
   });
-  it('does not restore expired keys or access for ended jobs', async () => {
+  it('writes every running sidecar and seeds a later one from the saved set', async () => {
+    const f = fixture();
+    const writes: string[] = [];
+    const sidecar = () => ({
+      putArchive: vi.fn(async (stream: any) => {
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        const tar = Buffer.concat(chunks);
+        writes.push(
+          tar.toString(
+            'utf8',
+            512,
+            512 + parseInt(tar.toString('ascii', 124, 135).trim(), 8),
+          ),
+        );
+      }),
+      exec: f.container.exec,
+    });
+    const first = sidecar();
+    const second = sidecar();
+    await f.manager([first, second]).authorize('job', b);
+    expect(first.putArchive).toHaveBeenCalledTimes(1);
+    expect(second.putArchive).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toBe(writes[1]);
+    expect(writes[0]).toContain(b);
+
+    // An operation that starts later gets the same effective set.
+    const later = sidecar();
+    await f.manager([]).prepare('job', later as any);
+    expect(writes[2]).toBe(writes[0]);
+  });
+  it('saves keys even when no sidecar is running yet', async () => {
+    const f = fixture();
+    await f.manager([]).authorize('job', b);
+    expect(f.repository.getSshKeyGrants('job')).toEqual([
+      { sshPublicKey: a },
+      { sshPublicKey: b },
+    ]);
+    expect(f.files).toHaveLength(0);
+  });
+  it('does not seed expired keys and refuses ended jobs', async () => {
     const f = fixture();
     f.repository.setSshKeyGrants('job', [
       { sshPublicKey: b, expiresAt: new Date(now - 1).toISOString() },
     ]);
-    await f.manager().restore(f.container);
+    await f.manager().prepare('job', f.container);
     expect(f.files.at(-1)).toBe('');
     f.db.data.flows.job.state.endTime = now;
     await expect(f.manager().authorize('job', a)).rejects.toThrow('active job');
   });
   it('persists cleanup and removes state when a flow is deleted', async () => {
     const f = fixture();
-    await f.manager().cleanup('job', f.container);
+    await f.manager().cleanup('job');
     expect(f.repository.getSshKeyGrants('job')).toEqual([]);
     f.repository.deleteflow('job');
     expect(f.repository.getSshKeyGrants('job')).toBeUndefined();

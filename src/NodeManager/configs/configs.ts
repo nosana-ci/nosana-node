@@ -12,9 +12,8 @@ export type configType = {
     containerImage: string;
     nodeInternalHostName: string;
   };
-  sshGateway: {
+  ssh: {
     enabled: boolean;
-    containerImage: string;
   };
   api: {
     port: number;
@@ -25,9 +24,11 @@ export type configType = {
 
 export const configs = (options?: { [key: string]: any }): configType => {
   const nodeConfigs = NodeConfigsSingleton.getInstance(options);
-  // Setting NOSANA_SSH_GATEWAY_IMAGE enables both the SSH gateway and the web
-  // terminal; leaving it unset (the production default) disables them.
-  const sshGatewayImage = loadConfigurationValue('NOSANA_SSH_GATEWAY_IMAGE', '');
+  // NOSANA_SSH_ENABLED turns on the per-operation SSH sidecar and the web
+  // terminal; leaving it unset (the production default) disables both.
+  const sshEnabled = ['1', 'true'].includes(
+    loadConfigurationValue('NOSANA_SSH_ENABLED', '').trim().toLowerCase(),
+  );
 
   return {
     isNodeRun: options?.isNodeRun,
@@ -40,9 +41,8 @@ export const configs = (options?: { [key: string]: any }): configType => {
       containerImage: loadConfigurationValue('FRP_SERVER_IMAGE'),
       nodeInternalHostName: loadConfigurationValue('FRP_NODE_INTERNAL_HOSTNAME', "nosana-node"),
     },
-    sshGateway: {
-      enabled: sshGatewayImage !== '',
-      containerImage: sshGatewayImage,
+    ssh: {
+      enabled: sshEnabled,
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),

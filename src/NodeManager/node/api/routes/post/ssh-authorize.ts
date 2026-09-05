@@ -1,7 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { Response } from 'express';
 import { getSDK } from '../../../../sdk/index.js';
-import { getSshUserForJob } from '../../../../provider/sshGateway.js';
+import { SSH_SIDECAR_USER } from '../../../../provider/sshSidecar.js';
 import {
   isActiveSshFlow,
   SshAccessError,
@@ -45,7 +45,7 @@ async function handleSshRequest(
     const result = await action(jobId);
     res
       .status(result.status ?? 200)
-      .json({ job: jobId, sshUser: getSshUserForJob(jobId), ...result.body });
+      .json({ job: jobId, sshUser: SSH_SIDECAR_USER, ...result.body });
   } catch (error) {
     res.status(error instanceof SshAccessError ? error.status : 502).json({
       error:

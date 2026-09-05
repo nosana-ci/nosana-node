@@ -2,7 +2,7 @@ import type { Duplex } from 'stream';
 import type Dockerode from 'dockerode';
 import type { Container, Exec } from 'dockerode';
 
-import { SSH_JOB_LABEL, SSH_OP_LABEL, isSafeIdentifier } from './sshGateway.js';
+import { SSH_JOB_LABEL, SSH_OP_LABEL, isSafeIdentifier } from './sshSidecar.js';
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;

@@ -1,7 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import nacl from 'tweetnacl';
 
-import { isSafeIdentifier } from '../../../../../provider/sshGateway.js';
+import { isSafeIdentifier } from '../../../../../provider/sshSidecar.js';
 
 export const TERMINAL_AUTHORIZATION_MESSAGE_HEADER =
   'Nosana Terminal Authorization v1';
