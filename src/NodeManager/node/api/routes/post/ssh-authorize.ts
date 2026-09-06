@@ -73,20 +73,6 @@ export async function getSshKeysRoute(
   }));
 }
 
-export async function putSshKeysRoute(
-  req: NodeAPIRequest<{ jobId: string }, { publicKeys: string[] }>,
-  res: Response,
-) {
-  return handleSshRequest(req, res, async (jobId) => ({
-    body: {
-      keys: await req.provider!.replaceSshKeysForJob(
-        jobId,
-        req.body?.publicKeys,
-      ),
-    },
-  }));
-}
-
 export async function deleteSshKeyRoute(
   req: NodeAPIRequest<{ jobId: string }, { sshPublicKey: string }>,
   res: Response,

@@ -1,25 +1,25 @@
 import { PublicKey } from '@solana/web3.js';
 import nacl from 'tweetnacl';
+import {
+  isSafeTerminalOperation,
+  parseTerminalAuthorizationMessage,
+  TERMINAL_AUTHORIZATION_AUDIENCE,
+  TERMINAL_AUTHORIZATION_MAX_TTL_MS,
+  TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
+} from '@nosana/ssh';
 
-import { isSafeIdentifier } from '../../../../../provider/containerOrchestration/labels.js';
-
-export const TERMINAL_AUTHORIZATION_MESSAGE_HEADER =
-  'Nosana Terminal Authorization v1';
-export const TERMINAL_AUTHORIZATION_MAX_TTL_MS = 5 * 60 * 1000;
-export const TERMINAL_AUTHORIZATION_AUDIENCE = 'nosana-web-terminal';
+// The message contract now lives in @nosana/ssh, shared with the client; re-exported
+// here so callers and tests keep importing it from this module.
+export {
+  TERMINAL_AUTHORIZATION_AUDIENCE,
+  TERMINAL_AUTHORIZATION_MAX_TTL_MS,
+  TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
+};
+export type { ParsedTerminalAuthorizationMessage } from '@nosana/ssh';
 
 export type TerminalAuthorizationRequest = {
   message?: string;
   signature?: string | number[];
-};
-
-export type ParsedTerminalAuthorizationMessage = {
-  job: string;
-  node: string;
-  expiresAt: string;
-  op?: string;
-  network?: string;
-  audience?: string;
 };
 
 export function validateTerminalAuthorizationRequest({
@@ -55,7 +55,7 @@ export function validateTerminalAuthorizationRequest({
   if (parsed.audience && parsed.audience !== TERMINAL_AUTHORIZATION_AUDIENCE) {
     throw new Error('Terminal authorization audience mismatch');
   }
-  if (parsed.op && !isSafeIdentifier(parsed.op)) {
+  if (parsed.op && !isSafeTerminalOperation(parsed.op)) {
     throw new Error('Invalid terminal operation selector');
   }
 
@@ -86,39 +86,6 @@ export function validateTerminalAuthorizationRequest({
     expiresAt,
     op: parsed.op,
   };
-}
-
-export function parseTerminalAuthorizationMessage(
-  message: string,
-): ParsedTerminalAuthorizationMessage {
-  const lines = message.split(/\r?\n/);
-  if (lines[0] !== TERMINAL_AUTHORIZATION_MESSAGE_HEADER) {
-    throw new Error('Invalid terminal authorization message header');
-  }
-
-  const fields: Record<string, string> = {};
-  for (const line of lines.slice(1)) {
-    if (!line.trim()) continue;
-    const separator = line.indexOf(':');
-    if (separator === -1) {
-      throw new Error('Invalid terminal authorization message field');
-    }
-
-    const key = line.slice(0, separator).trim();
-    const value = line.slice(separator + 1).trim();
-    if (!key || !value || fields[key]) {
-      throw new Error('Invalid terminal authorization message field');
-    }
-    fields[key] = value;
-  }
-
-  for (const required of ['job', 'node', 'expiresAt']) {
-    if (!fields[required]) {
-      throw new Error(`Missing terminal authorization field: ${required}`);
-    }
-  }
-
-  return fields as ParsedTerminalAuthorizationMessage;
 }
 
 function decodeSignature(signature: string | number[]): Uint8Array {

@@ -221,10 +221,6 @@ export class Provider {
     this.assertSshEnabled();
     return this.sshAccess.list(jobId);
   }
-  public async replaceSshKeysForJob(jobId: string, publicKeys: string[]) {
-    this.assertSshEnabled();
-    return this.sshAccess.replace(jobId, publicKeys);
-  }
   public async revokeSshKeyForJob(jobId: string, publicKey: string) {
     this.assertSshEnabled();
     return this.sshAccess.revoke(jobId, publicKey);

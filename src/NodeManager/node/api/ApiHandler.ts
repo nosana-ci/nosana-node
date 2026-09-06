@@ -45,7 +45,6 @@ import {
   getJobStatsStreamRoute,
   postSshAuthorizeRoute,
   getSshKeysRoute,
-  putSshKeysRoute,
   deleteSshKeyRoute,
 } from './routes/index.js';
 import { requestExit } from '../../../exitCodes.js';
@@ -344,7 +343,6 @@ export class ApiHandler {
 
     this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
     this.api.get('/job/:jobId/ssh/keys', getSshKeysRoute);
-    this.api.put('/job/:jobId/ssh/keys', putSshKeysRoute);
     this.api.delete('/job/:jobId/ssh/keys', deleteSshKeyRoute);
 
     // GET Routes

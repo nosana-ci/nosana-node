@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   postSshAuthorizeRoute,
   getSshKeysRoute,
-  putSshKeysRoute,
   deleteSshKeyRoute,
 } from '../ssh-authorize.js';
 
@@ -82,7 +81,6 @@ describe('SSH key routes', () => {
     for (const route of [
       postSshAuthorizeRoute,
       getSshKeysRoute,
-      putSshKeysRoute,
       deleteSshKeyRoute,
     ]) {
       const { req, res } = fixture({ sshPublicKey, publicKeys: [] });
@@ -91,7 +89,7 @@ describe('SSH key routes', () => {
       expect(res.status).toHaveBeenCalledWith(503);
     }
   });
-  it('lists, replaces, and revokes through the provider', async () => {
+  it('lists and revokes through the provider', async () => {
     const { req, res } = fixture({ sshPublicKey, publicKeys: [] });
     await getSshKeysRoute(req, res);
     expect(res.json).toHaveBeenCalledWith({
@@ -99,11 +97,6 @@ describe('SSH key routes', () => {
       sshUser: 'nosana',
       keys: [{ sshPublicKey }],
     });
-    await putSshKeysRoute(req, res);
-    expect(req.provider.replaceSshKeysForJob).toHaveBeenCalledWith(
-      'job-123',
-      [],
-    );
     await deleteSshKeyRoute(req, res);
     expect(req.provider.revokeSshKeyForJob).toHaveBeenCalledWith(
       'job-123',

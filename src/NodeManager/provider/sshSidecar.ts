@@ -9,28 +9,22 @@ import {
   OP_INDEX_LABEL,
   SERVICE_LABEL,
 } from './containerOrchestration/labels.js';
+import {
+  getSshKeyIdentity,
+  isValidSshPublicKey,
+  MAX_SSH_PUBLIC_KEYS,
+  MAX_SSH_PUBLIC_KEYS_BYTES,
+  SSH_USERNAME,
+} from '@nosana/ssh';
 
 /** Marks an operation's frpc sidecar that also runs sshgw. */
 export const SSH_SIDECAR_SERVICE = 'ssh-sidecar';
-/** The only user name sshgw accepts; the hostname identifies the job. */
-export const SSH_SIDECAR_USER = 'nosana';
+/** The only user name sshgw accepts; the hostname identifies the job. Shared with the client through @nosana/ssh. */
+export const SSH_SIDECAR_USER = SSH_USERNAME;
 export const SSH_SIDECAR_KEYS_DIR = '/nosana-ssh';
 const SSH_SIDECAR_KEYS_FILE = 'authorized_keys';
 const SSH_SIDECAR_HOST_KEY_FILE = 'host_key';
 const SSH_AUTHORIZED_KEY_OPTIONS = 'restrict,pty';
-
-export const MAX_SSH_PUBLIC_KEYS = 10;
-export const MAX_SSH_PUBLIC_KEYS_BYTES = 64 * 1024;
-const MAX_SSH_PUBLIC_KEY_LINE_LENGTH = 8192;
-const SSH_PUBLIC_KEY_ALGORITHMS = new Set([
-  'ssh-ed25519',
-  'ssh-rsa',
-  'ecdsa-sha2-nistp256',
-  'ecdsa-sha2-nistp384',
-  'ecdsa-sha2-nistp521',
-  'sk-ssh-ed25519@openssh.com',
-  'sk-ecdsa-sha2-nistp256@openssh.com',
-]);
 
 /** Runtime label filters that select the running SSH sidecars of a job. */
 export function sshSidecarFilters(jobId: string): string[] {
@@ -94,19 +88,21 @@ export function withSshSidecar(
 }
 
 /**
- * The keys a job definition grants at start. The SDK validator only lets
- * `ssh.public_keys` through, so that is the only field read.
+ * The keys a job definition grants at start: deduplicated by identity and
+ * dropped as a set if they break the shared limits. The SDK validator only
+ * lets `ssh.public_keys` through, so that is the only field read.
  */
 export function extractSshPublicKeys(
   jobDefinition: Pick<JobDefinition, 'ssh'>,
 ): string[] {
-  const keys = Array.from(
-    new Set(
-      (jobDefinition.ssh?.public_keys ?? [])
-        .map((key) => key.trim())
-        .filter(isSshPublicKey),
-    ),
-  );
+  const byIdentity = new Map<string, string>();
+  for (const value of jobDefinition.ssh?.public_keys ?? []) {
+    const key = typeof value === 'string' ? value.trim() : '';
+    if (!isValidSshPublicKey(key)) continue;
+    const identity = getSshKeyIdentity(key);
+    if (!byIdentity.has(identity)) byIdentity.set(identity, key);
+  }
+  const keys = [...byIdentity.values()];
 
   const totalBytes = keys.reduce((sum, key) => sum + Buffer.byteLength(key), 0);
   if (
@@ -117,14 +113,6 @@ export function extractSshPublicKeys(
   }
 
   return keys;
-}
-
-export function isSshPublicKey(key: string): boolean {
-  return !/[\r\n]/.test(key) && isValidSshPublicKey(key.trim());
-}
-
-export function getSshKeyIdentity(key: string): string {
-  return key.trim().split(/\s+/).slice(0, 2).join(' ');
 }
 
 /** An ed25519 host key as PKCS#8 PEM, which sshgw reads as it is. */
@@ -189,7 +177,7 @@ export async function replaceSshAuthorizedKeys(
 
 function formatAuthorizedKeys(keys: SshKeyGrant[]): Buffer {
   const lines = keys.map(({ sshPublicKey, expiresAt }) => {
-    if (!isSshPublicKey(sshPublicKey))
+    if (!isValidSshPublicKey(sshPublicKey))
       throw new Error('Invalid SSH public key');
     const expiry =
       expiresAt === undefined
@@ -201,48 +189,6 @@ function formatAuthorizedKeys(keys: SshKeyGrant[]): Buffer {
     return `${SSH_AUTHORIZED_KEY_OPTIONS}${expiry} ${sshPublicKey}`;
   });
   return Buffer.from(lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
-}
-
-function isValidSshPublicKey(key: string): boolean {
-  if (!key || key.length > MAX_SSH_PUBLIC_KEY_LINE_LENGTH) return false;
-
-  const parts = key.split(/\s+/);
-  if (parts.length < 2 || parts.length > 3) return false;
-
-  const [algorithm, encodedKey] = parts;
-  if (!SSH_PUBLIC_KEY_ALGORITHMS.has(algorithm)) return false;
-
-  let decoded: Buffer;
-  try {
-    decoded = Buffer.from(encodedKey, 'base64');
-  } catch {
-    return false;
-  }
-
-  if (decoded.length === 0 || decoded.toString('base64') !== encodedKey) {
-    return false;
-  }
-
-  const embeddedAlgorithm = readSshString(decoded, 0);
-  if (!embeddedAlgorithm || embeddedAlgorithm.value !== algorithm) return false;
-
-  return embeddedAlgorithm.nextOffset < decoded.length;
-}
-
-function readSshString(
-  buffer: Buffer,
-  offset: number,
-): { value: string; nextOffset: number } | undefined {
-  if (offset + 4 > buffer.length) return undefined;
-  const length = buffer.readUInt32BE(offset);
-  const start = offset + 4;
-  const end = start + length;
-  if (length === 0 || end > buffer.length) return undefined;
-
-  return {
-    value: buffer.toString('ascii', start, end),
-    nextOffset: end,
-  };
 }
 
 /**

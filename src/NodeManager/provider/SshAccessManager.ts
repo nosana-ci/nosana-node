@@ -3,11 +3,14 @@ import type { Flow } from '@nosana/sdk';
 import type { NodeRepository } from '../repository/NodeRepository.js';
 import type { SshKeyGrant } from '../db/index.js';
 import {
+  getSshKeyIdentity,
+  isValidSshPublicKey,
+  requireFutureSshExpiry,
   MAX_SSH_PUBLIC_KEYS,
   MAX_SSH_PUBLIC_KEYS_BYTES,
+} from '@nosana/ssh';
+import {
   extractSshPublicKeys,
-  getSshKeyIdentity,
-  isSshPublicKey,
   generateSshHostKey,
   replaceSshAuthorizedKeys,
   seedSshSidecar,
@@ -31,7 +34,7 @@ export function isActiveSshFlow(flow: Flow | undefined): boolean {
 }
 
 export function validateSshKey(value: unknown): string {
-  if (typeof value !== 'string' || !isSshPublicKey(value)) {
+  if (typeof value !== 'string' || !isValidSshPublicKey(value)) {
     throw new SshAccessError('Invalid SSH public key', 400);
   }
   return value.trim();
@@ -42,24 +45,14 @@ export function validateSshExpiry(
   now = Date.now(),
 ): string | undefined {
   if (value === undefined) return undefined;
-  if (
-    typeof value !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
-  ) {
+  try {
+    return requireFutureSshExpiry(value, now);
+  } catch (error) {
     throw new SshAccessError(
-      'expiresAt must be an ISO 8601 UTC timestamp',
+      error instanceof Error ? error.message : 'Invalid SSH expiry',
       400,
     );
   }
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime()) || date.getTime() <= now) {
-    throw new SshAccessError('SSH expiry must be in the future', 400);
-  }
-  // Reject dates that JavaScript normalizes (for example February 30).
-  if (date.toISOString().slice(0, 19) !== value.slice(0, 19)) {
-    throw new SshAccessError('Invalid SSH expiry', 400);
-  }
-  return date.toISOString();
 }
 
 function checkLimits(keys: SshKeyGrant[]): void {
@@ -177,25 +170,6 @@ export class SshAccessManager {
     await this.update(jobId, (keys) =>
       keys.filter((key) => getSshKeyIdentity(key.sshPublicKey) !== identity),
     );
-  }
-
-  async replace(jobId: string, publicKeys: unknown): Promise<SshKeyGrant[]> {
-    if (!Array.isArray(publicKeys))
-      throw new SshAccessError('Expected publicKeys array', 400);
-    const permanent = new Map<string, SshKeyGrant>();
-    for (const value of publicKeys) {
-      const sshPublicKey = validateSshKey(value);
-      permanent.set(getSshKeyIdentity(sshPublicKey), { sshPublicKey });
-    }
-    checkLimits([...permanent.values()]);
-    return this.update(jobId, (keys) => [
-      ...permanent.values(),
-      ...keys.filter(
-        (key) =>
-          key.expiresAt !== undefined &&
-          !permanent.has(getSshKeyIdentity(key.sshPublicKey)),
-      ),
-    ]);
   }
 
   /**

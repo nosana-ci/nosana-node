@@ -92,21 +92,6 @@ describe('persistent SSH key lifecycle', () => {
     await f.manager().prepare('job', f.container);
     expect(f.files.at(-1)).toBe('');
   });
-  it('replaces permanent keys and preserves temporary CLI access', async () => {
-    const f = fixture();
-    const m = f.manager();
-    const expiresAt = new Date(now + 60000).toISOString();
-    await m.authorize('job', c, expiresAt);
-    expect(await m.replace('job', [b])).toEqual([
-      { sshPublicKey: b },
-      { sshPublicKey: c, expiresAt },
-    ]);
-    expect(await m.replace('job', [])).toEqual([
-      { sshPublicKey: c, expiresAt },
-    ]);
-    await m.revoke('job', c);
-    expect(await f.manager().list('job')).toEqual([]);
-  });
   it('serializes concurrent updates without losing keys', async () => {
     const f = fixture();
     const m = f.manager();
@@ -196,18 +181,29 @@ describe('persistent SSH key lifecycle', () => {
     f.repository.deleteflow('job');
     expect(f.repository.getSshKeyGrants('job')).toBeUndefined();
   });
-  it('rejects key injection and too many distinct keys before saving', async () => {
+  it('rejects key injection before saving', async () => {
     const f = fixture();
     await expect(f.manager().authorize('job', `${a}\n${b}`)).rejects.toThrow(
       'Invalid SSH',
     );
-    const keys = Array.from({ length: 11 }, (_, i) =>
+    expect(f.repository.getSshKeyGrants('job')).toBeUndefined();
+  });
+
+  it('refuses an authorization that would exceed the key limit', async () => {
+    const f = fixture();
+    const m = f.manager();
+    // The definition already grants `a`; fill the set to the limit of 10, then
+    // one more distinct key is refused and the saved set is left unchanged.
+    const extra = Array.from({ length: 9 }, (_, i) =>
       a.replace('VTq5', `VTq${String.fromCharCode(65 + i)}`),
     );
-    await expect(f.manager().replace('job', keys)).rejects.toThrow(
+    for (const key of extra) await m.authorize('job', key);
+    expect(f.repository.getSshKeyGrants('job')).toHaveLength(10);
+
+    await expect(m.authorize('job', a.replace('VTq5', 'VTqZ'))).rejects.toThrow(
       'at most 10',
     );
-    expect(f.repository.getSshKeyGrants('job')).toBeUndefined();
+    expect(f.repository.getSshKeyGrants('job')).toHaveLength(10);
   });
   it('updates the expiry of a previously permanent key without leaving a permanent duplicate', async () => {
     const f = fixture();

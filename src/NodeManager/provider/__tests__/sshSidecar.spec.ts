@@ -55,8 +55,9 @@ describe('sshSidecar', () => {
   it('rejects oversized key sets', () => {
     const keys = extractSshPublicKeys({
       ssh: {
+        // Distinct blobs, so identity deduplication keeps all eleven and trips the count limit.
         public_keys: Array.from({ length: 11 }, (_, index) =>
-          publicKeyA.replace('user-a', `user-${index}`),
+          publicKeyA.replace('VTq5', `VTq${String.fromCharCode(65 + index)}`),
         ),
       },
     });
