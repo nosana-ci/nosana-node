@@ -183,6 +183,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/markets/{id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMarketsByIdMetadata"];
+        put?: never;
+        post: operations["postMarketsByIdMetadata"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/markets/{id}/metadata/{metaId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["putMarketsByIdMetadataByMetaId"];
+        post?: never;
+        delete: operations["deleteMarketsByIdMetadataByMetaId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/markets/update-prices": {
         parameters: {
             query?: never;
@@ -680,22 +712,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/nodes/access-key/submit": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["postNodesAccess-keySubmit"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/nodes/sync-node": {
         parameters: {
             query?: never;
@@ -754,6 +770,22 @@ export interface paths {
         get: operations["getNodesRequest-market"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/access-key/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postNodesAccess-keySubmit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1280,6 +1312,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/config/failed-metric-retry-minutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getConfigFailed-metric-retry-minutes"];
+        put?: never;
+        post: operations["postConfigFailed-metric-retry-minutes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -1463,7 +1511,9 @@ export interface operations {
     "getMarketsDocker-images": {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                authorization: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1490,12 +1540,21 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
                 "multipart/form-data": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
                 "text/plain": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
             };
         };
@@ -1573,7 +1632,9 @@ export interface operations {
     "getMarketsDocker-imagesById": {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                authorization: string;
+            };
             path: {
                 id: string;
             };
@@ -1604,12 +1665,21 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
                 "multipart/form-data": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
                 "text/plain": {
                     name: string;
+                    server?: (string | null) | null;
+                    username?: (string | null) | null;
+                    password?: (string | null) | null;
                 };
             };
         };
@@ -1806,6 +1876,10 @@ export interface operations {
                         id: number;
                     }[];
                     client?: boolean;
+                    metadata?: {
+                        key: string;
+                        value: string;
+                    }[];
                 };
                 "multipart/form-data": {
                     slug?: string;
@@ -1827,6 +1901,10 @@ export interface operations {
                         id: number;
                     }[];
                     client?: boolean;
+                    metadata?: {
+                        key: string;
+                        value: string;
+                    }[];
                 };
                 "text/plain": {
                     slug?: string;
@@ -1848,6 +1926,10 @@ export interface operations {
                         id: number;
                     }[];
                     client?: boolean;
+                    metadata?: {
+                        key: string;
+                        value: string;
+                    }[];
                 };
             };
         };
@@ -1884,7 +1966,9 @@ export interface operations {
     "getMarketsByIdRequired-resources": {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                authorization: string;
+            };
             path: {
                 id: string;
             };
@@ -1958,6 +2042,138 @@ export interface operations {
                         })[];
                     };
                 };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getMarketsByIdMetadata: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMarketsByIdMetadata: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    key: string;
+                    value: string;
+                };
+                "multipart/form-data": {
+                    key: string;
+                    value: string;
+                };
+                "text/plain": {
+                    key: string;
+                    value: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putMarketsByIdMetadataByMetaId: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path: {
+                id: string;
+                metaId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    key: string;
+                    value: string;
+                };
+                "multipart/form-data": {
+                    key: string;
+                    value: string;
+                };
+                "text/plain": {
+                    key: string;
+                    value: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteMarketsByIdMetadataByMetaId: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path: {
+                id: string;
+                metaId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -2831,11 +3047,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -3012,11 +3225,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -3193,11 +3403,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -3398,11 +3605,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -3579,11 +3783,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -3760,11 +3961,8 @@ export interface operations {
                         execution?: {
                             group?: string;
                             timeout?: number;
-                            depends_on: string[];
+                            depends_on?: string[];
                             stop_if_dependent_stops?: boolean;
-                        } | {
-                            group?: string;
-                            timeout?: number;
                         };
                     }[];
                     source?: string;
@@ -4460,38 +4658,6 @@ export interface operations {
             };
         };
     };
-    "postNodesAccess-keySubmit": {
-        parameters: {
-            query?: never;
-            header: {
-                authorization: string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    signedTx: string;
-                };
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        status: "confirmed" | "failed" | "unknown";
-                        signature?: string;
-                        market?: string | null;
-                        reason?: string;
-                    };
-                };
-            };
-        };
-    };
     "postNodesSync-node": {
         parameters: {
             query?: never;
@@ -4954,11 +5120,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -5195,11 +5358,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -5436,11 +5596,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -5464,6 +5621,56 @@ export interface operations {
                         nextTestAt?: string;
                         status?: string;
                         session?: string;
+                    };
+                };
+            };
+        };
+    };
+    "postNodesAccess-keySubmit": {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    signedTx: string;
+                };
+                "multipart/form-data": {
+                    signedTx: string;
+                };
+                "text/plain": {
+                    signedTx: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "confirmed" | "failed" | "unknown";
+                        signature?: string;
+                        market?: (string | null) | null;
+                        reason?: string;
+                    };
+                    "multipart/form-data": {
+                        status: "confirmed" | "failed" | "unknown";
+                        signature?: string;
+                        market?: (string | null) | null;
+                        reason?: string;
+                    };
+                    "text/plain": {
+                        status: "confirmed" | "failed" | "unknown";
+                        signature?: string;
+                        market?: (string | null) | null;
+                        reason?: string;
                     };
                 };
             };
@@ -5632,7 +5839,6 @@ export interface operations {
                             twitter: (string | null) | null;
                             createdAt: ((Record<string, never> | string | number) | null) | null;
                             updatedAt: ((Record<string, never> | string | number) | null) | null;
-                            outOfSync: ((Record<string, never> | string | number) | null) | null;
                             metrics: Record<string, never>;
                         }[];
                         total: number;
@@ -5651,7 +5857,6 @@ export interface operations {
                             twitter: (string | null) | null;
                             createdAt: ((Record<string, never> | string | number) | null) | null;
                             updatedAt: ((Record<string, never> | string | number) | null) | null;
-                            outOfSync: ((Record<string, never> | string | number) | null) | null;
                             metrics: Record<string, never>;
                         }[];
                         total: number;
@@ -5670,7 +5875,6 @@ export interface operations {
                             twitter: (string | null) | null;
                             createdAt: ((Record<string, never> | string | number) | null) | null;
                             updatedAt: ((Record<string, never> | string | number) | null) | null;
-                            outOfSync: ((Record<string, never> | string | number) | null) | null;
                             metrics: Record<string, never>;
                         }[];
                         total: number;
@@ -6313,11 +6517,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -6568,11 +6769,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -6823,11 +7021,8 @@ export interface operations {
                                 execution?: {
                                     group?: string;
                                     timeout?: number;
-                                    depends_on: string[];
+                                    depends_on?: string[];
                                     stop_if_dependent_stops?: boolean;
-                                } | {
-                                    group?: string;
-                                    timeout?: number;
                                 };
                             }[];
                         };
@@ -7705,11 +7900,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -7890,11 +8082,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -8075,11 +8264,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -8280,11 +8466,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -8492,11 +8675,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -8704,11 +8884,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -9023,11 +9200,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -9235,11 +9409,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -9447,11 +9618,8 @@ export interface operations {
                                     execution?: {
                                         group?: string;
                                         timeout?: number;
-                                        depends_on: string[];
+                                        depends_on?: string[];
                                         stop_if_dependent_stops?: boolean;
-                                    } | {
-                                        group?: string;
-                                        timeout?: number;
                                     };
                                 }[];
                                 metrics: Record<string, never>[];
@@ -9641,6 +9809,76 @@ export interface operations {
                             marketThresholds: unknown[];
                             antiSpoofSeeds: unknown[];
                         };
+                    };
+                };
+            };
+        };
+    };
+    "getConfigFailed-metric-retry-minutes": {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        value: number;
+                    };
+                    "multipart/form-data": {
+                        value: number;
+                    };
+                    "text/plain": {
+                        value: number;
+                    };
+                };
+            };
+        };
+    };
+    "postConfigFailed-metric-retry-minutes": {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    value: string | number;
+                };
+                "multipart/form-data": {
+                    value: string | number;
+                };
+                "text/plain": {
+                    value: string | number;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        value: number;
+                    };
+                    "multipart/form-data": {
+                        value: number;
+                    };
+                    "text/plain": {
+                        value: number;
                     };
                 };
             };
