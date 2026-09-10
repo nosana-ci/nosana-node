@@ -334,6 +334,7 @@ export class Provider {
             (op.args.resources as Resource[]) ?? [],
             controller,
             { id: flow.id, opIndex: index },
+            flow.project,
           );
           volumes.push(...resourceVolumes);
         }

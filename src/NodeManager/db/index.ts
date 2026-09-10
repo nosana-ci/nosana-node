@@ -55,6 +55,16 @@ export type VolumeResource = ResourceHistory & {
    * otherwise. Absent on entries written before this field existed.
    */
   pending?: boolean;
+  /**
+   * The project address this volume is locked to, set once the resource has
+   * been mounted writable (`allowWrite`). A writable mount can leave the job's
+   * own bytes behind, so the volume can never again be shared with another
+   * project — a later job reusing it could be handed code an earlier project
+   * planted. A claimed entry is keyed by resource name and project so a
+   * different project falls through to a clean copy of its own. Absent on
+   * shared, read-only volumes.
+   */
+  project?: string;
 };
 
 const initial_state: NodeDb = {

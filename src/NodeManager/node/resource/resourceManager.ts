@@ -120,6 +120,7 @@ export class ResourceManager {
     resources: Resource[],
     controller: AbortController,
     job?: JobContext,
+    project?: string,
   ): Promise<
     {
       dest: string;
@@ -130,8 +131,25 @@ export class ResourceManager {
     const volumes: { dest: string; name: string; readonly?: boolean }[] = [];
 
     for (const resource of resources) {
-      await this.volumes.createRemoteVolume(resource, controller, job);
-      if ((await this.volumes.hasVolume(resource)) === false) {
+      const allowWrite = resource.type === 'S3' && !!resource.allowWrite;
+
+      // Locks a writable resource to this project (claiming the shared copy if
+      // one exists) so its volume is never reused across projects. Read-only
+      // resources resolve to the shared key, untouched.
+      const resourceKey = this.volumes.resolveResourceKey(
+        resource,
+        project,
+        allowWrite,
+      );
+
+      await this.volumes.createRemoteVolume(
+        resource,
+        controller,
+        job,
+        resourceKey,
+        allowWrite ? project : undefined,
+      );
+      if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
         const error = new Error(
           `Missing required resource ${createResourceName(resource)}.`,
         );
@@ -145,8 +163,8 @@ export class ResourceManager {
               ? '/root/.ollama/models'
               : resource.target
             : resource.target,
-        name: await this.volumes.getVolume(resource)!,
-        readonly: resource.type === 'S3' && resource.allowWrite ? false : true,
+        name: await this.volumes.getVolume(resource, resourceKey)!,
+        readonly: !allowWrite,
       });
     }
     return volumes;
