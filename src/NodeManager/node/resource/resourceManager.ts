@@ -5,6 +5,7 @@ import { HostManager } from '../market/hostManager.js';
 import { ContainerOrchestrationInterface } from '../../provider/containerOrchestration/interface.js';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 import { createResourceName } from './helpers/createResourceName.js';
+import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
 import { ImageManager, RequiredImage } from './image/imageManager.js';
 import { JobContext, VolumeManager } from './volume/volumeManager.js';
 
@@ -133,13 +134,19 @@ export class ResourceManager {
     for (const resource of resources) {
       const allowWrite = resource.type === 'S3' && !!resource.allowWrite;
 
-      // Locks a writable resource to this project (claiming the shared copy if
-      // one exists) so its volume is never reused across projects. Read-only
+      // A writable mount can leave the job's bytes behind, and an auth-gated
+      // remote is private to the credentials that fetched it; either way the
+      // volume must be locked to this project rather than shared, so a different
+      // project pulls its own clean copy with its own credentials.
+      const lockToProject = allowWrite || isAuthGatedResource(resource);
+
+      // Locks the resource to this project (claiming the shared copy if one
+      // exists) so its volume is never reused across projects. Unlocked
       // resources resolve to the shared key, untouched.
       const resourceKey = this.volumes.resolveResourceKey(
         resource,
         project,
-        allowWrite,
+        lockToProject,
       );
 
       await this.volumes.createRemoteVolume(
@@ -147,7 +154,7 @@ export class ResourceManager {
         controller,
         job,
         resourceKey,
-        allowWrite ? project : undefined,
+        lockToProject ? project : undefined,
       );
       if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
         const error = new Error(

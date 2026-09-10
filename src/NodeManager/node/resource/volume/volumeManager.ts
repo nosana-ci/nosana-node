@@ -173,31 +173,33 @@ export class VolumeManager {
   }
 
   /**
-   * The DB key a job's resource must use, enforcing that a resource ever
-   * mounted writable is locked to one project.
+   * The DB key a job's resource must use, locking a resource to one project
+   * when it must not be shared across projects.
    *
-   * A writable (`allowWrite`) mount can leave the job's own bytes in the cached
-   * volume, so that volume can never again be shared across projects: a later
-   * job reusing it could be handed code an earlier project planted. The first
-   * writable use therefore claims the resource for its project — the volume is
-   * tagged and moved to a project-scoped key, which frees the shared key for
-   * the clean copy the next project downloads.
+   * Two things force a lock. A writable (`allowWrite`) mount can leave the job's
+   * own bytes in the cached volume, so a later job reusing it could be handed
+   * code an earlier project planted. An auth-gated resource is private to the
+   * credentials that fetched it, so a later job reusing the cache would read
+   * private data without presenting its own credentials. Either way the first
+   * such use claims the resource for its project — the volume is tagged and
+   * moved to a project-scoped key, which frees the shared key for the clean copy
+   * the next project downloads with its own credentials.
    *
    * Claiming renames the DB entry only; the Docker volume and its contents stay
    * in place, so the claiming project inherits the already-downloaded data with
    * no re-download. Only a genuinely different project pays for a fresh pull.
    *
-   * Read-only resources and market preloads have no project to lock to and stay
-   * on the shared key, reused freely.
+   * Unlocked resources (public and read-only) and market preloads have no
+   * project to lock to and stay on the shared key, reused freely.
    */
   public resolveResourceKey(
     resource: Resource,
     project?: string,
-    allowWrite = false,
+    lockToProject = false,
   ): string {
     const sharedKey = createResourceName(resource);
 
-    if (!project || !allowWrite) {
+    if (!project || !lockToProject) {
       return sharedKey;
     }
 
