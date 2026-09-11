@@ -74,4 +74,23 @@ describe('container tracking in the orchestration layer', () => {
     // Keyed by inspect().Id, so passing a name still untracks the recorded id.
     expect(subject.untrackContainer).toHaveBeenCalledWith('resolved-id');
   });
+
+  it('forgets a container that is already gone (auto-removed on exit)', async () => {
+    subject.forDelete.inspect.mockRejectedValue({ statusCode: 404 });
+
+    await subject.orchestration.stopAndDeleteContainer('created-id');
+
+    // Nothing to remove, but the stale entry must not linger.
+    expect(subject.untrackContainer).toHaveBeenCalledWith('created-id');
+  });
+
+  it('keeps a container tracked when removal fails for any other reason', async () => {
+    subject.forDelete.remove.mockRejectedValue({ statusCode: 409 });
+
+    await subject.orchestration.stopAndDeleteContainer('created-id');
+
+    // Still present (e.g. a volume in use), so a resync retries rather than
+    // forgetting a live container.
+    expect(subject.untrackContainer).not.toHaveBeenCalled();
+  });
 });

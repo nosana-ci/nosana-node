@@ -402,9 +402,19 @@ export class DockerContainerOrchestration
         abortSignal: liveAbortSignal(controller?.signal),
       });
 
+      // Removed, so forget it. Keyed by the resolved id, matching what
+      // `recordContainer` wrote.
       this.repository?.untrackContainer(info.Id);
       return info;
     } catch (error) {
+      // A 404 means the container is already gone — Docker auto-removed it on
+      // exit, say, or a prior teardown already took it — so it is removed as
+      // far as the caller is concerned and its tracking entry must not linger.
+      // Any other failure leaves the container in place, so it stays tracked
+      // for the next resync to retry rather than being forgotten while alive.
+      if ((error as { statusCode?: number }).statusCode === 404) {
+        this.repository?.untrackContainer(id);
+      }
       return undefined;
     }
   }
