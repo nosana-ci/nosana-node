@@ -12,6 +12,7 @@ import {
 } from 'dockerode';
 import { DockerAuth } from '@nosana/sdk';
 
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
 import { DockerExtended } from './dockerExtended/index.js';
 import { createSeverObject } from './utils/createServerObject.js';
 import {
@@ -35,7 +36,12 @@ export class DockerContainerOrchestration
   public teeRuntime?: string;
   public listeners = new Map<string, Array<() => Promise<void>>>();
 
-  constructor(server: string, gpu: string, teeRuntime?: string) {
+  constructor(
+    server: string,
+    gpu: string,
+    teeRuntime?: string,
+    protected repository?: NodeRepository,
+  ) {
     this.gpu = gpu;
     this.teeRuntime = teeRuntime;
     if (server.startsWith('http') || server.startsWith('ssh')) {
@@ -294,6 +300,18 @@ export class DockerContainerOrchestration
     this.listeners.set(containerId, current);
   }
 
+  /**
+   * Records a container we started so a resync can reap it if a crash orphans
+   * it. Every started container funnels through here, so a new call site is
+   * tracked without the caller doing anything; the persistent proxies opt out
+   * with `track: false`. Keyed by container id, matching what `inspect().Id`
+   * reports at teardown, so the same key untracks it.
+   */
+  protected recordContainer(id: string, name?: string, track = true): void {
+    if (!track) return;
+    this.repository?.trackContainer(id, { name });
+  }
+
   async runContainer(
     args: ContainerCreateOptions,
     controller?: AbortController,
@@ -307,6 +325,7 @@ export class DockerContainerOrchestration
         ...args,
         abortSignal: liveAbortSignal(controller?.signal),
       });
+      this.recordContainer(container.id, args.name);
       await container.start();
       if (controller) {
         this.setupContainerAbortListener(container.id, controller);
@@ -328,6 +347,8 @@ export class DockerContainerOrchestration
       const container = await this.docker.createContainer({
         ...createDockerRunOptions(image, args, this.gpu),
       });
+
+      this.recordContainer(container.id, args.name, args.track);
 
       try {
         await container.start();
@@ -380,6 +401,8 @@ export class DockerContainerOrchestration
         v: true,
         abortSignal: liveAbortSignal(controller?.signal),
       });
+
+      this.repository?.untrackContainer(info.Id);
       return info;
     } catch (error) {
       return undefined;

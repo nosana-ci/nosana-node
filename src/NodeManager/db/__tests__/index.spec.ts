@@ -37,6 +37,7 @@ describe('DB', () => {
       resources: {
         images: {},
         volumes: {},
+        containers: {},
       },
       flows: {},
       info: {

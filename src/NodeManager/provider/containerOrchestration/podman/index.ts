@@ -1,4 +1,5 @@
 import { Container } from 'dockerode';
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
 import { ReturnedStatus } from '../../types.js';
 import { DockerContainerOrchestration } from '../docker/index.js';
 import { RunContainerArgs } from '../interface.js';
@@ -10,8 +11,13 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
   private api: string;
   public name: string = 'podman';
 
-  constructor(server: string, gpu: string, teeRuntime?: string) {
-    super(server, gpu, teeRuntime);
+  constructor(
+    server: string,
+    gpu: string,
+    teeRuntime?: string,
+    repository?: NodeRepository,
+  ) {
+    super(server, gpu, teeRuntime, repository);
     if (this.protocol === 'socket') {
       this.api = `http://localhost/v4.5.0/libpod`;
     } else {
@@ -81,6 +87,7 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
           );
           if (start.status === 204) {
             const container = this.docker.getContainer(createResult.Id);
+            this.recordContainer(container.id, args.name, args.track);
             return container;
           } else {
             const message = ((await start.json()) as any).message;

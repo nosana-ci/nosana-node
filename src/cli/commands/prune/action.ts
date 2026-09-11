@@ -17,6 +17,7 @@ export async function pruneResources(options: { [key: string]: any }) {
       options.podman,
       options.gpu,
       undefined,
+      repository,
     );
 
     const resourceManager = new ResourceManager(

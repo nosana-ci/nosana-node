@@ -112,6 +112,9 @@ export class Provider {
       if (!doesFrpcExist) {
         await this.containerOrchestration.runFlowContainer(this.frpcImage, {
           name: 'frpc-api-' + address,
+          // The node's persistent API proxy, not a job container: a resync
+          // between jobs must leave it running rather than reap it.
+          track: false,
           cmd: ['-c', '/etc/frp/frpc.toml'],
           networks,
           requires_network_mode: true,
@@ -144,6 +147,9 @@ export class Provider {
 
           await this.containerOrchestration.runFlowContainer(this.frpcImage, {
             name: 'frpc-api-' + address,
+            // The node's persistent API proxy, not a job container: a resync
+            // between jobs must leave it running rather than reap it.
+            track: false,
             cmd: ['-c', '/etc/frp/frpc.toml'],
             networks,
             requires_network_mode: true,

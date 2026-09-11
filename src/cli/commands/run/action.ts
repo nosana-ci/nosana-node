@@ -55,7 +55,8 @@ export async function runJob(
       options.provider,
       options.podman,
       options.gpu,
-      options.trustedExecutionRuntime
+      options.trustedExecutionRuntime,
+      repository,
     );
 
     const resourceManager = new ResourceManager(

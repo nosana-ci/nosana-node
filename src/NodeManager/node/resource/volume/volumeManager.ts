@@ -479,8 +479,9 @@ export class VolumeManager {
         `${syncing ? 'Syncing' : 'Downloading'} resource ${name} stopped`,
       );
 
-      // Force-removal also stops a download an abort left running.
-      await container.remove({ force: true }).catch(() => { });
+      // Force-removal also stops a download an abort left running, and
+      // untracks it so the next resync does not chase a container already gone.
+      await this.containerOrchestration.stopAndDeleteContainer(container.id);
 
       // The volume goes with the failed download, and its entry goes with the
       // volume. If the deletion itself fails, the entry must stay: a pending
@@ -608,7 +609,15 @@ export class VolumeManager {
           // pointing at a deleted volume.
           this.repository.deleteVolumeResource(resource);
         } catch (err) {
-          const message = (err as { json: { message: string } }).json.message;
+          // The entry is kept so the next resync retries. A leftover container
+          // holding the volume is the usual cause, which the container resync
+          // that runs first now clears; log rather than swallow so a removal
+          // that still fails is visible instead of silently leaking disk.
+          console.error(
+            `Failed to remove expired volume ${volume}: ${
+              (err as Error).message
+            }`,
+          );
         }
       }
     }
