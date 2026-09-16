@@ -186,7 +186,15 @@ describe('NodeConfigs', () => {
   });
 
   describe('ssh', () => {
-    it('is disabled on mainnet unless the host opts in', async () => {
+    it('is enabled on mainnet by .env.prd', async () => {
+      const { configs } = await import('../configs.js');
+
+      expect(envProd.NOSANA_SSH_ENABLED).toBe('true');
+      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: true });
+    });
+
+    it('is disabled on mainnet when the host opts out', async () => {
+      process.env.NOSANA_SSH_ENABLED = 'false';
       const { configs } = await import('../configs.js');
 
       expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: false });

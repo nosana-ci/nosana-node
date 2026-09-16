@@ -19,7 +19,8 @@ Both features share one switch:
 NOSANA_SSH_ENABLED=true
 ```
 
-When the variable is unset both features are disabled. Both also require the
+Both features are enabled by default on mainnet and devnet; setting the
+variable to anything but `true` or `1` disables them. Both also require the
 node to talk to the container runtime over a **socket** (`RUNTIME` protocol
 `socket`); SSH is silently not offered and the web terminal refuses sessions
 when the node talks to the runtime over TCP. The `FRP_SERVER_IMAGE` must be an
@@ -38,11 +39,14 @@ Relevant code:
 
 ## Enable Host Support
 
-Hosts opt in by setting `NOSANA_SSH_ENABLED=true`. Production leaves it unset,
-so both features are disabled until an operator sets it explicitly. Devnet
-enables it through `.env.dev`; setting the variable in the host environment
-overrides that (`docker-run.sh` forwards it). To test a local sidecar image,
-build it from a checkout of the frps repository and point the node at it:
+Both features are on by default on every network: mainnet enables them through
+`.env.prd`, devnet through `.env.dev`. A host env var wins over both files, so
+an operator turns them off with `NOSANA_SSH_ENABLED=false` (`docker-run.sh`
+forwards the variable). A node still only offers SSH when it reaches the
+runtime over a socket.
+
+To test a local sidecar image, build it from a checkout of the frps repository
+and point the node at it:
 
 ```sh
 docker build -f frpc/Dockerfile -t nosana/frpc:local ../frps
