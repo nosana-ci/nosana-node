@@ -187,10 +187,16 @@ export class VolumeManager {
    *
    * Claiming renames the DB entry only; the Docker volume and its contents stay
    * in place, so the claiming project inherits the already-downloaded data with
-   * no re-download. Only a genuinely different project pays for a fresh pull.
+   * no re-download. The next use of the shared key pays for a fresh pull.
    *
-   * Unlocked resources (public and read-only) and market preloads have no
-   * project to lock to and stay on the shared key, reused freely.
+   * Once a project holds a claim, every later job of that project reuses it —
+   * read-only ones included, even public ones that would not have locked on
+   * their own. The claimed copy holds only what this project's own jobs put
+   * there, so reusing it leaks nothing across projects and spares the project a
+   * second download of a resource it already has.
+   *
+   * A resource with no claim for this project and nothing forcing one (a public,
+   * read-only mount) and market preloads stay on the shared key, reused freely.
    */
   public resolveResourceKey(
     resource: Resource,
@@ -199,22 +205,30 @@ export class VolumeManager {
   ): string {
     const sharedKey = createResourceName(resource);
 
-    if (!project || !lockToProject) {
+    if (!project) {
       return sharedKey;
     }
 
     const claimedKey = `${sharedKey}::${project}`;
 
     // Already claimed by this project on an earlier job — reuse it, writes and
-    // all. A read-only job from the same project finds it here too, so it never
-    // re-downloads what it once claimed.
+    // all, whatever this job's own lock state. This is what lets a later
+    // read-only job read back a copy an earlier writable job of the same
+    // project produced, rather than re-downloading it.
     if (this.repository.getVolumeResource(claimedKey)) {
       return claimedKey;
     }
 
-    // An unclaimed shared volume already holds this resource: claim it in place
-    // rather than re-downloading. Moving it to the project key frees the shared
-    // key for the next project's clean copy.
+    // No claim yet, and nothing forces one: an unlocked (public, read-only)
+    // resource stays on the shared key, reused freely across projects.
+    if (!lockToProject) {
+      return sharedKey;
+    }
+
+    // First locked use of this resource by this project. An unclaimed shared
+    // volume already holds it: claim it in place rather than re-downloading.
+    // Moving it to the project key frees the shared key for the next project's
+    // clean copy.
     const shared = this.repository.getVolumeResource(sharedKey);
     if (shared && !shared.project) {
       this.repository.updateVolumeResource(claimedKey, { ...shared, project });

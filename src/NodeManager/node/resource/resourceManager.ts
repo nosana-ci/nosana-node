@@ -142,19 +142,25 @@ export class ResourceManager {
 
       // Locks the resource to this project (claiming the shared copy if one
       // exists) so its volume is never reused across projects. Unlocked
-      // resources resolve to the shared key, untouched.
+      // resources resolve to the shared key, untouched — unless this project
+      // already holds a claim, which is reused for every later job.
       const resourceKey = this.volumes.resolveResourceKey(
         resource,
         project,
         lockToProject,
       );
 
+      // A project-scoped key must keep carrying its project so a read-only
+      // reuse does not clear the claim; the shared key carries none. The key
+      // itself is the source of truth here, not this job's lock state.
+      const claimedForProject = resourceKey !== createResourceName(resource);
+
       await this.volumes.createRemoteVolume(
         resource,
         controller,
         job,
         resourceKey,
-        lockToProject ? project : undefined,
+        claimedForProject ? project : undefined,
       );
       if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
         const error = new Error(
