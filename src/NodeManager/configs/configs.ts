@@ -20,7 +20,7 @@ export type configType = {
 };
 
 export const configs = (options?: { [key: string]: any }): configType => {
-  NodeConfigsSingleton.getInstance(options);
+  const nodeConfigs = NodeConfigsSingleton.getInstance(options);
 
   return {
     isNodeRun: options?.isNodeRun,
@@ -37,6 +37,6 @@ export const configs = (options?: { [key: string]: any }): configType => {
       port: parseInt(loadConfigurationValue('API_PORT')),
     },
     minDiskSpace: parseInt(loadConfigurationValue('MIN_DISK_SPACE')),
-    network: options?.network ?? 'mainnet',
+    network: options?.network ?? nodeConfigs.getNetwork(),
   };
 };

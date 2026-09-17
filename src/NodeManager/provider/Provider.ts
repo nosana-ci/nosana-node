@@ -25,21 +25,38 @@ import { ResourceManager } from '../node/resource/resourceManager.js';
 import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+import type { Container } from 'dockerode';
 import { ContainerOrchestrationInterface, RunContainerArgs } from './containerOrchestration/interface.js';
 import {
   generateProxies,
   generateUrlSecretObject,
 } from '../utils/expose-util.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
+import { sshSidecarFilters, withSshSidecar } from './sshSidecar.js';
+import {
+  JOB_LABEL,
+  OP_INDEX_LABEL,
+  OP_LABEL,
+} from './containerOrchestration/labels.js';
+import {
+  createJobTerminalExec,
+  type TerminalSession,
+} from './webTerminal.js';
+
+import { SshAccessError, SshAccessManager } from './SshAccessManager.js';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
+  private readonly sshAccess: SshAccessManager;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
     public containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
     private resourceManager: ResourceManager,
   ) {
+    this.sshAccess = new SshAccessManager(repository, (jobId) =>
+      this.getSshSidecars(jobId),
+    );
     applyLoggingProxyToClass(this);
   }
 
@@ -80,7 +97,6 @@ export class Provider {
     port: string,
   ): Promise<boolean> {
     try {
-      const nodeName = configs().frp.nodeInternalHostName;
       const networkName = `api-${address}`;
       const frpc_name = `frpc-api-${address}`;
 
@@ -119,14 +135,7 @@ export class Provider {
           env: {
             FRP_SERVER_ADDR: configs().frp.serverAddr,
             FRP_SERVER_PORT: configs().frp.serverPort.toString(),
-            FRP_PROXIES: JSON.stringify([
-              {
-                name: 'API-' + address,
-                localIp: nodeName,
-                localPorts: port.toString(),
-                customDomain: address + '.' + configs().frp.serverAddr,
-              },
-            ]),
+            FRP_PROXIES: JSON.stringify(this.generateApiFrpcProxies(address, port)),
           },
           volumes: [
             {
@@ -151,14 +160,7 @@ export class Provider {
             env: {
               FRP_SERVER_ADDR: configs().frp.serverAddr,
               FRP_SERVER_PORT: configs().frp.serverPort.toString(),
-              FRP_PROXIES: JSON.stringify([
-                {
-                  name: 'API-' + address,
-                  localIp: nodeName,
-                  localPorts: port.toString(),
-                  customDomain: address + '.' + configs().frp.serverAddr,
-                },
-              ]),
+              FRP_PROXIES: JSON.stringify(this.generateApiFrpcProxies(address, port)),
             },
             volumes: [
               {
@@ -174,6 +176,85 @@ export class Provider {
     }
     this.proxyStartupAbortController = undefined;
     return true;
+  }
+
+  public generateApiFrpcProxies(address: string, port: string) {
+    const { frp } = configs();
+    const proxies: any[] = [
+      {
+        name: 'API-' + address,
+        localIp: frp.nodeInternalHostName,
+        localPorts: port,
+        customDomain: address + '.' + frp.serverAddr,
+      },
+    ];
+
+    return proxies;
+  }
+
+  /**
+   * Opens an interactive PTY exec session into a running job container for the
+   * wallet-authorized web terminal. The authorization check is performed by the
+   * caller (the terminal websocket route); this only enforces that the feature
+   * is enabled and that we can reach the runtime over a socket.
+   */
+  public async createJobTerminalSession(
+    jobId: string,
+    options: { op?: string; cols?: number; rows?: number } = {},
+  ): Promise<TerminalSession> {
+    if (!this.sshEnabled) {
+      throw new Error('Web terminal is not enabled');
+    }
+    return createJobTerminalExec(this.containerOrchestration, jobId, options);
+  }
+
+  public async authorizeSshKeyForJob(
+    jobId: string,
+    publicKey: string,
+    expiresAt?: string,
+  ): Promise<void> {
+    this.assertSshEnabled();
+    await this.sshAccess.authorize(jobId, publicKey, expiresAt);
+  }
+
+  public async listSshKeysForJob(jobId: string) {
+    this.assertSshEnabled();
+    return this.sshAccess.list(jobId);
+  }
+  public async revokeSshKeyForJob(jobId: string, publicKey: string) {
+    this.assertSshEnabled();
+    return this.sshAccess.revoke(jobId, publicKey);
+  }
+
+  /**
+   * SSH requires the runtime to be reached over a socket the sidecar can mount
+   * to exec into the workload. Every SSH entry point, including the web
+   * terminal, checks this and nothing else.
+   */
+  private get sshEnabled(): boolean {
+    return this.containerOrchestration.getProtocol() === 'socket';
+  }
+
+  private assertSshEnabled(): void {
+    if (!this.sshEnabled) {
+      throw new SshAccessError('SSH access is not enabled on this node', 503);
+    }
+  }
+
+  /** The SSH sidecars of a job, one per operation, created ones included. */
+  private getSshSidecars(jobId: string): Promise<Container[]> {
+    return this.containerOrchestration.getContainersByLabels(
+      sshSidecarFilters(jobId),
+      { all: true },
+    );
+  }
+
+  private hostSocketPath?: Promise<string>;
+  /** The runtime socket as a host path, which is what a bind source must be. */
+  private resolveHostSocketPath(): Promise<string> {
+    return (this.hostSocketPath ??= this.containerOrchestration.resolveHostPath(
+      this.containerOrchestration.host,
+    ));
   }
 
   async taskManagerContainerRunOperation(
@@ -260,7 +341,9 @@ export class Provider {
         networks[name] = {};
         await this.containerOrchestration.createNetwork(name, controller);
 
-        if (isOpExposed(op as Operation<'container/run'>)) {
+        const exposed = isOpExposed(op as Operation<'container/run'>);
+        const sshEnabled = this.sshEnabled;
+        if (exposed || sshEnabled) {
           await this.containerOrchestration.pullImage(
             this.frpcImage,
             undefined,
@@ -269,70 +352,95 @@ export class Provider {
 
           this.resourceManager.images.setImage(this.frpcImage);
 
-          /**
-           * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
-           * deterministic url generation
-           */
-          const config = NodeConfigsSingleton.getInstance();
-          const isLoadBalanced = !!flow.jobDefinition.deployment_id;
-          const deploymentHash = isLoadBalanced
-            ? // @ts-ignore
-            config.options.isNodeRun
-              ? flow.jobDefinition.deployment_id
-              : createHash(
-                `${flow.jobDefinition.deployment_id}:${flow.project}`,
-                45,
-              )
-            : undefined;
+          const proxies: any[] = [];
+          let isLoadBalanced = false;
+          let deploymentHash: string | undefined;
 
-          const { proxies, idMap } = generateProxies(
-            flow.id,
-            op,
-            index,
-            ports,
+          if (exposed) {
+            /**
+             * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
+             * deterministic url generation
+             */
+            const config = NodeConfigsSingleton.getInstance();
+            isLoadBalanced = !!flow.jobDefinition.deployment_id;
+            deploymentHash = isLoadBalanced
+              ? // @ts-ignore
+              config.options.isNodeRun
+                ? flow.jobDefinition.deployment_id
+                : createHash(
+                  `${flow.jobDefinition.deployment_id}:${flow.project}`,
+                  45,
+                )
+              : undefined;
+
+            const generated = generateProxies(
+              flow.id,
+              op,
+              index,
+              ports,
+              name,
+              op.id,
+              deploymentHash,
+            );
+            idMaps = generated.idMap;
+            proxies.push(...generated.proxies);
+          }
+
+          let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
             name,
-            op.id,
+            networks,
+            flow,
+            proxies,
+            isLoadBalanced,
             deploymentHash,
           );
-          idMaps = idMap;
+          if (sshEnabled) {
+            // Keys are job wide and may have been authorized before this
+            // operation started; the seed runs between create and start.
+            sidecarConfig = withSshSidecar(sidecarConfig, {
+              jobId: flow.id,
+              opIndex: index,
+              runtime: {
+                name: this.containerOrchestration.name,
+                host: await this.resolveHostSocketPath(),
+              },
+              prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+            });
+          }
           frpcContainer = await this.containerOrchestration.runFlowContainer(
             this.frpcImage,
-            this.generateFrpcContainerConfig(
-              name,
-              networks,
-              flow,
-              proxies,
-              isLoadBalanced,
-              deploymentHash,
-            ),
+            sidecarConfig,
           );
-          if (op.args.private) {
-            this.repository.updateflowStateSecret(flow.id, {
-              [flow.id]: generateUrlSecretObject(idMap, op.id),
-              urlmode: 'private',
-            });
-            emitter.emit('flow:secrets-updated', {
-              flowId: flow.id,
-              opId: op.id,
-            });
-          } else {
-            const newSecret = generateUrlSecretObject(idMap, op.id);
 
-            const currentSecrets =
-              this.repository.getFlowSecret(flow.id, flow.id) || {};
-            const mergedSecrets = {
-              ...currentSecrets,
-              ...newSecret,
-            };
+          if (exposed) {
+            if (op.args.private) {
+              this.repository.updateflowStateSecret(flow.id, {
+                [flow.id]: generateUrlSecretObject(idMaps, op.id),
+                urlmode: 'private',
+              });
+              emitter.emit('flow:secrets-updated', {
+                flowId: flow.id,
+                opId: op.id,
+              });
+            } else {
+              const newSecret = generateUrlSecretObject(idMaps, op.id);
 
-            this.repository.updateflowStateSecret(flow.id, {
-              [flow.id]: mergedSecrets,
-              urlmode: 'public',
-            });
-            emitter.emit('flow:secrets-updated', {
-              flowId: flow.id,
-              opId: op.id,
-            });
+              const currentSecrets =
+                this.repository.getFlowSecret(flow.id, flow.id) || {};
+              const mergedSecrets = {
+                ...currentSecrets,
+                ...newSecret,
+              };
+
+              this.repository.updateflowStateSecret(flow.id, {
+                [flow.id]: mergedSecrets,
+                urlmode: 'public',
+              });
+              emitter.emit('flow:secrets-updated', {
+                flowId: flow.id,
+                opId: op.id,
+              });
+            }
           }
         }
 
@@ -375,6 +483,11 @@ export class Provider {
           aliases,
           restart_policy: op.args.restart_policy,
           runtime: teeRuntime,
+          labels: {
+            [JOB_LABEL]: flow.id,
+            [OP_LABEL]: op.id,
+            [OP_INDEX_LABEL]: index.toString(),
+          },
         };
 
         if (teeRuntime === 'SEV-SNP') {

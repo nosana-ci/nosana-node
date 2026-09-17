@@ -4,6 +4,7 @@ import type { Flow, OpState, FlowState } from '@nosana/sdk';
 import type {
   NodeDb,
   ResourceHistory,
+  SshKeyGrant,
   VolumeResource,
 } from '../db/index.js';
 import { reportError } from '../monitoring/reportError.js';
@@ -84,6 +85,29 @@ export class NodeRepository {
     }
   }
 
+  public getSshKeyGrants(id: string) {
+    return this.db.data.sshKeyGrants?.[id];
+  }
+
+  public setSshKeyGrants(
+    id: string,
+    keys: SshKeyGrant[],
+  ): void {
+    this.db.data.sshKeyGrants ??= {};
+    this.db.data.sshKeyGrants[id] = keys.map((key) => ({ ...key }));
+    this.persist();
+  }
+
+  public getSshHostKey(id: string): string | undefined {
+    return this.db.data.sshHostKeys?.[id];
+  }
+
+  public setSshHostKey(id: string, privateKeyPem: string): void {
+    this.db.data.sshHostKeys ??= {};
+    this.db.data.sshHostKeys[id] = privateKeyPem;
+    this.persist();
+  }
+
   public getFlow(id: string): Flow {
     return this.db.data.flows[id];
   }
@@ -99,6 +123,8 @@ export class NodeRepository {
 
   public deleteflow(id: string): void {
     delete this.db.data.flows[id];
+    if (this.db.data.sshKeyGrants) delete this.db.data.sshKeyGrants[id];
+    if (this.db.data.sshHostKeys) delete this.db.data.sshHostKeys[id];
     this.persist();
   }
 

@@ -8,7 +8,12 @@ import { CudaCheckSuccessResponse } from '../types/index.js';
 
 import { pkg } from '../../static/index.js';
 
+export type SshKeyGrant = { sshPublicKey: string; expiresAt?: string };
+
 export type NodeDb = {
+  sshKeyGrants?: Record<string, SshKeyGrant[]>;
+  /** One SSH host key (PKCS#8 PEM) per job, shared by all of its sidecars. */
+  sshHostKeys?: Record<string, string>;
   flows: { [key: string]: Flow };
   resources: Resources;
   info: {

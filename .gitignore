@@ -6,5 +6,6 @@ node_modules
 
 yarn-error.log
 dist
+coverage
 src/api/schema.d.ts
 test-report.xml

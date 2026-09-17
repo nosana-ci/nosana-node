@@ -17,8 +17,6 @@ import { NodeRepository } from '../../repository/NodeRepository.js';
 import {
   verifyJobOwnerSignatureMiddleware,
   verifyWSJobOwnerSignatureMiddleware,
-  verifyWSMiddleware,
-  verifyWSNodeOrJobOwnerSignatureMiddleware,
 } from './middlewares/index.js';
 
 import {
@@ -29,6 +27,7 @@ import {
   postServiceStopRoute,
   wssLogRoute,
   wssStatusRoute,
+  wssTerminalRoute,
   getCurrentGroupStatusHandler,
   getGroupStatusHandler,
   getOperationsStatusHandler,
@@ -42,6 +41,9 @@ import {
   getJobInfoRoute,
   getJobStatsRoute,
   getJobStatsStreamRoute,
+  postSshAuthorizeRoute,
+  getSshKeysRoute,
+  deleteSshKeyRoute,
 } from './routes/index.js';
 import { requestExit } from '../../../exitCodes.js';
 import type NodeManager from '../../index.js';
@@ -168,7 +170,13 @@ export class ApiHandler {
 
     this.wss.on('connection', (ws) => {
       let keepAliveInterval: NodeJS.Timeout;
+      let terminalActive = false;
       ws.on('message', async (message) => {
+        // Once a terminal session has taken over the socket, the terminal
+        // route owns all subsequent frames (stdin/resize), so skip the generic
+        // JSON dispatch for them.
+        if (terminalActive) return;
+
         try {
           const { path, header, body } = JSON.parse(message.toString());
 
@@ -194,12 +202,16 @@ export class ApiHandler {
               );
               break;
             case '/status':
-              await verifyWSNodeOrJobOwnerSignatureMiddleware(
+              await verifyWSJobOwnerSignatureMiddleware(
                 ws,
                 header,
                 body,
                 wssStatusRoute,
               );
+              break;
+            case '/terminal':
+              terminalActive = true;
+              await wssTerminalRoute(ws, this.provider, this.address, body);
               break;
             default:
               ws.close(3003, 'Invalid Path');
@@ -326,6 +338,10 @@ export class ApiHandler {
     this.api.use(express.json());
 
     this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
+
+    this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
+    this.api.get('/job/:jobId/ssh/keys', getSshKeysRoute);
+    this.api.delete('/job/:jobId/ssh/keys', deleteSshKeyRoute);
 
     // GET Routes
     this.api.get('/node/info', getNodeInfoRoute);

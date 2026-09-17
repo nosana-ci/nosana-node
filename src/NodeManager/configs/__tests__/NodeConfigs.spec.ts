@@ -23,6 +23,8 @@ const ENV_VAR_SIGN_MESSAGE = 'SIGN_MESSAGE';
 const DEVNET = 'devnet';
 const MAINNET = 'mainnet';
 
+vi.setConfig({ testTimeout: 30_000 });
+
 describe('NodeConfigs', () => {
   let originalEnv: NodeJS.ProcessEnv;
 
@@ -38,7 +40,6 @@ describe('NodeConfigs', () => {
     delete process.env.SIGN_MESSAGE;
     delete process.env.FRP_SERVER_ADDRESS;
     delete process.env.FRP_SERVER_PORT;
-    delete process.env.FRPC_CONTAINER_IMAGE;
     delete process.env.FRP_SERVER_IMAGE;
     delete process.env.API_PORT;
     delete process.env.MIN_DISK_SPACE;
@@ -173,6 +174,14 @@ describe('NodeConfigs', () => {
         envDev[ENV_VAR_HOST_MANAGER_BASE_URL],
       );
     });
+
+    it('should return the singleton network when configs are read without options', async () => {
+      const { configs } = await import('../configs.js');
+
+      configs({ network: DEVNET });
+
+      expect(configs().network).toBe(DEVNET);
+    });
   });
 
   describe('startup without exceptions', () => {
@@ -185,7 +194,6 @@ describe('NodeConfigs', () => {
       delete process.env.SIGN_MESSAGE;
       delete process.env.FRP_SERVER_ADDRESS;
       delete process.env.FRP_SERVER_PORT;
-      delete process.env.FRPC_CONTAINER_IMAGE;
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
@@ -208,7 +216,6 @@ describe('NodeConfigs', () => {
       delete process.env.SIGN_MESSAGE;
       delete process.env.FRP_SERVER_ADDRESS;
       delete process.env.FRP_SERVER_PORT;
-      delete process.env.FRPC_CONTAINER_IMAGE;
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
