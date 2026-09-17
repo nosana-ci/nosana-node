@@ -172,12 +172,80 @@ export class VolumeManager {
     }
   }
 
+  /**
+   * The DB key a job's resource must use, locking a resource to one project
+   * when it must not be shared across projects.
+   *
+   * Two things force a lock. A writable (`allowWrite`) mount can leave the job's
+   * own bytes in the cached volume, so a later job reusing it could be handed
+   * code an earlier project planted. An auth-gated resource is private to the
+   * credentials that fetched it, so a later job reusing the cache would read
+   * private data without presenting its own credentials. Either way the first
+   * such use claims the resource for its project — the volume is tagged and
+   * moved to a project-scoped key, which frees the shared key for the clean copy
+   * the next project downloads with its own credentials.
+   *
+   * Claiming renames the DB entry only; the Docker volume and its contents stay
+   * in place, so the claiming project inherits the already-downloaded data with
+   * no re-download. The next use of the shared key pays for a fresh pull.
+   *
+   * Once a project holds a claim, every later job of that project reuses it —
+   * read-only ones included, even public ones that would not have locked on
+   * their own. The claimed copy holds only what this project's own jobs put
+   * there, so reusing it leaks nothing across projects and spares the project a
+   * second download of a resource it already has.
+   *
+   * A resource with no claim for this project and nothing forcing one (a public,
+   * read-only mount) and market preloads stay on the shared key, reused freely.
+   */
+  public resolveResourceKey(
+    resource: Resource,
+    project?: string,
+    lockToProject = false,
+  ): string {
+    const sharedKey = createResourceName(resource);
+
+    if (!project) {
+      return sharedKey;
+    }
+
+    const claimedKey = `${sharedKey}::${project}`;
+
+    // Already claimed by this project on an earlier job — reuse it, writes and
+    // all, whatever this job's own lock state. This is what lets a later
+    // read-only job read back a copy an earlier writable job of the same
+    // project produced, rather than re-downloading it.
+    if (this.repository.getVolumeResource(claimedKey)) {
+      return claimedKey;
+    }
+
+    // No claim yet, and nothing forces one: an unlocked (public, read-only)
+    // resource stays on the shared key, reused freely across projects.
+    if (!lockToProject) {
+      return sharedKey;
+    }
+
+    // First locked use of this resource by this project. An unclaimed shared
+    // volume already holds it: claim it in place rather than re-downloading.
+    // Moving it to the project key frees the shared key for the next project's
+    // clean copy.
+    const shared = this.repository.getVolumeResource(sharedKey);
+    if (shared && !shared.project) {
+      this.repository.updateVolumeResource(claimedKey, { ...shared, project });
+      this.repository.deleteVolumeResource(sharedKey);
+    }
+
+    return claimedKey;
+  }
+
   public async createRemoteVolume(
     resource: RequiredResource,
     controller: AbortController,
     job?: JobContext,
+    resourceKey?: string,
+    project?: string,
   ): Promise<string> {
-    const resourceName = createResourceName(resource);
+    const resourceName = resourceKey ?? createResourceName(resource);
 
     // Checked before anything is allocated. Left to the download, an empty repo
     // becomes a request for `/api/models//tree/main` and comes back as a bare
@@ -213,6 +281,7 @@ export class VolumeManager {
         lastUsed: new Date(),
         usage: 0,
         pending: true,
+        project,
       });
     }
 
@@ -257,7 +326,7 @@ export class VolumeManager {
             }
           }
 
-          this.setVolume(resourceName, volumeName);
+          this.setVolume(resourceName, volumeName, project);
         } catch (err) {
           throw new Error((err as Error).message);
         }
@@ -284,7 +353,7 @@ export class VolumeManager {
             sync,
             job,
           );
-          this.setVolume(resourceName, volumeName);
+          this.setVolume(resourceName, volumeName, project);
         } catch (err) {
           throw new Error((err as Error).message);
         }
@@ -302,7 +371,7 @@ export class VolumeManager {
             sync,
             job,
           );
-          this.setVolume(resourceName, volumeName);
+          this.setVolume(resourceName, volumeName, project);
         } catch (err) {
           throw new Error((err as Error).message);
         }
@@ -446,7 +515,11 @@ export class VolumeManager {
     await this.containerOrchestration.stopAndDeleteContainer(container.id);
   }
 
-  public async setVolume(bucket: string, volume: string): Promise<void> {
+  public async setVolume(
+    bucket: string,
+    volume: string,
+    project?: string,
+  ): Promise<void> {
     const volumeObj = this.repository.getVolumeResource(bucket);
     this.repository.updateVolumeResource(bucket, {
       volume,
@@ -457,13 +530,16 @@ export class VolumeManager {
       usage: volumeObj?.usage + 1 || 1,
       // Only a completed sync reaches here, which is what pending means.
       pending: false,
+      project,
     });
   }
 
-  public async hasVolume(resource: Resource): Promise<boolean> {
-    const volume = this.repository.getVolumeResource(
-      createResourceName(resource),
-    )?.volume;
+  public async hasVolume(
+    resource: Resource,
+    resourceKey?: string,
+  ): Promise<boolean> {
+    const key = resourceKey ?? createResourceName(resource);
+    const volume = this.repository.getVolumeResource(key)?.volume;
     if (!volume) {
       return false;
     }
@@ -471,7 +547,7 @@ export class VolumeManager {
     const dockerHasVolume = await this.containerOrchestration.hasVolume(volume);
 
     if (!dockerHasVolume) {
-      this.repository.deleteVolumeResource(createResourceName(resource));
+      this.repository.deleteVolumeResource(key);
     }
 
     return dockerHasVolume;
@@ -479,9 +555,11 @@ export class VolumeManager {
 
   public async getVolume(
     resource: RequiredResource | Resource,
+    resourceKey?: string,
   ): Promise<string> {
-    return this.repository.getVolumeResource(createResourceName(resource))
-      ?.volume;
+    return this.repository.getVolumeResource(
+      resourceKey ?? createResourceName(resource),
+    )?.volume;
   }
 
   public async pruneVolumes(): Promise<void> {

@@ -154,10 +154,17 @@ export class DockerContainerOrchestration
     image: string,
     authorisation?: DockerAuth,
     controller?: AbortController,
+    force = false,
   ): Promise<void> {
     try {
       if (controller?.signal.aborted) throw controller.signal.reason;
-      if (await this.docker.hasImage(image)) return;
+      // A cached image is reused unless the caller forces a pull. `force` is set
+      // for a private image a different project owns: the pull then re-verifies
+      // this project's credentials against the registry (reusing cached layers)
+      // and fails a job that cannot authenticate, rather than handing it a copy
+      // another project pulled. The owning project and public images reuse the
+      // cache with no registry round-trip, so a cached node stays usable offline.
+      if (!force && (await this.docker.hasImage(image))) return;
 
       await this.docker.promisePull(
         image,

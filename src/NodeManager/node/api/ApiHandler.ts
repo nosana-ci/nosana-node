@@ -17,8 +17,6 @@ import { NodeRepository } from '../../repository/NodeRepository.js';
 import {
   verifyJobOwnerSignatureMiddleware,
   verifyWSJobOwnerSignatureMiddleware,
-  verifyWSMiddleware,
-  verifyWSNodeOrJobOwnerSignatureMiddleware,
 } from './middlewares/index.js';
 
 import {
@@ -204,7 +202,7 @@ export class ApiHandler {
               );
               break;
             case '/status':
-              await verifyWSNodeOrJobOwnerSignatureMiddleware(
+              await verifyWSJobOwnerSignatureMiddleware(
                 ws,
                 header,
                 body,

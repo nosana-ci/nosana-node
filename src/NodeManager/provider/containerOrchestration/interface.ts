@@ -100,6 +100,7 @@ export interface ContainerOrchestrationInterface {
     image: string,
     auth?: DockerAuth,
     controller?: AbortController,
+    force?: boolean,
   ): Promise<void>;
   hasImage(image: string): Promise<boolean>;
   getImage(image: string): Promise<Image>;

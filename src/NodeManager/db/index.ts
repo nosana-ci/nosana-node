@@ -48,6 +48,22 @@ export type ResourceHistory = {
   usage: number;
   required: boolean;
   isPrivate?: boolean;
+  /**
+   * The project a resource is scoped to when it must not be shared freely
+   * across projects. Absent on shared, public resources.
+   *
+   * For a volume it is set once the resource is mounted writable (`allowWrite`)
+   * or fetched from an auth-gated remote: a writable mount can leave the job's
+   * own bytes behind, and an auth-gated resource is private to the credentials
+   * that fetched it, so the volume is keyed by project and never reused by
+   * another — a different project falls through to a clean copy of its own.
+   *
+   * For a private image it is the project the image was last pulled for. The
+   * daemon holds one copy per image reference, so this gates reuse rather than
+   * separating storage: a job from a different project must re-authenticate
+   * (forcing a pull) before it may reuse the cached copy.
+   */
+  project?: string;
 };
 
 export type VolumeResource = ResourceHistory & {

@@ -291,15 +291,30 @@ export class Provider {
         }
       }
 
+        const imageAuth = op.args.authentication?.docker;
+
+        // Force a re-pull when a private image is owned by a different project,
+        // so this job must re-authenticate against the registry (reusing cached
+        // layers) instead of reusing a copy it is not entitled to. The owning
+        // project and public images reuse the cache with no pull.
         await this.containerOrchestration.pullImage(
           op.args.image,
-          op.args.authentication?.docker,
+          imageAuth,
           controller,
+          this.resourceManager.images.requiresReauth(
+            op.args.image,
+            flow.project,
+          ),
         );
 
-        if (!op.args.authentication?.docker) {
-          this.resourceManager.images.setImage(op.args.image);
-        }
+        // Record the image, tagging it private and owned by this project when it
+        // came from an auth-gated registry, so a later job from another project
+        // is forced to re-authenticate rather than reuse the cache.
+        this.resourceManager.images.setImage(
+          op.args.image,
+          !!imageAuth,
+          imageAuth ? flow.project : undefined,
+        );
 
         const volumes = getVolumes(op.args, flow);
         const gpu = getGpu(op.args, flow);
@@ -442,6 +457,7 @@ export class Provider {
             (op.args.resources as Resource[]) ?? [],
             controller,
             { id: flow.id, opIndex: index },
+            flow.project,
           );
           volumes.push(...resourceVolumes);
         }
