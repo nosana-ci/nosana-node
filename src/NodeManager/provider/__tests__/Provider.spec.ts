@@ -110,6 +110,7 @@ describe('Provider', () => {
     mockResourceManager = {
       images: {
         setImage: vi.fn(),
+        requiresReauth: vi.fn().mockReturnValue(false),
       },
       getResourceVolumes: vi.fn().mockResolvedValue([]),
     };

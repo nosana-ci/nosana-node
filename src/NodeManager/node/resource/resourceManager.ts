@@ -5,6 +5,7 @@ import { HostManager } from '../market/hostManager.js';
 import { ContainerOrchestrationInterface } from '../../provider/containerOrchestration/interface.js';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 import { createResourceName } from './helpers/createResourceName.js';
+import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
 import { ImageManager, RequiredImage } from './image/imageManager.js';
 import { JobContext, VolumeManager } from './volume/volumeManager.js';
 
@@ -120,6 +121,7 @@ export class ResourceManager {
     resources: Resource[],
     controller: AbortController,
     job?: JobContext,
+    project?: string,
   ): Promise<
     {
       dest: string;
@@ -130,8 +132,37 @@ export class ResourceManager {
     const volumes: { dest: string; name: string; readonly?: boolean }[] = [];
 
     for (const resource of resources) {
-      await this.volumes.createRemoteVolume(resource, controller, job);
-      if ((await this.volumes.hasVolume(resource)) === false) {
+      const allowWrite = resource.type === 'S3' && !!resource.allowWrite;
+
+      // A writable mount can leave the job's bytes behind, and an auth-gated
+      // remote is private to the credentials that fetched it; either way the
+      // volume must be locked to this project rather than shared, so a different
+      // project pulls its own clean copy with its own credentials.
+      const lockToProject = allowWrite || isAuthGatedResource(resource);
+
+      // Locks the resource to this project (claiming the shared copy if one
+      // exists) so its volume is never reused across projects. Unlocked
+      // resources resolve to the shared key, untouched — unless this project
+      // already holds a claim, which is reused for every later job.
+      const resourceKey = this.volumes.resolveResourceKey(
+        resource,
+        project,
+        lockToProject,
+      );
+
+      // A project-scoped key must keep carrying its project so a read-only
+      // reuse does not clear the claim; the shared key carries none. The key
+      // itself is the source of truth here, not this job's lock state.
+      const claimedForProject = resourceKey !== createResourceName(resource);
+
+      await this.volumes.createRemoteVolume(
+        resource,
+        controller,
+        job,
+        resourceKey,
+        claimedForProject ? project : undefined,
+      );
+      if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
         const error = new Error(
           `Missing required resource ${createResourceName(resource)}.`,
         );
@@ -145,8 +176,8 @@ export class ResourceManager {
               ? '/root/.ollama/models'
               : resource.target
             : resource.target,
-        name: await this.volumes.getVolume(resource)!,
-        readonly: resource.type === 'S3' && resource.allowWrite ? false : true,
+        name: await this.volumes.getVolume(resource, resourceKey)!,
+        readonly: !allowWrite,
       });
     }
     return volumes;
