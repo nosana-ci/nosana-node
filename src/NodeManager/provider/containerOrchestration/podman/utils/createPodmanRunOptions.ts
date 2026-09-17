@@ -45,6 +45,8 @@ export function createPodmanRunOptions(
     work_dir,
     entrypoint,
     restart_policy,
+    labels,
+    security,
     runtime,
   } = args;
 
@@ -66,11 +68,20 @@ export function createPodmanRunOptions(
     image,
     name,
     command: cmd,
-    volumes: volumes?.map((v) => {
+    labels,
+    volumes: volumes?.filter((v) => v.type !== 'bind').map((v) => {
       return {
         dest: v.dest,
         name: v.name,
         Options: v.readonly ? ['ro'] : [],
+      };
+    }),
+    mounts: volumes?.filter((v) => v.type === 'bind').map((v) => {
+      return {
+        type: 'bind',
+        source: v.name,
+        destination: v.dest,
+        options: v.readonly ? ['ro'] : [],
       };
     }),
     ...(entrypoint
@@ -90,5 +101,10 @@ export function createPodmanRunOptions(
     create_working_dir: true,
     cgroups_mode: 'enabled',
     work_dir,
+    ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
+    // libpod takes limits under resource_limits; a top-level key is ignored.
+    ...(security?.pidsLimit
+      ? { resource_limits: { pids: { limit: security.pidsLimit } } }
+      : {}),
   };
 }

@@ -134,10 +134,13 @@ export default class NodeManager {
     /**
      * market
      *
-     * request a market to join from the host manager, 
+     * request a market to join from the host manager,
      * we can pass a requested market or let the host manager recommend us one
      */
-    const market = await this.node.requestMarket(marketArg);
+    let market;
+    if (!marketArg) {
+      market = await this.node.requestMarket();
+    }
 
     /**
      * healthcheck
@@ -159,8 +162,9 @@ export default class NodeManager {
      *
      * this sets up everything need, downloads needed resources ...
      */
-    await this.node.setup(market);
-
+    if (market) {
+      await this.node.setup(market);
+    }
 
     /**
      * this variable was added to know when the node has gone past the setup/checks stages
@@ -187,7 +191,7 @@ export default class NodeManager {
        *
        * Enter the queue to wait for a job since we have no pending jobs.
        */
-      await this.node.queue(market.address.toString());
+      await this.node.queue(market ? market.address.toString() : marketArg);
     }
 
     /**

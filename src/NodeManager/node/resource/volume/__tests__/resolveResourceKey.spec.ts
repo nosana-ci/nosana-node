@@ -108,6 +108,35 @@ describe('resolveResourceKey', () => {
     expect(volumes[claimedKey(PROJECT_A)].volume).toBe('vol-a');
   });
 
+  it('reuses an existing claim even for a read-only job of that project', () => {
+    volumes[claimedKey(PROJECT_A)] = {
+      ...sharedEntry('vol-a'),
+      project: PROJECT_A,
+    };
+
+    // lockToProject is false — a public read-only mount — yet the project's
+    // own claimed copy is reused rather than re-downloaded to the shared key.
+    const key = manager.resolveResourceKey(RESOURCE, PROJECT_A, false);
+
+    expect(key).toBe(claimedKey(PROJECT_A));
+    expect(volumes[claimedKey(PROJECT_A)].volume).toBe('vol-a');
+    expect(volumes[SHARED_KEY]).toBeUndefined();
+  });
+
+  it('leaves another project on the shared key when only A has claimed', () => {
+    volumes[claimedKey(PROJECT_A)] = {
+      ...sharedEntry('vol-a'),
+      project: PROJECT_A,
+    };
+    volumes[SHARED_KEY] = sharedEntry('vol-shared');
+
+    // B has no claim of its own, and a read-only mount forces none.
+    const key = manager.resolveResourceKey(RESOURCE, PROJECT_B, false);
+
+    expect(key).toBe(SHARED_KEY);
+    expect(volumes[claimedKey(PROJECT_B)]).toBeUndefined();
+  });
+
   it('gives a different project its own key, leaving the first claim alone', () => {
     volumes[claimedKey(PROJECT_A)] = {
       ...sharedEntry('vol-a'),

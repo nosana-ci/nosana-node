@@ -68,7 +68,9 @@ export type RunContainerArgs = {
     dest: string;
     name: string;
     readonly?: boolean;
+    type?: 'volume' | 'bind';
   }>;
+  labels?: Record<string, string>;
   env?: { [key: string]: string };
   work_dir?: string;
   entrypoint?: string | string[];
@@ -82,10 +84,22 @@ export type RunContainerArgs = {
    * resync that runs between jobs.
    */
   track?: boolean;
+  security?: {
+    capDrop?: string[];
+    pidsLimit?: number;
+  };
+  /**
+   * Runs between create and start with the container handle, so files can be
+   * put in place before the entrypoint runs. A failure removes the created
+   * container and fails the run.
+   */
+  beforeStart?: (container: Container) => Promise<void>;
 };
 
 export interface ContainerOrchestrationInterface {
   teeRuntime?: string;
+  name: string;
+  host: string;
   getConnection(): any;
 
   pullImage(
@@ -115,6 +129,20 @@ export interface ContainerOrchestrationInterface {
 
   getContainerByName(name: string): Promise<Container | undefined>;
   getContainersByName(names: string[]): Promise<Container[]>;
+  /**
+   * Containers matching every filter, each `key=value` or a bare `key` that
+   * only has to be present. Running ones unless `all` is set.
+   */
+  getContainersByLabels(
+    labels: string[],
+    options?: { all?: boolean },
+  ): Promise<Container[]>;
+  /**
+   * The host-side path behind a path the node sees. The node may run in a
+   * container with the runtime socket mounted elsewhere, and the daemon
+   * resolves bind sources on the host.
+   */
+  resolveHostPath(path: string): Promise<string>;
 
   runContainer(
     args: ContainerCreateOptions,

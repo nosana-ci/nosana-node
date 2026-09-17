@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 # Build the Docker image
 docker build -t nosana_node:latest --add-host=host.docker.internal:host-gateway -f Dockerfile .
@@ -11,11 +12,10 @@ docker run -it --rm \
   --name nosana-node \
   --network NOSANA_GATEWAY \
   --env APP_ENV=development \
-  -v ~/.nosana/:/root/.nosana/ \
+  -v "${HOME}"/.nosana/:/root/.nosana/ \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$(pwd)"/src:/nosana/src \
   -v "$(pwd)"/package.json:/nosana/package.json \
   -v "$(pwd)"/tsconfig.json:/nosana/tsconfig.json \
   nosana_node:latest \
-  $@
-
+  "$@"

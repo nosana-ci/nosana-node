@@ -1,0 +1,5 @@
+# These files are executed inside Linux containers or parsed by visudo/sshd;
+# CRLF endings break them, so force LF regardless of core.autocrlf.
+containers/ssh-gateway/** text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf

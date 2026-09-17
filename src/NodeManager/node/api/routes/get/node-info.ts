@@ -18,15 +18,17 @@ export function getNodeInfoRoute(req: NodeAPIRequest<{}>, res: Response) {
       ...info,
       gpus: {
         ...info.gpus,
-        devices: info.gpus.devices.map(
-          ({ index, name, uuid, memory, network_architecture }) => ({
-            index,
-            name,
-            uuid,
-            memory,
-            network_architecture,
-          }),
-        ),
+        devices: info.gpus.devices
+          ? info.gpus.devices.map(
+              ({ index, name, uuid, memory, network_architecture }) => ({
+                index,
+                name,
+                uuid,
+                memory,
+                network_architecture,
+              }),
+            )
+          : [],
       },
       network: networkRedacted,
     },
