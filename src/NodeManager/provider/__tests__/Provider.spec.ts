@@ -16,8 +16,6 @@ import { Readable } from 'stream';
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
-let TEST_SSH_ENABLED = false;
-
 
 vi.mock('../../configs/configs.js', () => ({
   configs: () => ({
@@ -26,9 +24,6 @@ vi.mock('../../configs/configs.js', () => ({
       serverPort: TEST_SERVER_PORT,
       containerImage: TEST_FRPC_IMAGE,
       nodeInternalHostName: 'nosana-node',
-    },
-    ssh: {
-      enabled: TEST_SSH_ENABLED,
     },
   }),
 }));
@@ -96,7 +91,6 @@ describe('Provider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    TEST_SSH_ENABLED = false;
 
     mockContainerOrchestration = {
       pullImage: vi.fn().mockResolvedValue(undefined),
@@ -359,8 +353,6 @@ describe('Provider', () => {
 
   describe('generateApiFrpcProxies', () => {
     it('publishes only the node API; SSH is served per operation', () => {
-      TEST_SSH_ENABLED = true;
-
       expect(provider.generateApiFrpcProxies(TEST_ADDRESS, TEST_API_PORT))
         .toStrictEqual([
           {
@@ -439,7 +431,6 @@ describe('Provider', () => {
     });
 
     it('saves the key and writes it into every sidecar of the job', async () => {
-      TEST_SSH_ENABLED = true;
       const first = sidecar(true);
       const second = sidecar(true);
       mockContainerOrchestration.getContainersByLabels.mockResolvedValue([
@@ -466,8 +457,6 @@ describe('Provider', () => {
     });
 
     it('still saves the key when no sidecar is running yet', async () => {
-      TEST_SSH_ENABLED = true;
-
       await provider.authorizeSshKeyForJob(TEST_FLOW_ID, publicKey);
 
       expect(mockRepository.setSshKeyGrants).toHaveBeenCalledWith(TEST_FLOW_ID, [
@@ -475,7 +464,8 @@ describe('Provider', () => {
       ]);
     });
 
-    it('refuses key management when SSH is not enabled on the node', async () => {
+    it('refuses key management when the runtime is not reached over a socket', async () => {
+      mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
       await expect(
         provider.authorizeSshKeyForJob(TEST_FLOW_ID, publicKey),
       ).rejects.toMatchObject({ status: 503 });
@@ -698,6 +688,9 @@ describe('Provider', () => {
       beforeEach(() => {
         (isOpExposed as any).mockReturnValue(false);
         (getExposePorts as any).mockReturnValue([]);
+        // No frpc sidecar is created for an unexposed op only when SSH is also
+        // unavailable, i.e. the runtime is not reached over a socket.
+        mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
       });
 
       it('should NOT pull or use frpcImage', async () => {
@@ -771,7 +764,6 @@ describe('Provider', () => {
       };
 
       beforeEach(() => {
-        TEST_SSH_ENABLED = true;
         (isOpExposed as any).mockReturnValue(false);
         (getExposePorts as any).mockReturnValue([]);
       });

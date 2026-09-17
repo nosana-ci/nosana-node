@@ -13,18 +13,10 @@ container, which also runs a small Go SSH server (`sshgw`) when SSH is enabled.
 Path 3 does not use SSH at all and streams a `docker exec` / `podman exec` PTY
 directly from the node.
 
-Both features share one switch:
-
-```sh
-NOSANA_SSH_ENABLED=true
-```
-
-Both features are enabled by default on mainnet and devnet; setting the
-variable to anything but `true` or `1` disables them. Both also require the
-node to talk to the container runtime over a **socket** (`RUNTIME` protocol
-`socket`); SSH is silently not offered and the web terminal refuses sessions
-when the node talks to the runtime over TCP. The `FRP_SERVER_IMAGE` must be an
-`nosana/frpc` build that ships `sshgw` (see the
+Both features require the node to talk to the container runtime over a
+**socket** (`RUNTIME` protocol `socket`); SSH is silently not offered and the
+web terminal refuses sessions when the node talks to the runtime over TCP. The
+`FRP_SERVER_IMAGE` must be an `nosana/frpc` build that ships `sshgw` (see the
 [frps](https://gitlab.com/nosana-ci/apps/platform/frps) repository, `sshgw/`).
 
 Relevant code:
@@ -35,14 +27,10 @@ Relevant code:
 - `src/NodeManager/provider/webTerminal.ts` — PTY exec session.
 - `src/NodeManager/node/api/routes/post/ssh-authorize.ts` — key management routes.
 - `src/NodeManager/node/api/routes/wss/terminal/*` — web-terminal route + auth.
-- `src/NodeManager/configs/configs.ts` — feature flag.
 
 ## Enable Host Support
 
-Both features are on by default on every network: mainnet enables them through
-`.env.prd`, devnet through `.env.dev`. A host env var wins over both files, so
-an operator turns them off with `NOSANA_SSH_ENABLED=false` (`docker-run.sh`
-forwards the variable). A node still only offers SSH when it reaches the
+Both features are always available; a node only offers SSH when it reaches the
 runtime over a socket.
 
 To test a local sidecar image, build it from a checkout of the frps repository
@@ -50,7 +38,7 @@ and point the node at it:
 
 ```sh
 docker build -f frpc/Dockerfile -t nosana/frpc:local ../frps
-FRP_SERVER_IMAGE=nosana/frpc:local NOSANA_SSH_ENABLED=true npm run dev:start -- --network devnet
+FRP_SERVER_IMAGE=nosana/frpc:local npm run dev:start -- --network devnet
 ```
 
 ## Sidecar Architecture
@@ -315,8 +303,8 @@ and bridges it to the socket:
 - Failures close the socket: `4001` unauthorized, `1008` bad request, `1011`
   internal error.
 
-The web terminal needs neither the sidecar, SSH keys, nor FRP TCPMUX — only the
-shared `NOSANA_SSH_ENABLED` switch and socket access to the runtime.
+The web terminal needs neither the sidecar, SSH keys, nor FRP TCPMUX — only
+socket access to the runtime.
 
 ## Security Model
 

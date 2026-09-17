@@ -43,7 +43,6 @@ describe('NodeConfigs', () => {
     delete process.env.FRP_SERVER_IMAGE;
     delete process.env.API_PORT;
     delete process.env.MIN_DISK_SPACE;
-    delete process.env.NOSANA_SSH_ENABLED;
   });
 
   afterEach(() => {
@@ -185,43 +184,6 @@ describe('NodeConfigs', () => {
     });
   });
 
-  describe('ssh', () => {
-    it('is enabled on mainnet by .env.prd', async () => {
-      const { configs } = await import('../configs.js');
-
-      expect(envProd.NOSANA_SSH_ENABLED).toBe('true');
-      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: true });
-    });
-
-    it('is disabled on mainnet when the host opts out', async () => {
-      process.env.NOSANA_SSH_ENABLED = 'false';
-      const { configs } = await import('../configs.js');
-
-      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: false });
-    });
-
-    it('is enabled on devnet by .env.dev', async () => {
-      const { configs } = await import('../configs.js');
-
-      expect(envDev.NOSANA_SSH_ENABLED).toBe('true');
-      expect(configs({ network: DEVNET }).ssh).toStrictEqual({ enabled: true });
-    });
-
-    it('is enabled when NOSANA_SSH_ENABLED is set in the environment', async () => {
-      process.env.NOSANA_SSH_ENABLED = 'true';
-      const { configs } = await import('../configs.js');
-
-      expect(configs({ network: MAINNET }).ssh).toStrictEqual({ enabled: true });
-    });
-
-    it('treats anything but true or 1 as disabled', async () => {
-      process.env.NOSANA_SSH_ENABLED = 'false';
-      const { configs } = await import('../configs.js');
-
-      expect(configs({ network: DEVNET }).ssh).toStrictEqual({ enabled: false });
-    });
-  });
-
   describe('startup without exceptions', () => {
     it('should load configs for mainnet without throwing when all required variables have defaults', async () => {
       // Clear all config-related environment variables to test defaults
@@ -235,7 +197,6 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_ENABLED;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');
@@ -258,7 +219,6 @@ describe('NodeConfigs', () => {
       delete process.env.FRP_SERVER_IMAGE;
       delete process.env.API_PORT;
       delete process.env.MIN_DISK_SPACE;
-      delete process.env.NOSANA_SSH_ENABLED;
 
       // Attempt to load configs - should not throw
       const { configs } = await import('../configs.js');

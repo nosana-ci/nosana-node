@@ -227,16 +227,12 @@ export class Provider {
   }
 
   /**
-   * SSH is one decision for the whole node: the host opted in, and the runtime
-   * is reached over a socket the sidecar can mount to exec into the workload.
-   * Every SSH entry point, including the web terminal, checks this and
-   * nothing else.
+   * SSH requires the runtime to be reached over a socket the sidecar can mount
+   * to exec into the workload. Every SSH entry point, including the web
+   * terminal, checks this and nothing else.
    */
   private get sshEnabled(): boolean {
-    return (
-      configs().ssh.enabled &&
-      this.containerOrchestration.getProtocol() === 'socket'
-    );
+    return this.containerOrchestration.getProtocol() === 'socket';
   }
 
   private assertSshEnabled(): void {
