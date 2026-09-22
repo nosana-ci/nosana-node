@@ -34,7 +34,7 @@ export async function verifyWSJobOwnerSignatureMiddleware(
       if (
         sdk.authorization.validate(headers, {
           publicKey: new PublicKey(job.project),
-          expected_message: jobId,
+          // expected_message: jobId, Re-add once deploy UI is updated
         })
       ) {
         await nextFunction(ws, headers, body);
