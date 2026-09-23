@@ -30,7 +30,7 @@ export async function verifyJobOwnerSignatureMiddleware(
         key: 'authorization',
         expiry: job.timeout,
         publicKey: new PublicKey(job.project),
-        // expected_message: jobId, Re-add once deploy UI is updated
+        expected_message: jobId
       })
     ) {
       return res.status(401).send('Unauthorized Request');
