@@ -129,8 +129,11 @@ describe('createRemoteVolume', () => {
         'fresh-volume',
       );
       expect(mocks.volumes[RESOURCE_NAME]).toBeUndefined();
-      // The failed download's container does not linger.
-      expect(mocks.container.remove).toHaveBeenCalledWith({ force: true });
+      // The failed download's container does not linger: removing it through the
+      // orchestration also untracks it.
+      expect(
+        mocks.containerOrchestration.stopAndDeleteContainer,
+      ).toHaveBeenCalledWith('container-1');
     });
 
     it('keeps the pending entry when the volume cannot be deleted, so it stays tracked', async () => {

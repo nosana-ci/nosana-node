@@ -2,6 +2,7 @@ import type { LowSync } from 'lowdb';
 import type { Flow, OpState, FlowState } from '@nosana/sdk';
 
 import type {
+  ContainerResource,
   NodeDb,
   ResourceHistory,
   SshKeyGrant,
@@ -363,6 +364,26 @@ export class NodeRepository {
 
   public deleteVolumeResource(volume: string): void {
     delete this.db.data.resources.volumes[volume];
+    this.persist();
+  }
+
+  public getContainersResources(): { [id: string]: ContainerResource } {
+    return this.db.data.resources.containers;
+  }
+
+  /**
+   * Record a container this node started, so a later resync can remove it if a
+   * crash leaves it behind. Keyed by the runtime's container id.
+   */
+  public trackContainer(id: string, fields: Omit<ContainerResource, 'createdAt'>): void {
+    this.db.data.resources.containers[id] = { ...fields, createdAt: new Date() };
+    this.persist();
+  }
+
+  /** Drop a container's record once it has been deliberately removed. */
+  public untrackContainer(id: string): void {
+    if (!this.db.data.resources.containers[id]) return;
+    delete this.db.data.resources.containers[id];
     this.persist();
   }
 

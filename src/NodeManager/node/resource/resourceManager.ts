@@ -40,11 +40,11 @@ export function normalizeMarketResources(
 export type MarketRequiredImage =
   | string
   | {
-      name: string;
-      server?: string;
-      username?: string;
-      password?: string;
-    };
+    name: string;
+    server?: string;
+    username?: string;
+    password?: string;
+  };
 
 /**
  * Translates market required images into the shape the pull path reads.
@@ -83,11 +83,44 @@ export class ResourceManager {
   }
 
   public async resyncResourcesDB(): Promise<void> {
+    await this.resyncContainersDB();
     await this.images.resyncImagesDB();
     await this.volumes.resyncResourcesDB();
 
     if (this.required_market) {
       await this.fetchMarketRequiredResources(this.required_market);
+    }
+  }
+
+  /**
+   * Tears down containers this node started that are still around at resync.
+   *
+   * A resync runs between jobs with nothing of ours meant to be running, so any
+   * tracked container is one a crash or restart orphaned — a dead resource
+   * download still holding its volume, or a job container never cleaned up.
+   * Each is stopped, removed and untracked. The record is only ever written for
+   * job-scoped containers, so the persistent API proxy is left untouched, and
+   * because entries are keyed by containers this node created, a co-tenant
+   * node's containers and a user's own are never in scope.
+   */
+  public async resyncContainersDB(): Promise<void> {
+    for (const [id, { name }] of Object.entries(
+      this.repository.getContainersResources(),
+    )) {
+      try {
+        if (await this.containerOrchestration.doesContainerExist(id)) {
+          await this.containerOrchestration.stopAndDeleteContainer(id);
+        }
+      } catch (err) {
+        // A container that will not go stays tracked for the next resync rather
+        // than being forgotten; the volume it holds is reclaimed once it does.
+        console.error(
+          `Failed to clean up leftover container ${name ?? id}: ${(err as Error).message
+          }`,
+        );
+        continue;
+      }
+      this.repository.untrackContainer(id);
     }
   }
 

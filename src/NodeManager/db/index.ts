@@ -41,6 +41,25 @@ export type NodeDb = {
 export type Resources = {
   images: { [key: string]: ResourceHistory };
   volumes: { [key: string]: VolumeResource };
+  containers: { [id: string]: ContainerResource };
+};
+
+/**
+ * A container this node started, recorded so a later resync can tear down
+ * anything it left behind. Written when the container starts and removed once
+ * it is deliberately deleted, so an entry surviving into a resync is a
+ * container a crash or restart orphaned.
+ *
+ * Only job-scoped containers are tracked — op containers, their frpc/bridge
+ * sidecars and the resource-download containers. The node's persistent proxies
+ * opt out (see `RunContainerArgs.track`), so a resync leaves them running.
+ * Tracking by id keeps a node to the containers it owns: a second node on the
+ * same host has its own db, and a user's own containers were never recorded.
+ */
+export type ContainerResource = {
+  /** Container name when one was assigned; resource-download containers have none. */
+  name?: string;
+  createdAt: Date;
 };
 
 export type ResourceHistory = {
@@ -82,6 +101,7 @@ const initial_state: NodeDb = {
   resources: {
     images: {},
     volumes: {},
+    containers: {},
   },
   flows: {},
   info: {
@@ -128,6 +148,12 @@ export class DB {
 
     if (!this.db.data.resources) {
       this.db.data.resources = initial_state.resources;
+    }
+
+    // Added after the other resource maps, so a db written before it exists
+    // reaches here without one.
+    if (!this.db.data.resources.containers) {
+      this.db.data.resources.containers = {};
     }
 
     if (!this.db.data.flows) {

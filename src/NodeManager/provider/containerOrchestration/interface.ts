@@ -78,6 +78,12 @@ export type RunContainerArgs = {
   aliases?: string[] | undefined;
   runtime?: string;
   bind_network_to_container?: string;
+  /**
+   * Whether a resync may reap this container. Job containers leave it unset and
+   * are tracked; the node's persistent proxies pass `false` so they survive a
+   * resync that runs between jobs.
+   */
+  track?: boolean;
   security?: {
     capDrop?: string[];
     pidsLimit?: number;
