@@ -35,25 +35,24 @@ describe('stop after job toggle', () => {
     log().removeObserver(logger);
   });
 
-  it('announces each flip', () => {
-    node.toggleStopAfterJob();
-    expect(output.at(-1)).toContain('STOP AFTER JOB');
-
-    node.toggleStopAfterJob();
-    expect(output.at(-1)).toContain('AUTO LOOP');
-  });
-
-  it('badges the running-job line, where other logs are swallowed', () => {
+  it('re-renders the mode plate on the running-job line, without a new line', () => {
     const entry = { method: 'TaskManager.start', log: '', timestamp: Date.now(), job: 'job' };
     logger.update({ ...entry, type: 'process', payload: { expiry: 60 } });
+    expect(logger.spinner.text).toContain('[s] stop after job');
 
     node.toggleStopAfterJob();
-    expect(logger.spinner.text).toContain('STOP AFTER JOB');
-    expect(output.at(-1)).toContain('STOP AFTER JOB');
+    expect(logger.spinner.text).toContain('[s] keep looping');
 
     node.toggleStopAfterJob();
-    expect(logger.spinner.text).not.toContain('STOP AFTER JOB');
+    expect(logger.spinner.text).toContain('[s] stop after job');
+    expect(output).toEqual([]);
 
     logger.update({ ...entry, type: 'success' });
+  });
+
+  it('prints nothing when no job line is on screen', () => {
+    node.toggleStopAfterJob();
+    node.toggleStopAfterJob();
+    expect(output).toEqual([]);
   });
 });

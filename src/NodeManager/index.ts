@@ -335,7 +335,8 @@ export default class NodeManager {
 
   /**
    * Operator keys. `s` toggles stopping after the current job, and only
-   * counts while a real job runs: setup, benchmarks and queueing ignore it.
+   * counts while a real job executes (the running-job line is on screen);
+   * setup, benchmarks, queueing and the result upload ignore it.
    */
   private handleOperatorInput() {
     this.operatorInput.on('key', (key: string) => {

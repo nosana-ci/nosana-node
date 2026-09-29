@@ -52,11 +52,10 @@ export class ConsoleLogger implements LogObserver {
   public update(log: NodeLogEntry, isNode: boolean = true) {
     const renderBase = `${chalk.bgGreenBright.black.bold(this.taskManagerLabel)} ${chalk.reset('')}`;
 
-    // Handled first so a toggle is never swallowed by a quiet window.
+    // Handled first so a toggle is never swallowed by the job's quiet window.
+    // The running-job line carries the command plate, so a flip re-renders it.
     if (log.method === 'BasicNode.toggleStopAfterJob') {
       this.stopAfterJob = !!log.payload?.enabled;
-      if (this.pending) this.spinner.clear();
-      console.log(log.log);
       if (this.taskManagerActive && this.renderTaskManagerBar) {
         this.spinner.text = this.renderTaskManagerBar();
       }
@@ -131,9 +130,12 @@ export class ConsoleLogger implements LogObserver {
 
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
+        // Command plate: the key and what it does next, which also reads as the mode.
+        const modePlate = () =>
+          chalk.dim(this.stopAfterJob ? '[s] keep looping' : '[s] stop after job');
         const renderBar = (duration = 0) => isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
-          : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)}${this.stopAfterJob ? ` ${chalk.bgRed.white.bold('  ⏹ STOP AFTER JOB  ')}` : ''}`;
+          : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;
         this.renderTaskManagerBar = () => renderBar((Date.now() - startTime) / 1000);
 
         this.spinner = ora({ text: renderBar(0), discardStdin: false }).start();

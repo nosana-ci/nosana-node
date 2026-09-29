@@ -198,13 +198,7 @@ class NodeLog {
       this.addLog({
         method: `${data.class}.${data.method}`,
         job: this.job,
-        log: data.result
-          ? chalk.yellow(
-              `${chalk.bgYellow.black.bold(' STOP AFTER JOB ')} Node stops once the current job finishes (press ${chalk.bold('s')} to keep looping)`,
-            )
-          : chalk.green(
-              `${chalk.bgGreen.black.bold(' AUTO LOOP ')} Node keeps taking jobs (press ${chalk.bold('s')} to stop after the current job)`,
-            ),
+        log: '',
         timestamp: Date.now(),
         type: 'update',
         payload: { enabled: data.result },

@@ -46,7 +46,7 @@ export class BasicNode {
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
   private stopAfterJob = false;
-  /** Set by `run()` for as long as it holds a real job; the benchmark never sets it. */
+  /** Set by `run()` while a real job executes; the benchmark never sets it. */
   private jobRunning = false;
 
   private sdk: Client;
@@ -232,7 +232,6 @@ export class BasicNode {
          * register the job in the job registry
          */
         this.jobHandler.register(jobAddress, run, job);
-        this.jobRunning = true;
 
         /**
          * Check if the job is expired. If it is, quit the job;
@@ -292,6 +291,8 @@ export class BasicNode {
           const shouldStart = await this.jobHandler.start(job);
 
           if (shouldStart) {
+            this.jobRunning = true;
+
             /**
              * Run the flow asynchronously and handle errors via a Promise.
              * This lets us run the job in the background (async) and still get an error in this main process.
@@ -304,6 +305,7 @@ export class BasicNode {
             // await this.expiryHandler.waitUntilExpired();
 
             resolvedStatus = await stopReason;
+            this.jobRunning = false;
           }
         }
 
@@ -314,7 +316,6 @@ export class BasicNode {
           await this.jobHandler.finish(run, resolvedStatus);
 
           this.jobHandler.deregister(jobAddress);
-          this.jobRunning = false;
 
           // Resolve the Promise normally
           resolve();
