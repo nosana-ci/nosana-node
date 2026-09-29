@@ -132,7 +132,7 @@ export class ConsoleLogger implements LogObserver {
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
         // Command plate: what pressing the key does next, which also reads as the mode.
         const modePlate = () => this.shutdownAfterJob
-          ? `[s] ${chalk.red.bold('cancel')} ${chalk.red('shutdown after job')}`
+          ? `${chalk.red('[s]')} ${chalk.red.bold('cancel')} ${chalk.red('shutdown after job')}`
           : chalk.dim('[s] shutdown after job');
         const renderBar = (duration = 0) => isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
