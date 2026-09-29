@@ -17,6 +17,7 @@ import { checkWSLStatus } from './utils/wslCheck.js';
 import { IN_JOB_LOOP_ENV } from '../exitCodes.js';
 import { reportError } from './monitoring/reportError.js';
 import { reportPodmanDiagnostics } from './monitoring/reportPodmanDiagnostics.js';
+import { OperatorInput } from './input/OperatorInput.js';
 
 export default class NodeManager {
   private node: BasicNode;
@@ -25,6 +26,7 @@ export default class NodeManager {
   private apiStarted = false;
   private signalled = false;
   private configLocation: string;
+  private operatorInput = new OperatorInput();
 
   /**
    * Seeded from the environment so the loop survives the process being
@@ -44,6 +46,7 @@ export default class NodeManager {
     this.apiHandler.nodeManager = this;
 
     this.handleProcessExit();
+    this.handleOperatorInput();
   }
 
   async init(): Promise<void> {
@@ -206,7 +209,23 @@ export default class NodeManager {
      *
      * NT: run() is the primary job execution path. monitorMarket() is a background safeguard.
      */
+    /**
+     * Listen for operator keys only for this job cycle. Any interactive
+     * prompt (registration, the health check question) has run by now and
+     * released stdin; a prompt resets raw mode and pauses stdin, which would
+     * silently end a listener armed earlier.
+     */
+    this.operatorInput.start();
+
     await Promise.race([this.node.monitorMarket(), this.node.run()]);
+
+    /**
+     * The operator asked (with the `s` key) for a clean stop once this job
+     * was done, rather than another cycle.
+     */
+    if (this.node.shouldShutdownAfterJob()) {
+      await this.shutdown();
+    }
 
     /**
      * start
@@ -250,6 +269,8 @@ export default class NodeManager {
    */
   async clean() {
     this.exiting = true;
+
+    this.operatorInput.stop();
 
     /**
      * check if the node exists then clean the processes.
@@ -306,23 +327,41 @@ export default class NodeManager {
     this.node.exit();
   }
 
+  /** Stop the node for good and leave the process. */
+  private async shutdown() {
+    LogMonitoringRegistry.getInstance().setLoggable(true);
+
+    this.signalled = true;
+
+    if (this.exiting) return;
+    this.exiting = true;
+
+    this.operatorInput.stop();
+    this.node.exit();
+
+    await this.stop();
+    process.exit();
+  }
+
+  /**
+   * Operator keys. `s` toggles shutting down after the current job, and only
+   * counts while a real job executes (the running-job line is on screen);
+   * setup, benchmarks, queueing and the result upload ignore it. Listening
+   * starts per job cycle in `start()`, see there.
+   */
+  private handleOperatorInput() {
+    this.operatorInput.on('key', (key: string) => {
+      if (key === 's' && this.node.isRunningJob()) {
+        this.node.toggleShutdownAfterJob();
+      }
+    });
+  }
+
   /**
    * Set up handling for process exit signals
    */
   private handleProcessExit() {
-    const exitHandler = async () => {
-      LogMonitoringRegistry.getInstance().setLoggable(true);
-
-      this.signalled = true;
-
-      if (this.exiting) return;
-      this.exiting = true;
-
-      this.node.exit();
-
-      await this.stop();
-      process.exit();
-    };
+    const exitHandler = () => this.shutdown();
 
     process.on("SIGINT", exitHandler); // Handle Ctrl+C
     process.on("SIGTERM", exitHandler); // Handle termination signals

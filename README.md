@@ -83,6 +83,16 @@ Options:
   -h, --help                display help for command
 ```
 
+### Shutting down after the current job
+
+Jobs can follow each other back to back, which leaves no clean moment to take
+the machine down. While a job is running, press `s` in the node's terminal to
+toggle between the auto market loop (default) and shutting the node down once
+that job finishes. The running-job status line shows what pressing the key does
+next: `[s] shutdown after job`, or `[s] cancel shutdown after job` once armed.
+The key is ignored outside a job (setup, benchmarks, queueing) and needs an
+interactive terminal (for example `docker run -it`).
+
 ## Documentation
 
 Please [visit our documentation](https://learn.nosana.com/) for a full list of commands and examples.

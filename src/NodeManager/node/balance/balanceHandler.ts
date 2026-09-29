@@ -58,7 +58,10 @@ export class BalanceHandler {
         throw new Error(insufficentSolMessage);
       }
 
-      const spinner = ora(chalk.yellow(insufficentSolMessage)).start();
+      const spinner = ora({
+        text: chalk.yellow(insufficentSolMessage),
+        discardStdin: false,
+      }).start();
       await this.waitForSufficentSol();
       spinner.succeed();
     }

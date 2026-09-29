@@ -192,6 +192,21 @@ class NodeLog {
 
     if (
       data.class === 'BasicNode' &&
+      data.method === 'toggleShutdownAfterJob' &&
+      data.type === 'return'
+    ) {
+      this.addLog({
+        method: `${data.class}.${data.method}`,
+        job: this.job,
+        log: '',
+        timestamp: Date.now(),
+        type: 'update',
+        payload: { enabled: data.result },
+      });
+    }
+
+    if (
+      data.class === 'BasicNode' &&
       (data.method === 'restartDelay' || data.method === 'delay')
     ) {
       this.handleRestart(data);

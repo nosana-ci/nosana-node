@@ -31,6 +31,8 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
   private running: boolean = false;
+  private shutdownAfterJob = false;
+  private renderTaskManagerBar: (() => string) | undefined;
 
   private expiry: number | undefined;
   private taskManagerRunInterval: NodeJS.Timeout | undefined;
@@ -49,6 +51,16 @@ export class ConsoleLogger implements LogObserver {
 
   public update(log: NodeLogEntry, isNode: boolean = true) {
     const renderBase = `${chalk.bgGreenBright.black.bold(this.taskManagerLabel)} ${chalk.reset('')}`;
+
+    // Handled first so a toggle is never swallowed by the job's quiet window.
+    // The running-job line carries the command plate, so a flip re-renders it.
+    if (log.method === 'BasicNode.toggleShutdownAfterJob') {
+      this.shutdownAfterJob = !!log.payload?.enabled;
+      if (this.taskManagerActive && this.renderTaskManagerBar) {
+        this.spinner.text = this.renderTaskManagerBar();
+      }
+      return;
+    }
 
     if (!this.kill && log.type == 'kill-process') {
       if (this.pending) {
@@ -71,7 +83,7 @@ export class ConsoleLogger implements LogObserver {
         );
       }
 
-      this.spinner = ora(log.log).start();
+      this.spinner = ora({ text: log.log, discardStdin: false }).start();
     }
 
     if (this.kill) {
@@ -118,18 +130,20 @@ export class ConsoleLogger implements LogObserver {
 
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
+        // Command plate: what pressing the key does next, which also reads as the mode.
+        const modePlate = () => this.shutdownAfterJob
+          ? `${chalk.red('[s]')} ${chalk.red.bold('cancel')} ${chalk.red('shutdown after job')}`
+          : chalk.dim('[s] shutdown after job');
         const renderBar = (duration = 0) => isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
-          : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)}`;
+          : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;
+        this.renderTaskManagerBar = () => renderBar((Date.now() - startTime) / 1000);
 
-        this.spinner = ora(
-          renderBar(0)
-        ).start();
+        this.spinner = ora({ text: renderBar(0), discardStdin: false }).start();
 
         this.taskManagerRunInterval = setInterval(() => {
           if (this.taskManagerActive) {
-            const duration = (Date.now() - startTime) / 1000;
-            this.spinner.text = renderBar(duration);
+            this.spinner.text = this.renderTaskManagerBar!();
           } else {
             clearInterval(this.taskManagerRunInterval!);
           }
@@ -176,9 +190,10 @@ export class ConsoleLogger implements LogObserver {
       this.benchmarking = true;
       this.pending = true;
 
-      this.spinner = ora(
-        chalk.green(`${chalk.bgGreen.bold(' Checking Specs ')}`),
-      ).start();
+      this.spinner = ora({
+        text: chalk.green(`${chalk.bgGreen.bold(' Checking Specs ')}`),
+        discardStdin: false,
+      }).start();
       return;
     }
 
@@ -383,7 +398,7 @@ export class ConsoleLogger implements LogObserver {
       if (log.pending?.isPending) {
         this.pending = true;
         this.expecting = log.pending?.expecting;
-        this.spinner = ora(log.log).start();
+        this.spinner = ora({ text: log.log, discardStdin: false }).start();
       } else {
         console.log(log.log);
       }

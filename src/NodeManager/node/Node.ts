@@ -45,6 +45,9 @@ export class BasicNode {
   private provider: Provider;
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
+  private shutdownAfterJob = false;
+  /** Set by `run()` while a real job executes; the benchmark never sets it. */
+  private jobRunning = false;
 
   private sdk: Client;
   constructor(options: { [key: string]: any }) {
@@ -288,6 +291,8 @@ export class BasicNode {
           const shouldStart = await this.jobHandler.start(job);
 
           if (shouldStart) {
+            this.jobRunning = true;
+
             /**
              * Run the flow asynchronously and handle errors via a Promise.
              * This lets us run the job in the background (async) and still get an error in this main process.
@@ -300,6 +305,7 @@ export class BasicNode {
             // await this.expiryHandler.waitUntilExpired();
 
             resolvedStatus = await stopReason;
+            this.jobRunning = false;
           }
         }
 
@@ -315,6 +321,7 @@ export class BasicNode {
           resolve();
         }
       } catch (error) {
+        this.jobRunning = false;
         // Reject the Promise if any errors occur
         reject(error);
       }
@@ -416,6 +423,23 @@ export class BasicNode {
 
   public exit() {
     this.exiting = true;
+  }
+
+  /**
+   * Flip whether the node leaves the market loop once the current job
+   * finishes, instead of re-queueing for the next one.
+   */
+  public toggleShutdownAfterJob(): boolean {
+    this.shutdownAfterJob = !this.shutdownAfterJob;
+    return this.shutdownAfterJob;
+  }
+
+  public shouldShutdownAfterJob(): boolean {
+    return this.shutdownAfterJob;
+  }
+
+  public isRunningJob(): boolean {
+    return this.jobRunning;
   }
 
   public async conclude() {
