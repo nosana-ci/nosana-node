@@ -130,9 +130,10 @@ export class ConsoleLogger implements LogObserver {
 
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
-        // Command plate: the key and what it does next, which also reads as the mode.
-        const modePlate = () =>
-          chalk.dim(this.stopAfterJob ? '[s] keep looping' : '[s] stop after job');
+        // Command plate: what pressing the key does next, which also reads as the mode.
+        const modePlate = () => this.stopAfterJob
+          ? `${chalk.red('stopping after job')} ${chalk.red.bold('[s] cancel')}`
+          : chalk.dim('[s] stop after job');
         const renderBar = (duration = 0) => isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
           : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;

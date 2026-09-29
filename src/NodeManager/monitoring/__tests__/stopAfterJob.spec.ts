@@ -41,7 +41,7 @@ describe('stop after job toggle', () => {
     expect(logger.spinner.text).toContain('[s] stop after job');
 
     node.toggleStopAfterJob();
-    expect(logger.spinner.text).toContain('[s] keep looping');
+    expect(logger.spinner.text).toContain('[s] cancel');
 
     node.toggleStopAfterJob();
     expect(logger.spinner.text).toContain('[s] stop after job');

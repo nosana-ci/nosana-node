@@ -88,9 +88,8 @@ Options:
 Jobs can follow each other back to back, which leaves no clean moment to take
 the machine down. While a job is running, press `s` in the node's terminal to
 toggle between the auto market loop (default) and stopping once that job
-finishes. The running-job status line shows the key and what it will do next
-(`[s] stop after job` or `[s] keep looping`), which also tells you the current
-mode. The key is ignored outside a job (setup,
+finishes. The running-job status line shows what pressing the key does next:
+`[s] stop after job`, or `stopping after job [s] cancel` once armed. The key is ignored outside a job (setup,
 benchmarks, queueing) and needs an interactive terminal (for example
 `docker run -it`).
 
