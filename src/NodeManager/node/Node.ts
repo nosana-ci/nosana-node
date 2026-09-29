@@ -45,6 +45,9 @@ export class BasicNode {
   private provider: Provider;
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
+  private stopAfterJob = false;
+  /** Set by `run()` for as long as it holds a real job; the benchmark never sets it. */
+  private jobRunning = false;
 
   private sdk: Client;
   constructor(options: { [key: string]: any }) {
@@ -229,6 +232,7 @@ export class BasicNode {
          * register the job in the job registry
          */
         this.jobHandler.register(jobAddress, run, job);
+        this.jobRunning = true;
 
         /**
          * Check if the job is expired. If it is, quit the job;
@@ -310,11 +314,13 @@ export class BasicNode {
           await this.jobHandler.finish(run, resolvedStatus);
 
           this.jobHandler.deregister(jobAddress);
+          this.jobRunning = false;
 
           // Resolve the Promise normally
           resolve();
         }
       } catch (error) {
+        this.jobRunning = false;
         // Reject the Promise if any errors occur
         reject(error);
       }
@@ -416,6 +422,23 @@ export class BasicNode {
 
   public exit() {
     this.exiting = true;
+  }
+
+  /**
+   * Flip whether the node leaves the market loop once the current job
+   * finishes, instead of re-queueing for the next one.
+   */
+  public toggleStopAfterJob(): boolean {
+    this.stopAfterJob = !this.stopAfterJob;
+    return this.stopAfterJob;
+  }
+
+  public shouldStopAfterJob(): boolean {
+    return this.stopAfterJob;
+  }
+
+  public isRunningJob(): boolean {
+    return this.jobRunning;
   }
 
   public async conclude() {
