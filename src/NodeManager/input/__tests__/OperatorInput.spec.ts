@@ -69,6 +69,27 @@ describe('OperatorInput', () => {
     expect(onKey).not.toHaveBeenCalled();
   });
 
+  it('re-arms the terminal after another reader reset it, as prompts do', async () => {
+    const stdin = fakeStdin();
+    input = new OperatorInput(stdin as unknown as NodeJS.ReadStream);
+    const onKey = vi.fn();
+    input.on('key', onKey);
+    input.start();
+    input.stop();
+
+    // What a finished inquirer/readline prompt leaves behind.
+    stdin.setRawMode(false);
+    stdin.pause();
+    stdin.setRawMode.mockClear();
+
+    input.start();
+    stdin.write('s');
+    await flush();
+
+    expect(stdin.setRawMode).toHaveBeenCalledWith(true);
+    expect(onKey).toHaveBeenCalledWith('s');
+  });
+
   it('hands the terminal back on stop', async () => {
     const stdin = fakeStdin();
     input = new OperatorInput(stdin as unknown as NodeJS.ReadStream);

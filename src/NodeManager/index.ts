@@ -209,6 +209,14 @@ export default class NodeManager {
      *
      * NT: run() is the primary job execution path. monitorMarket() is a background safeguard.
      */
+    /**
+     * Listen for operator keys only for this job cycle. Any interactive
+     * prompt (registration, the health check question) has run by now and
+     * released stdin; a prompt resets raw mode and pauses stdin, which would
+     * silently end a listener armed earlier.
+     */
+    this.operatorInput.start();
+
     await Promise.race([this.node.monitorMarket(), this.node.run()]);
 
     /**
@@ -261,6 +269,8 @@ export default class NodeManager {
    */
   async clean() {
     this.exiting = true;
+
+    this.operatorInput.stop();
 
     /**
      * check if the node exists then clean the processes.
@@ -336,7 +346,8 @@ export default class NodeManager {
   /**
    * Operator keys. `s` toggles shutting down after the current job, and only
    * counts while a real job executes (the running-job line is on screen);
-   * setup, benchmarks, queueing and the result upload ignore it.
+   * setup, benchmarks, queueing and the result upload ignore it. Listening
+   * starts per job cycle in `start()`, see there.
    */
   private handleOperatorInput() {
     this.operatorInput.on('key', (key: string) => {
@@ -344,7 +355,6 @@ export default class NodeManager {
         this.node.toggleShutdownAfterJob();
       }
     });
-    this.operatorInput.start();
   }
 
   /**
