@@ -45,7 +45,7 @@ export class BasicNode {
   private provider: Provider;
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
-  private stopAfterJob = false;
+  private shutdownAfterJob = false;
   /** Set by `run()` while a real job executes; the benchmark never sets it. */
   private jobRunning = false;
 
@@ -429,13 +429,13 @@ export class BasicNode {
    * Flip whether the node leaves the market loop once the current job
    * finishes, instead of re-queueing for the next one.
    */
-  public toggleStopAfterJob(): boolean {
-    this.stopAfterJob = !this.stopAfterJob;
-    return this.stopAfterJob;
+  public toggleShutdownAfterJob(): boolean {
+    this.shutdownAfterJob = !this.shutdownAfterJob;
+    return this.shutdownAfterJob;
   }
 
-  public shouldStopAfterJob(): boolean {
-    return this.stopAfterJob;
+  public shouldShutdownAfterJob(): boolean {
+    return this.shutdownAfterJob;
   }
 
   public isRunningJob(): boolean {

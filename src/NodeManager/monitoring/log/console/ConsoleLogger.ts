@@ -31,7 +31,7 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
   private running: boolean = false;
-  private stopAfterJob = false;
+  private shutdownAfterJob = false;
   private renderTaskManagerBar: (() => string) | undefined;
 
   private expiry: number | undefined;
@@ -54,8 +54,8 @@ export class ConsoleLogger implements LogObserver {
 
     // Handled first so a toggle is never swallowed by the job's quiet window.
     // The running-job line carries the command plate, so a flip re-renders it.
-    if (log.method === 'BasicNode.toggleStopAfterJob') {
-      this.stopAfterJob = !!log.payload?.enabled;
+    if (log.method === 'BasicNode.toggleShutdownAfterJob') {
+      this.shutdownAfterJob = !!log.payload?.enabled;
       if (this.taskManagerActive && this.renderTaskManagerBar) {
         this.spinner.text = this.renderTaskManagerBar();
       }
@@ -131,9 +131,9 @@ export class ConsoleLogger implements LogObserver {
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
         // Command plate: what pressing the key does next, which also reads as the mode.
-        const modePlate = () => this.stopAfterJob
-          ? `${chalk.red('stopping after job')} ${chalk.red.bold('[s] cancel')}`
-          : chalk.dim('[s] stop after job');
+        const modePlate = () => this.shutdownAfterJob
+          ? `${chalk.red.bold('[s] cancel')} ${chalk.red('shutdown after job')}`
+          : chalk.dim('[s] shutdown after job');
         const renderBar = (duration = 0) => isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
           : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;

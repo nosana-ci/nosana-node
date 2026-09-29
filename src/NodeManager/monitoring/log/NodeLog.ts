@@ -192,7 +192,7 @@ class NodeLog {
 
     if (
       data.class === 'BasicNode' &&
-      data.method === 'toggleStopAfterJob' &&
+      data.method === 'toggleShutdownAfterJob' &&
       data.type === 'return'
     ) {
       this.addLog({

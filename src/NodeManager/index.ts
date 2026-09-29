@@ -215,7 +215,7 @@ export default class NodeManager {
      * The operator asked (with the `s` key) for a clean stop once this job
      * was done, rather than another cycle.
      */
-    if (this.node.shouldStopAfterJob()) {
+    if (this.node.shouldShutdownAfterJob()) {
       await this.shutdown();
     }
 
@@ -334,14 +334,14 @@ export default class NodeManager {
   }
 
   /**
-   * Operator keys. `s` toggles stopping after the current job, and only
+   * Operator keys. `s` toggles shutting down after the current job, and only
    * counts while a real job executes (the running-job line is on screen);
    * setup, benchmarks, queueing and the result upload ignore it.
    */
   private handleOperatorInput() {
     this.operatorInput.on('key', (key: string) => {
       if (key === 's' && this.node.isRunningJob()) {
-        this.node.toggleStopAfterJob();
+        this.node.toggleShutdownAfterJob();
       }
     });
     this.operatorInput.start();
