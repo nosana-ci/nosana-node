@@ -1,0 +1,112 @@
+import express, {
+  NextFunction,
+  RequestHandler,
+  Response,
+  Router,
+} from 'express';
+
+import { JOB_API_PATHS } from './paths.js';
+import {
+  JobApiDeps,
+  JobApiGroup,
+  JobApiGroupOptions,
+  JobApiRequest,
+  ResolveJobId,
+} from './types.js';
+import { createVerifyJobOwnerSignatureMiddleware } from './middlewares/verifyJobOwnerSignature.js';
+import {
+  getJobResultsRoute,
+  getJobDefinitionRoute,
+  postJobDefinitionRoute,
+  postServiceStopRoute,
+  getServiceUrlRoute,
+} from './routes/definitionAndResults.js';
+import {
+  getOperationsStatusHandler,
+  getOperationStatusHandler,
+  getCurrentGroupStatusHandler,
+  getGroupStatusHandler,
+  restartOperationHandler,
+  restartGroupOperationHandler,
+  stopOperationHandler,
+  stopGroupOperationHandler,
+} from './routes/operations.js';
+import { getJobStatsRoute, getJobStatsStreamRoute } from './routes/stats.js';
+import { getJobInfoRoute } from './routes/info.js';
+import {
+  postSshAuthorizeRoute,
+  getSshKeysRoute,
+  deleteSshKeyRoute,
+} from './routes/ssh.js';
+
+export const ALL_JOB_API_GROUPS: JobApiGroup[] = ['engine', 'runtime'];
+
+/** Routes that need the host's task manager and flow records. */
+function registerEngineRoutes(router: Router) {
+  router.get(JOB_API_PATHS.info, getJobInfoRoute);
+  router.get(JOB_API_PATHS.results, getJobResultsRoute);
+  router.get(JOB_API_PATHS.jobDefinition, getJobDefinitionRoute);
+  router.get(JOB_API_PATHS.ops, getOperationsStatusHandler);
+  router.get(JOB_API_PATHS.op, getOperationStatusHandler);
+  router.get(JOB_API_PATHS.currentGroup, getCurrentGroupStatusHandler);
+  router.get(JOB_API_PATHS.group, getGroupStatusHandler);
+  router.get(JOB_API_PATHS.endpoints, getServiceUrlRoute);
+
+  router.post(JOB_API_PATHS.jobDefinition, postJobDefinitionRoute);
+  router.post(JOB_API_PATHS.restartOperation, restartOperationHandler);
+  router.post(JOB_API_PATHS.restartGroup, restartGroupOperationHandler);
+  router.post(JOB_API_PATHS.stopOperation, stopOperationHandler);
+  router.post(JOB_API_PATHS.stopGroup, stopGroupOperationHandler);
+  router.post(JOB_API_PATHS.stop, postServiceStopRoute);
+}
+
+/** Routes served from the container runtime alone. */
+function registerRuntimeRoutes(router: Router) {
+  router.get(JOB_API_PATHS.stats, getJobStatsRoute);
+  router.get(JOB_API_PATHS.statsStream, getJobStatsStreamRoute);
+  router.post(JOB_API_PATHS.sshAuthorize, postSshAuthorizeRoute);
+  router.get(JOB_API_PATHS.sshKeys, getSshKeysRoute);
+  router.delete(JOB_API_PATHS.sshKeys, deleteSshKeyRoute);
+}
+
+/**
+ * The job-facing HTTP surface as a single Express handler, serving the
+ * requested route groups (default: both) behind one job-owner signature
+ * check. The job is identified by {@link ResolveJobId}; requests that don't
+ * resolve to a job fall through to the host app's other routes (`next()`).
+ */
+export function createJobApiHandler(
+  deps: JobApiDeps,
+  resolveJobId: ResolveJobId,
+  { groups = ALL_JOB_API_GROUPS }: JobApiGroupOptions = {},
+): RequestHandler {
+  const router = Router();
+
+  router.use(express.json());
+  router.use(createVerifyJobOwnerSignatureMiddleware(deps));
+  // A top-level '/job/:jobId/...' route never matched '/job/<id>//ops', but
+  // the mount strips it to '/ops'. Leave such paths to the host (its 404).
+  router.use((req, _res, next) => {
+    const rest = req.originalUrl.split('?')[0].slice(req.baseUrl.length);
+    next(rest.startsWith('//') ? 'router' : undefined);
+  });
+
+  if (groups.includes('engine')) registerEngineRoutes(router);
+  if (groups.includes('runtime')) registerRuntimeRoutes(router);
+
+  return function jobApiHandler(
+    req: JobApiRequest,
+    res: Response,
+    next: NextFunction,
+  ) {
+    const jobId = resolveJobId(req);
+
+    if (!jobId) {
+      // Not addressed to a job this host serves — let the host app handle it.
+      return next();
+    }
+
+    req.jobApi = { jobId, deps };
+    router(req, res, next);
+  } as RequestHandler;
+}

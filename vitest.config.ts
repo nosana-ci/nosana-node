@@ -5,7 +5,10 @@ export default defineConfig({
   plugins: [UnpluginTypia()],
   test: {
     // Test file patterns
-    include: ['src/**/*.{test,spec}.{js,ts}'],
+    include: [
+      'src/**/*.{test,spec}.{js,ts}',
+      'packages/*/src/**/*.{test,spec}.{js,ts}',
+    ],
     exclude: ['node_modules', 'dist', 'build'],
 
     // Environment
@@ -15,9 +18,10 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov', 'json'],
-      include: ['src/**/*.ts'],
+      include: ['src/**/*.ts', 'packages/*/src/**/*.ts'],
       exclude: [
         'src/**/*.{test,spec}.{js,ts}',
+        'packages/*/src/**/__tests__/**',
         'src/types/**',
         'src/api/schema.d.ts',
       ],

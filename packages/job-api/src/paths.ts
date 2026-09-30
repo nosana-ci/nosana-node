@@ -1,0 +1,52 @@
+/**
+ * The job API's public surface. Paths are relative to where the host mounts
+ * the handler: the node serves them under `/job/<jobAddress>`.
+ */
+export const JOB_API_PATHS = {
+  /** GET — SSE stream of the redacted flow state + operations status. */
+  info: '/info',
+  /** GET — the final flow state, once the job is `waiting-for-result`. */
+  results: '/results',
+  /** GET the resolved definition / POST the definition (api-listen jobs). */
+  jobDefinition: '/job-definition',
+  /** GET — all operation statuses. */
+  ops: '/ops',
+  /** GET — one operation's status. */
+  op: '/ops/:opId',
+  /** GET — the current group's operation statuses. */
+  currentGroup: '/group/current',
+  /** GET — a group's operation statuses. */
+  group: '/group/:group',
+  /** POST — restart / stop a group's operations. */
+  restartGroup: '/group/:group/restart',
+  stopGroup: '/group/:group/stop',
+  /** POST — restart / stop one operation. */
+  restartOperation: '/group/:group/operation/:opId/restart',
+  stopOperation: '/group/:group/operation/:opId/stop',
+  /** GET — exposed service URLs + tunnel status. */
+  endpoints: '/endpoints',
+  /** GET — sampled stats (query: interval, start, end). */
+  stats: '/stats',
+  /** GET — SSE stream of stats (query: interval). */
+  statsStream: '/stats/stream',
+  /** POST — stop the job. */
+  stop: '/stop',
+  /** POST — authorize an SSH key (body: sshPublicKey, optional expiresAt). */
+  sshAuthorize: '/ssh/authorize',
+  /** GET the job's SSH keys / DELETE one (body: sshPublicKey). */
+  sshKeys: '/ssh/keys',
+} as const;
+
+/** WS message paths (the `{path, header, body}` subscribe protocol). */
+export const JOB_API_WS_PATHS = {
+  /** Host log stream (the node log). */
+  log: '/log',
+  /** Task (container) log stream, filterable by group/op/type. */
+  flowLog: '/flog',
+  /** Job state stream (job owner only). */
+  status: '/status',
+  /** Interactive shell in a job container, authorized by a wallet-signed
+   * terminal grant in the body (no header). */
+  terminal: '/terminal',
+} as const;
+
