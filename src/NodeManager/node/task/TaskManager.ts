@@ -410,9 +410,10 @@ export default class TaskManager {
   public getGroupStatus: (group: string) => Record<string, string | null>;
 
   public addlog: (log: TaskLog) => void;
-  public getLogsByOp: (opid: string) => TaskLog[];
-  public getLogsByGroup: (group: string) => TaskLog[];
-  public getAllLogs: () => TaskLog[];
+  /** `limit` keeps the newest logs; the read costs the size of that window. */
+  public getLogsByOp: (opid: string, limit?: number) => TaskLog[];
+  public getLogsByGroup: (group: string, limit?: number) => TaskLog[];
+  public getAllLogs: (limit?: number) => TaskLog[];
   public subscribe: (ws: WebSocket, matcher: (log: TaskLog) => boolean) => void;
   public unsubscribe: (ws: WebSocket) => void;
 

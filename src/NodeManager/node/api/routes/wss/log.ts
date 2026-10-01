@@ -6,6 +6,13 @@ import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
 import { TaskLog } from '../../../task/TaskManager.js';
 
 /**
+ * Lines of history a client gets when it doesn't ask for a number. A service
+ * that has run for hours has more log than a viewer can use, and every line
+ * costs a frame, so the recent end is sent and the rest is left to `since`.
+ */
+const DEFAULT_REPLAY_LIMIT = 5000;
+
+/**
  * this is for log streaming, this is going to be used by the basic job poster
  * just to show that clients logs, both from the node and the container
  */
@@ -28,11 +35,16 @@ export async function wssTaskManagerLogRoute(
     group,
     opId,
     type,
+    since,
+    limit,
   }: {
     jobAddress: string;
     group?: string;
     opId?: string;
     type?: string;
+    /** Only logs written after this epoch-millisecond mark. */
+    since?: number;
+    limit?: number;
   },
 ) {
   const registry = TaskManagerRegistry.getInstance();
@@ -57,12 +69,24 @@ export async function wssTaskManagerLogRoute(
     );
   });
 
-  // Send historical logs first (optional)
-  const logs = opId
-    ? task.getLogsByOp(opId)
+  const cap =
+    typeof limit === 'number' && isFinite(limit) && limit > 0
+      ? Math.floor(limit)
+      : DEFAULT_REPLAY_LIMIT;
+
+  // Historical logs are replayed before the socket returns to the event loop,
+  // so a live line can never land among them.
+  let logs = opId
+    ? task.getLogsByOp(opId, cap)
     : group
-    ? task.getLogsByGroup(group)
-    : task.getAllLogs();
+    ? task.getLogsByGroup(group, cap)
+    : task.getAllLogs(cap);
+
+  // `cap` already took the newest lines, so this can only trim that window
+  // further — never reach past it for more.
+  if (typeof since === 'number' && isFinite(since)) {
+    logs = logs.filter((log) => log.timestamp > since);
+  }
 
   for (const log of logs) {
     try {
