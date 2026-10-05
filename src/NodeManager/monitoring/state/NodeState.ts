@@ -333,27 +333,6 @@ export class NodeState {
         }
       }
 
-      if (data.method == 'benchmark') {
-        if (data.type == 'call') {
-          this.addState('benchmark-running', { node: this.shared.node });
-        }
-
-        if (data.type == 'error') {
-          this.addState('benchmark-error', {
-            node: this.shared.node,
-            error: `${data.error}`,
-          });
-        }
-
-        if (data.type == 'return') {
-          if (data.result == true) {
-            this.addState('benchmark-passed', { node: this.shared.node });
-          } else {
-            this.addState('benchmark-failed', { node: this.shared.node });
-          }
-        }
-      }
-
       if (data.method == 'queue') {
         const market = data.arguments[0];
         this.shared.market = market;
@@ -379,6 +358,27 @@ export class NodeState {
             market,
           });
         }
+      }
+    }
+
+    /**
+     * Host-manager's verdict arrives later on the market request, so the end
+     * of the run says nothing about passing.
+     */
+    if (data.class === 'BenchmarkTaskManager' && data.method === 'start') {
+      if (data.type == 'call') {
+        this.addState('benchmark-running', { node: this.shared.node });
+      }
+
+      if (data.type == 'error') {
+        this.addState('benchmark-error', {
+          node: this.shared.node,
+          error: `${data.error}`,
+        });
+      }
+
+      if (data.type == 'return') {
+        this.addState('benchmark-finished', { node: this.shared.node });
       }
     }
 
