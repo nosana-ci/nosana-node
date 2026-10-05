@@ -30,6 +30,8 @@ export const stateClassificationMap: { [key: string]: StateCategory } = {
 
   // BENCHMARKING states
   'benchmark-running': StateCategory.BENCHMARKING,
+  'benchmark-passed': StateCategory.BENCHMARKING,
+  'benchmark-failed': StateCategory.BENCHMARKING,
 
   // HEALTHCHECK states
   'health-check-running': StateCategory.HEALTHCHECK,
