@@ -382,6 +382,12 @@ export class NodeState {
       }
     }
 
+    if (data.class === 'BenchmarkTaskManager' && data.method === 'start') {
+      this.addState(data.type == 'call' ? 'benchmark-running' : 'benchmark-finished', {
+        node: this.shared.node,
+      });
+    }
+
     if (data.class === 'MarketHandler') {
       if (data.method == 'processMarketQueuePosition') {
         if (data.type == 'return') {
