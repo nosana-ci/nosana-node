@@ -22,6 +22,7 @@ export class JobHandler {
   private id: string | undefined;
   private job: Job | undefined;
   private runSubscriptionId: number | undefined;
+  private accountPollInterval: NodeJS.Timeout | undefined;
 
   private jobExternalUtil: JobExternalUtil;
 
@@ -135,6 +136,9 @@ export class JobHandler {
     await JobRegistry.getInstance().stop(this.sdk, this.repository);
 
     this.stopListeningForAccountChanges();
+    // every cycle registers its own listeners, the previous job's must not
+    // answer for the next one
+    this.accountEmitter.removeAllListeners();
     this.clearJob();
   }
 
@@ -190,7 +194,47 @@ export class JobHandler {
     });
   }
 
+  /**
+   * The subscription alone is not enough: a websocket can drop a
+   * notification. Reading the chain on an interval keeps the node from
+   * working a job that has already ended onchain.
+   */
+  private pollForAccountChanges() {
+    const jobAddress = new PublicKey(this.jobId());
+
+    const interval = setInterval(async () => {
+      try {
+        const jobAccount =
+          await this.sdk.jobs.jobs!.account.jobAccount.fetch(jobAddress);
+
+        // stopped or replaced by the next job while the request was out
+        if (this.accountPollInterval !== interval) return;
+
+        if (jobAccount.state >= 2) {
+          this.stopPollingForAccountChanges();
+          this.finishing = true;
+          this.accountEmitter.emit('stopped', jobAccount);
+          return;
+        }
+
+        this.accountEmitter.emit('changed', jobAccount);
+      } catch {
+        // an RPC failure says nothing about the job, the next poll retries
+      }
+    }, 60000);
+
+    this.accountPollInterval = interval;
+  }
+
+  private stopPollingForAccountChanges() {
+    if (this.accountPollInterval) {
+      clearInterval(this.accountPollInterval);
+      this.accountPollInterval = undefined;
+    }
+  }
+
   private stopListeningForAccountChanges() {
+    this.stopPollingForAccountChanges();
     if (this.runSubscriptionId !== undefined) {
       this.sdk.jobs.connection!.removeProgramAccountChangeListener(
         this.runSubscriptionId,
@@ -285,6 +329,7 @@ export class JobHandler {
     }
 
     this.listenForAccountChanges();
+    this.pollForAccountChanges();
 
     return true;
   }
