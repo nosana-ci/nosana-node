@@ -1,6 +1,5 @@
 import { ContainerCreateOptions } from 'dockerode';
 
-import { s3HelperImage } from '../definition/index.js';
 
 export const createHFArgs = (
   volumeName: string,
@@ -9,7 +8,8 @@ export const createHFArgs = (
     revision?: string;
     files?: string[];
   },
-  accessToken?: string | undefined,
+  accessToken: string | undefined,
+  image: string,
 ): ContainerCreateOptions => ({
   AttachStdin: false,
   AttachStdout: true,
@@ -23,7 +23,7 @@ export const createHFArgs = (
     hf.revision ?? (hf.files ? 'main' : ''),
     hf.files ? hf.files.join(',') : '',
   ],
-  Image: s3HelperImage,
+  Image: image,
   Env: accessToken ? [`HUGGING_FACE_TOKEN=${accessToken}`] : undefined,
   HostConfig: {
     Mounts: [

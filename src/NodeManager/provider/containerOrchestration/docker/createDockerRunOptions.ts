@@ -31,6 +31,7 @@ export function createDockerRunOptions(
     bind_network_to_container,
     labels,
     security,
+    pid_mode,
   }: RunContainerArgs,
   gpuOption: string,
 ): ContainerCreateOptions {
@@ -98,6 +99,7 @@ export function createDockerRunOptions(
       ...(runtime === 'SEV-SNP' ? { Runtime: runtime } : {}),
       ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
       ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
+      ...(pid_mode ? { PidMode: pid_mode } : {}),
     },
   };
 }

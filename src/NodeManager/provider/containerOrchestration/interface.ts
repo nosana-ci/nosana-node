@@ -88,6 +88,8 @@ export type RunContainerArgs = {
     capDrop?: string[];
     pidsLimit?: number;
   };
+  /** Shares the host's pid namespace with the container (`--pid=host`). */
+  pid_mode?: 'host';
   /**
    * Runs between create and start with the container handle, so files can be
    * put in place before the entrypoint runs. A failure removes the created

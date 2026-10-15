@@ -20,9 +20,10 @@ import {
   ExposedPortHealthCheck,
   RestartableHealthCheck,
 } from './ExposedPortHealthCheck.js';
-import { s3HelperImage } from '../node/resource/definition/index.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
-import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
+import {
+  applyLoggingProxyToClass,
+} from '../monitoring/proxy/loggingProxy.js';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
 import type { Container } from 'dockerode';
@@ -34,9 +35,11 @@ import {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { sshSidecarFilters, withSshSidecar } from './sshSidecar.js';
 import {
+  GROUP_LABEL,
   JOB_LABEL,
   OP_INDEX_LABEL,
   OP_LABEL,
+  SERVICE_LABEL,
 } from './containerOrchestration/labels.js';
 import {
   createJobTerminalExec,
@@ -44,9 +47,16 @@ import {
 } from './webTerminal.js';
 
 import { SshAccessError, SshAccessManager } from './SshAccessManager.js';
+import { TaskManagerRegistry } from '../node/task/TaskManagerRegistry.js';
+import { getSDK } from '../sdk/index.js';
+
+/** The port the job runtime sidecar listens on and its proxy publishes. */
+const JOB_RUNTIME_PORT = '8080';
+const JOB_RUNTIME_PREFIX = 'job-runtime-';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
+  private jobRuntimeVolumesSwept = false;
   private readonly sshAccess: SshAccessManager;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
@@ -196,6 +206,149 @@ export class Provider {
     ];
 
     return proxies;
+  }
+
+  /**
+   * Starts the job's API sidecar (packages/job-runtime) and publishes it at
+   * https://<jobId>.<frp server>. The sidecar serves the job API's runtime
+   * routes from the container runtime alone; the node's own API is unchanged.
+   *
+   * Throws on failure; the task manager treats it as best effort and the job
+   * runs on without it. Only onchain jobs get one. The job handler registers
+   * those in the task manager registry, and a market benchmark or
+   * `nosana node run` never does.
+   */
+  public async startJobRuntimeSidecar(flow: Flow): Promise<void> {
+    const { jobRuntime, frp, network } = configs();
+    if (!TaskManagerRegistry.getInstance().has(flow.id)) return;
+    // The sidecar reads everything through the runtime socket.
+    if (!this.sshEnabled) return;
+
+    const name = JOB_RUNTIME_PREFIX + flow.id;
+
+    if (!this.jobRuntimeVolumesSwept) {
+      await this.removeOrphanedJobRuntimeVolumes();
+      this.jobRuntimeVolumesSwept = true;
+    }
+
+    // A resumed flow may find the previous run's pair; the names must be
+    // free before they are created again. The volume is kept.
+    await this.removeJobRuntimeContainers(name);
+
+    // Never pulled: the op loop waits on this call, and a registry round
+    // trip must not hold it. A node without the image skips the sidecar.
+    if (!(await this.containerOrchestration.hasImage(jobRuntime.containerImage))) return;
+    this.resourceManager.images.setImage(jobRuntime.containerImage);
+
+    // The same socket path as the SSH sidecar (see withSshSidecar).
+    const socketDest =
+      this.containerOrchestration.name === 'podman'
+        ? '/run/podman/podman.sock'
+        : '/var/run/docker.sock';
+    const sdk = getSDK();
+    const rpc = sdk.solana.connection?.rpcEndpoint;
+
+    await this.containerOrchestration.runFlowContainer(jobRuntime.containerImage, {
+      name,
+      // GPU stats need the device; a job without GPU ops (on a node that
+      // may have no GPU driver) gets a sidecar without one.
+      ...(jobUsesGpu(flow) ? { gpu: true } : {}),
+      pid_mode: 'host',
+      networks: { NOSANA_GATEWAY: {} },
+      aliases: [name],
+      restart_policy: 'on-failure',
+      env: {
+        JOB_ADDRESS: flow.id,
+        NOSANA_NETWORK: network,
+        ...(rpc ? { SOLANA_RPC: rpc } : {}),
+        NODE_ADDRESS: sdk.solana.wallet.publicKey.toString(),
+        DOCKER_SOCKET: socketDest,
+        JOB_RUNTIME_PORT,
+      },
+      volumes: [
+        {
+          type: 'bind',
+          name: await this.resolveHostSocketPath(),
+          dest: socketDest,
+          readonly: true,
+        },
+        { name, dest: '/nosana-job-runtime' },
+      ],
+      labels: {
+        [JOB_LABEL]: flow.id,
+        [SERVICE_LABEL]: 'job-runtime',
+      },
+      security: {
+        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+      },
+    });
+
+    await this.containerOrchestration.pullImage(this.frpcImage);
+    this.resourceManager.images.setImage(this.frpcImage);
+
+    await this.containerOrchestration.runFlowContainer(this.frpcImage, {
+      ...this.generateFrpcContainerConfig(
+        name,
+        { NOSANA_GATEWAY: {} },
+        flow,
+        [
+          {
+            name,
+            localIp: name,
+            localPorts: JOB_RUNTIME_PORT,
+            customDomain: `${flow.id}.${frp.serverAddr}`,
+          },
+        ],
+        false,
+        undefined,
+      ),
+      restart_policy: 'on-failure',
+      labels: {
+        [JOB_LABEL]: flow.id,
+        [SERVICE_LABEL]: 'job-runtime-frpc',
+      },
+    });
+  }
+
+  /**
+   * Removes the job's API sidecar, its proxy and its volume. Throws on
+   * failure; a container that will not go stays tracked for the next resync.
+   */
+  public async stopJobRuntimeSidecar(flowId: string): Promise<void> {
+    if (!TaskManagerRegistry.getInstance().has(flowId)) return;
+
+    const name = JOB_RUNTIME_PREFIX + flowId;
+    await this.removeJobRuntimeContainers(name);
+    await this.containerOrchestration.deleteVolume(name);
+  }
+
+  /** Removes the sidecar and its proxy by name; one already gone is fine. */
+  private async removeJobRuntimeContainers(name: string): Promise<void> {
+    await Promise.all(
+      [`frpc-${name}`, name].map((container) =>
+        this.containerOrchestration.stopAndDeleteContainer(container),
+      ),
+    );
+  }
+
+  /**
+   * Removes job-runtime-<jobId> volumes left by a job whose stop never ran (the
+   * node died mid-job). The volume resync does not know them, and a reaped
+   * sidecar container leaves its named volume behind. Runs once, on the first
+   * sidecar start after boot. A job still registered keeps its volume, and a
+   * volume still in use fails to delete and is kept for the next boot.
+   */
+  private async removeOrphanedJobRuntimeVolumes(): Promise<void> {
+    const registry = TaskManagerRegistry.getInstance();
+    for (const { Name } of await this.containerOrchestration.listVolumes()) {
+      if (!Name?.startsWith(JOB_RUNTIME_PREFIX)) continue;
+      if (registry.has(Name.slice(JOB_RUNTIME_PREFIX.length))) continue;
+      try {
+        await this.containerOrchestration.deleteVolume(Name);
+      } catch {
+        // In use or already gone.
+      }
+    }
   }
 
   /**
@@ -451,12 +604,13 @@ export class Provider {
         }
 
         if (op.args.resources) {
+          const resourceManagerImage = configs().resourceManager.containerImage;
           await this.containerOrchestration.pullImage(
-            s3HelperImage,
+            resourceManagerImage,
             undefined,
             controller,
           );
-          this.resourceManager.images.setImage(s3HelperImage);
+          this.resourceManager.images.setImage(resourceManagerImage);
 
           // transformCollections has already resolved any SpreadMarker objects by this point
           const resourceVolumes = await this.resourceManager.getResourceVolumes(
@@ -492,6 +646,7 @@ export class Provider {
           labels: {
             [JOB_LABEL]: flow.id,
             [OP_LABEL]: op.id,
+            [GROUP_LABEL]: op.execution?.group ?? op.id,
             [OP_INDEX_LABEL]: index.toString(),
           },
         };
@@ -886,6 +1041,15 @@ function getEntrypoint(arg: OperationArgsMap['container/run'], flow: Flow) {
     !flow.jobDefinition.global.entrypoint
     ? arg.entrypoint
     : flow.jobDefinition.global.entrypoint;
+}
+
+/** Whether any of the job's container ops runs with a GPU. */
+function jobUsesGpu(flow: Flow): boolean {
+  return (flow.jobDefinition.ops ?? []).some(
+    (op) =>
+      op.type === 'container/run' &&
+      !!getGpu(op.args as OperationArgsMap['container/run'], flow),
+  );
 }
 
 function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {

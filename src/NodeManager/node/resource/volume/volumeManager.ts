@@ -20,7 +20,8 @@ import { ProgressBarReporter } from '../../utils/progressBarReporter.js';
 import { createResourceName } from '../helpers/createResourceName.js';
 import { hasDockerVolume } from '../helpers/hasDockerVolume.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';
-import { nosanaBucket, s3HelperImage } from '../definition/index.js';
+import { configs } from '../../../configs/configs.js';
+import { nosanaBucket } from '../definition/index.js';
 import { convertFromBytes } from '../../utils/convertFromBytes.js';
 import { createHFArgs } from '../helpers/createHFArgs.js';
 import { createS3Args } from '../helpers/createS3Args.js';
@@ -151,12 +152,13 @@ export class VolumeManager {
     this.fetched = true;
     this.market_required_volumes = remoteResources;
 
+    const resourceManagerImage = configs().resourceManager.containerImage;
     const hasResourceManagerImage = await this.containerOrchestration.hasImage(
-      s3HelperImage,
+      resourceManagerImage,
     );
 
     if (!hasResourceManagerImage) {
-      await this.containerOrchestration.pullImage(s3HelperImage);
+      await this.containerOrchestration.pullImage(resourceManagerImage);
     }
 
     const controller = new AbortController();
@@ -285,6 +287,8 @@ export class VolumeManager {
       });
     }
 
+    const resourceManagerImage = configs().resourceManager.containerImage;
+
     switch (resource.type) {
       case 'S3':
         const s3Resource = resource as S3Resource;
@@ -298,6 +302,7 @@ export class VolumeManager {
                 bucket: (s3Resource as S3WithBucket).bucket,
               },
               s3Resource.IAM,
+              resourceManagerImage,
             );
 
             await this.runResourceManagerContainer(
@@ -314,6 +319,7 @@ export class VolumeManager {
                 volumeName,
                 { url: bucket.url, files: bucket.files },
                 s3Resource.IAM,
+                resourceManagerImage,
               );
               await this.runResourceManagerContainer(
                 volumeName,
@@ -343,6 +349,7 @@ export class VolumeManager {
             volumeName,
             { repo, revision, files: hfFiles },
             accessToken,
+            resourceManagerImage,
           );
 
           await this.runResourceManagerContainer(
@@ -361,7 +368,7 @@ export class VolumeManager {
       case 'Ollama':
         try {
           const { model } = resource as OllamaResource;
-          const args = createOllamaArgs(volumeName, model);
+          const args = createOllamaArgs(volumeName, model, resourceManagerImage);
 
           await this.runResourceManagerContainer(
             volumeName,

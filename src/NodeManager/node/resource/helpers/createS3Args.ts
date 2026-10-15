@@ -1,7 +1,7 @@
 import { ContainerCreateOptions } from 'dockerode';
 import { S3Auth } from '@nosana/sdk/dist/types/resources';
 
-import { nosanaBucket, s3HelperImage } from '../definition/index.js';
+import { nosanaBucket } from '../definition/index.js';
 
 export const createS3Args = (
   volumeName: string,
@@ -11,6 +11,7 @@ export const createS3Args = (
     bucket?: string;
   },
   s3Auth: S3Auth | undefined,
+  image: string,
 ): ContainerCreateOptions => ({
   AttachStdin: false,
   AttachStdout: true,
@@ -23,7 +24,7 @@ export const createS3Args = (
     s3.url.replace('s3://nos-ai-models-qllsn32u', nosanaBucket),
     s3.files ? s3.files.join(',') : '',
   ],
-  Image: s3HelperImage,
+  Image: image,
   Env: s3Auth
     ? [
         s3.bucket ? `BUCKET=${s3.bucket}` : '',

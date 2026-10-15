@@ -160,6 +160,23 @@ export type GlobalStore = {
 
 export type Status = (typeof Statuses)[keyof typeof Statuses];
 
+/**
+ * The job runtime sidecar is best effort: its failure is reported off the
+ * node (the provider's logging proxy has the entry too) and the job runs on.
+ */
+function reportJobRuntimeSidecarFailure(
+  stage: 'start' | 'stop',
+  error: unknown,
+): void {
+  const failure = error instanceof Error ? error : new Error(String(error));
+  void reportError({
+    error_type: stage === 'start' ? 'jobRuntimeSidecarStart' : 'jobRuntimeSidecarStop',
+    error_name: failure.name,
+    error_message: failure.message,
+    error_stack: failure.stack ?? '',
+  });
+}
+
 export default class TaskManager {
   /**
    * All operations defined in the Job Definition (JD).
@@ -570,6 +587,12 @@ export default class TaskManager {
           this.operationStatus.set(op, OperationProgressStatuses.PENDING),
         );
 
+        // Best effort. After the ops are pending, so a stop that lands during
+        // it marks them stopped and the loop skips them.
+        await this.provider
+          .startJobRuntimeSidecar(flow)
+          .catch((error) => reportJobRuntimeSidecarFailure('start', error));
+
         // Loop through execution plan, group by group
         for (const p of this.executionPlan) {
           this.currentGroup = p.group;
@@ -700,6 +723,11 @@ export default class TaskManager {
             this.provider.stopTaskManagerOperation(flow, op),
           );
         }
+        closingOperationPromises.push(
+          this.provider
+            .stopJobRuntimeSidecar(this.job)
+            .catch((error) => reportJobRuntimeSidecarFailure('stop', error)),
+        );
 
         await Promise.all(closingOperationPromises);
       }
@@ -741,6 +769,11 @@ export default class TaskManager {
           // We ignore start errors during shutdown — cleanup should proceed regardless
         }
       }
+
+      // start() normally removed it already.
+      await this.provider
+        .stopJobRuntimeSidecar(this.job)
+        .catch((error) => reportJobRuntimeSidecarFailure('stop', error));
     } finally {
       // Cleanup the lock regardless of outcome
       this.lockedOperations.delete(lockKey);

@@ -34,4 +34,18 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig?.Devices).toBeUndefined();
     expect(options.HostConfig?.Runtime).toBeUndefined();
   });
+
+  it('shares the host pid namespace when pid_mode is host', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      { name: 'test', pid_mode: 'host' },
+      'all',
+    );
+    expect(options.HostConfig?.PidMode).toBe('host');
+  });
+
+  it('sets no pid mode by default', () => {
+    const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(options.HostConfig).not.toHaveProperty('PidMode');
+  });
 });

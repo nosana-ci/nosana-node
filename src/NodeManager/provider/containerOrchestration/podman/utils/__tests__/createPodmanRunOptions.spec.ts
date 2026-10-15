@@ -16,4 +16,18 @@ describe('createPodmanRunOptions', () => {
     const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
     expect(options.devices).toEqual([]);
   });
+
+  it('shares the host pid namespace when pid_mode is host', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      { name: 'test', pid_mode: 'host' },
+      'all',
+    );
+    expect(options).toHaveProperty('pidns', { nsmode: 'host' });
+  });
+
+  it('sets no pid namespace by default', () => {
+    const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(options).not.toHaveProperty('pidns');
+  });
 });

@@ -7,6 +7,7 @@ import EventEmitter from 'events';
 import { SSH_SIDECAR_KEYS_DIR, SSH_SIDECAR_SERVICE } from '../sshSidecar.js';
 import {
   JOB_LABEL,
+  GROUP_LABEL,
   OP_INDEX_LABEL,
   OP_LABEL,
   SERVICE_LABEL,
@@ -746,6 +747,7 @@ describe('Provider', () => {
         expect(workloadCall[1].labels).toStrictEqual({
           [JOB_LABEL]: TEST_FLOW_ID,
           [OP_LABEL]: TEST_OP_ID,
+          [GROUP_LABEL]: TEST_OP_ID,
           [OP_INDEX_LABEL]: '0',
         });
       });
