@@ -128,7 +128,7 @@ export function createJobRuntimeWsConnectionHandler(
   const status = wssStatusRoute(deps);
 
   return (ws: WebSocket) => {
-    let keepAliveInterval: NodeJS.Timeout;
+    let keepAliveInterval: NodeJS.Timeout | undefined;
     let terminalActive = false;
 
     ws.on('message', async (message) => {
@@ -140,7 +140,9 @@ export function createJobRuntimeWsConnectionHandler(
       try {
         const { path, header, body } = JSON.parse(message.toString());
 
-        keepAliveInterval = setInterval(() => {
+        // One per connection: a client sending many frames must not leave
+        // an interval behind for each.
+        keepAliveInterval ??= setInterval(() => {
           ws.ping();
         }, 30000);
 

@@ -87,6 +87,8 @@ export type RunContainerArgs = {
   security?: {
     capDrop?: string[];
     pidsLimit?: number;
+    /** Keeps the container's processes from gaining privileges (setuid etc.). */
+    noNewPrivileges?: boolean;
   };
   /** Shares the host's pid namespace with the container (`--pid=host`). */
   pid_mode?: 'host';

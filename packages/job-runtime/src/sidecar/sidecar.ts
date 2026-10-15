@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import Docker from 'dockerode';
 
 import type { JobRuntimeDeps } from '../types.js';
-import { createSidecarChain, SidecarNetwork } from './chain.js';
+import { createSidecarChain, servesOneJob, SidecarNetwork } from './chain.js';
 import { createGpuSampler } from './gpuSampler.js';
 import { JobRuntimeServer } from './JobRuntimeServer.js';
 import { RuntimeFlowStore } from './RuntimeFlowStore.js';
@@ -77,8 +77,10 @@ export function createSidecar(
         reconciling = false;
       });
   };
+  const chain = createSidecarChain(config.network, config.rpcUrl);
   const deps: JobRuntimeDeps = {
-    ...createSidecarChain(config.network, config.rpcUrl),
+    auth: chain.auth,
+    chainJobs: servesOneJob(config.jobAddress, chain.chainJobs),
     flows: new RuntimeFlowStore(config.jobAddress, () => view.getStatus()),
     tasks: runtimeTaskSource(config.jobAddress, view),
     events: new EventEmitter(),

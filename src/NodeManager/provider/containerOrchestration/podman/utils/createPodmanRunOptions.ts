@@ -107,6 +107,7 @@ export function createPodmanRunOptions(
     ...(security?.pidsLimit
       ? { resource_limits: { pids: { limit: security.pidsLimit } } }
       : {}),
+    ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
     ...(pid_mode ? { pidns: { nsmode: pid_mode } } : {}),
   };
 }

@@ -17,6 +17,22 @@ export type SidecarNetwork = 'mainnet' | 'devnet';
  */
 const JOB_LOOKUP_TTL_MS = 30_000;
 
+/**
+ * A resolver that knows one job: any other address is "not found" without a
+ * lookup. The sidecar serves one job, and the owner check runs before auth,
+ * so this keeps an unauthenticated client from driving RPC calls (or the
+ * lookup cache) with addresses of its choosing.
+ */
+export function servesOneJob(
+  jobAddress: string,
+  jobs: JobChainResolver,
+): JobChainResolver {
+  return {
+    get: (address) =>
+      address === jobAddress ? jobs.get(address) : Promise.resolve(null),
+  };
+}
+
 /** A resolver that answers from its last lookup of a job for the TTL. A
  * lookup that fails or finds no job is not kept. */
 export function cacheJobLookups(

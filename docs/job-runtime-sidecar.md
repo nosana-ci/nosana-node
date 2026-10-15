@@ -149,9 +149,19 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
 - **The image must be on the node already.** The node does not pull
   `JOB_RUNTIME_IMAGE`; build or pull it on the host (`docker pull` or the build
   below). Without it the node skips the sidecar silently.
-- **The sidecar holds the runtime socket** (mounted read-only, but the API
-  behind it is the full runtime API) and sits on `NOSANA_GATEWAY` next to the
-  job's containers. All of its routes are authenticated.
+- **The sidecar holds the runtime socket.** The `ro` on the bind protects the
+  socket file, not the API behind it, which is the full runtime API (the
+  terminal is an exec, SSH key writes are archive puts), so a compromised
+  sidecar is root on the host, the same as the node itself. What limits that:
+  every route checks the owner's signature first; the only onchain lookup an
+  unauthenticated client can trigger is the sidecar's own job (cached 30 s;
+  any other address is refused without a lookup); WS frames are capped at
+  1 MiB; the container runs with every capability dropped,
+  `no-new-privileges` and a pid limit. It also shares the host pid namespace
+  (to map GPU processes to containers) and the GPU. Not done, and worth a
+  look before the sidecar reaches production: a socket proxy that allows only
+  the calls the sidecar makes, a non-root user in the image, and a way to
+  attribute GPU processes without the host pid namespace.
 - **No end-of-job signal from the node.** The sidecar's flow status is `init`
   until it sees a job container and `running` from then on. It never reports
   a final status, because the node removes the sidecar when the job ends.

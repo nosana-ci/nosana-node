@@ -136,7 +136,7 @@ describe('Provider job runtime sidecar', () => {
             'com.nosana.job': TEST_JOB,
             'com.nosana.service': 'job-runtime',
           },
-          security: { capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'] },
+          security: { capDrop: ['ALL'], noNewPrivileges: true, pidsLimit: 256 },
         },
       );
       // Tracked like any job container, so a resync reaps it.

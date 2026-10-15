@@ -278,8 +278,15 @@ export class Provider {
         [JOB_LABEL]: flow.id,
         [SERVICE_LABEL]: 'job-runtime',
       },
+      // The socket makes a compromised sidecar root on the host whatever
+      // runs inside it, so the container itself gets nothing it does not
+      // need: no capabilities (the API, nvidia-smi and /proc need none), no
+      // privilege escalation, and a pid budget that fits node plus its
+      // nvidia-smi spawns.
       security: {
-        capDrop: ['AUDIT_WRITE', 'MKNOD', 'NET_RAW'],
+        capDrop: ['ALL'],
+        noNewPrivileges: true,
+        pidsLimit: 256,
       },
     });
 

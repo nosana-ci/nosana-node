@@ -48,4 +48,16 @@ describe('createDockerRunOptions', () => {
     const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
     expect(options.HostConfig).not.toHaveProperty('PidMode');
   });
+
+  it('sets no-new-privileges when asked', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      { name: 'test', security: { noNewPrivileges: true } },
+      'all',
+    );
+    expect(options.HostConfig?.SecurityOpt).toEqual(['no-new-privileges']);
+    expect(
+      createDockerRunOptions('ubuntu', { name: 'test' }, 'all').HostConfig,
+    ).not.toHaveProperty('SecurityOpt');
+  });
 });

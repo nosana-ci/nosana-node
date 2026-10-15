@@ -13,7 +13,9 @@ class KeyWallet {
 
 vi.mock('@nosana/sdk', () => ({ Client, KeyWallet }));
 
-const { cacheJobLookups, createSidecarChain } = await import('../chain.js');
+const { cacheJobLookups, createSidecarChain, servesOneJob } = await import(
+  '../chain.js'
+);
 
 describe('createSidecarChain', () => {
   it('builds an SDK client with a throwaway wallet on the given RPC', async () => {
@@ -90,5 +92,18 @@ describe('cacheJobLookups', () => {
     expect((await cached.get('a'))?.node).toBe('a');
     expect((await cached.get('b'))?.node).toBe('b');
     expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('servesOneJob', () => {
+  it('looks up its own job and answers not found for any other, without a lookup', async () => {
+    const job = { project: 'owner', timeout: 60, node: 'node' };
+    const get = vi.fn(async () => job);
+    const one = servesOneJob('mine', { get });
+
+    expect(await one.get('mine')).toBe(job);
+    expect(await one.get('other')).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('mine');
   });
 });

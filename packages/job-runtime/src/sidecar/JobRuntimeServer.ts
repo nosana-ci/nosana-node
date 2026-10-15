@@ -11,6 +11,13 @@ import { createJobRuntimeWsConnectionHandler } from '../wsHandler.js';
 const RUNTIME_ONLY: JobRuntimeGroupOptions = { groups: ['runtime'] };
 
 /**
+ * The largest WS frame accepted, before any auth. Subscribe messages are a
+ * few hundred bytes and terminal input is keystrokes or a paste; `ws`'s
+ * default of 100 MiB would let anyone make the sidecar buffer that much.
+ */
+const WS_MAX_PAYLOAD = 1024 * 1024;
+
+/**
  * The sidecar's HTTP + WS server for its one job, serving the runtime route
  * group only. The same paths are served twice so a client can use either
  * base: flat at `/` and under `/job/<jobAddress>` like the node. A
@@ -23,7 +30,10 @@ const RUNTIME_ONLY: JobRuntimeGroupOptions = { groups: ['runtime'] };
 export class JobRuntimeServer {
   readonly app = express();
   readonly server: Server;
-  private readonly wss = new WebSocket.Server({ noServer: true });
+  private readonly wss = new WebSocket.Server({
+    noServer: true,
+    maxPayload: WS_MAX_PAYLOAD,
+  });
 
   constructor(
     private readonly deps: JobRuntimeDeps,

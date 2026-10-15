@@ -30,4 +30,16 @@ describe('createPodmanRunOptions', () => {
     const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
     expect(options).not.toHaveProperty('pidns');
   });
+
+  it('sets no_new_privileges when asked', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      { name: 'test', security: { noNewPrivileges: true } },
+      'all',
+    );
+    expect(options).toHaveProperty('no_new_privileges', true);
+    expect(
+      createPodmanRunOptions('ubuntu', { name: 'test' }, 'all'),
+    ).not.toHaveProperty('no_new_privileges');
+  });
 });
