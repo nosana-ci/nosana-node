@@ -22,13 +22,11 @@ describe('createSidecarTerminal', () => {
       rows: 0,
     });
 
-    expect(docker.listContainers).toHaveBeenCalledWith({
-      all: false,
-      filters: {
-        label: [`com.nosana.job=${JOB}`, 'com.nosana.op=op-a'],
-        status: ['running'],
-      },
-    });
+    // Running containers only: no `all`.
+    expect(docker.listContainersByLabels).toHaveBeenCalledWith([
+      `com.nosana.job=${JOB}`,
+      'com.nosana.op=op-a',
+    ]);
     expect(docker.getContainer('c1').exec).toHaveBeenCalledWith(
       expect.objectContaining({ Tty: true, AttachStdin: true }),
     );
@@ -46,13 +44,10 @@ describe('createSidecarTerminal', () => {
 
     state.listing = [opListing('c1', 'op-a'), opListing('c2', 'op-b')];
     await expect(terminal(JOB, {})).rejects.toThrow('specify an operation');
-    expect(docker.listContainers).toHaveBeenLastCalledWith({
-      all: false,
-      filters: {
-        label: [`com.nosana.job=${JOB}`, 'com.nosana.op'],
-        status: ['running'],
-      },
-    });
+    expect(docker.listContainersByLabels).toHaveBeenLastCalledWith([
+      `com.nosana.job=${JOB}`,
+      'com.nosana.op',
+    ]);
 
     await expect(terminal(JOB, { op: 'a b' })).rejects.toThrow(
       'Invalid operation selector',

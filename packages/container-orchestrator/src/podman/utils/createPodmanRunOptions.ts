@@ -1,6 +1,6 @@
 import type { RestartPolicy } from '@nosana/sdk';
 
-import { ifStringCastToArray } from '../../../../utils/utils.js';
+import { ifStringCastToArray } from '../../utils/ifStringCastToArray.js';
 
 import type { RunContainerArgs } from '../../interface.js';
 

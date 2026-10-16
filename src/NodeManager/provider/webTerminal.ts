@@ -1,12 +1,12 @@
 import type { Duplex } from 'stream';
 import type { Container, Exec } from 'dockerode';
 
-import type { ContainerOrchestrationInterface } from './containerOrchestration/interface.js';
+import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import {
   JOB_LABEL,
   OP_LABEL,
   isSafeIdentifier,
-} from './containerOrchestration/labels.js';
+} from '@nosana/container-orchestrator';
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;

@@ -1,40 +1,30 @@
 import { Container } from 'dockerode';
-import type { NodeRepository } from '../../../repository/NodeRepository.js';
-import { ReturnedStatus } from '../../types.js';
+import type { OrchestrationHooks } from '../hooks.js';
+import { ReturnedStatus } from '../types.js';
 import { DockerContainerOrchestration } from '../docker/index.js';
 import { RunContainerArgs } from '../interface.js';
 import { createPodmanRunOptions } from './utils/createPodmanRunOptions.js';
 import { fetch, Agent, RequestInit, Response } from 'undici';
-import { liveAbortSignal } from '../../../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+
+const LIBPOD_API = 'http://localhost/v4.5.0/libpod';
 
 export class PodmanContainerOrchestration extends DockerContainerOrchestration {
-  private api: string;
+  private dispatcher: Agent;
   public name: string = 'podman';
 
   constructor(
-    server: string,
+    socketPath: string,
     gpu: string,
     teeRuntime?: string,
-    repository?: NodeRepository,
+    hooks: OrchestrationHooks = {},
   ) {
-    super(server, gpu, teeRuntime, repository);
-    if (this.protocol === 'socket') {
-      this.api = `http://localhost/v4.5.0/libpod`;
-    } else {
-      this.api = `${this.protocol}://${this.host}:${this.port}/v4.5.0/libpod`;
-    }
+    super(socketPath, gpu, teeRuntime, hooks);
+    this.dispatcher = new Agent({ connect: { socketPath } });
   }
 
   async libPodAPICall(path: string, options: RequestInit): Promise<Response> {
-    if (this.protocol === 'socket') {
-      options.dispatcher = new Agent({
-        connect: {
-          socketPath: this.host,
-        },
-      });
-    }
-
-    return fetch(`${this.api}${path}`, options);
+    return fetch(`${LIBPOD_API}${path}`, { ...options, dispatcher: this.dispatcher });
   }
 
   async createNetwork(

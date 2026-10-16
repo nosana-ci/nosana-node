@@ -8,6 +8,9 @@
       "name": "@nosana/node",
       "version": "0.0.0",
       "license": "ISC",
+      "workspaces": [
+        "packages/*"
+      ],
       "dependencies": {
         "@coral-xyz/anchor": "^0.28.1-beta.1",
         "@inquirer/prompts": "^4.3.0",
@@ -1582,6 +1585,10 @@
         "node": ">= 8"
       }
     },
+    "node_modules/@nosana/container-orchestrator": {
+      "resolved": "packages/container-orchestrator",
+      "link": true
+    },
     "node_modules/@nosana/ipfs": {
       "version": "2.2.6",
       "resolved": "https://registry.npmjs.org/@nosana/ipfs/-/ipfs-2.2.6.tgz",
@@ -1608,6 +1615,10 @@
       "dependencies": {
         "base-x": "^4.0.0"
       }
+    },
+    "node_modules/@nosana/job-runtime": {
+      "resolved": "packages/job-runtime",
+      "link": true
     },
     "node_modules/@nosana/sdk": {
       "version": "0.4.87",
@@ -10214,6 +10225,14 @@
       "funding": {
         "url": "https://github.com/sponsors/sindresorhus"
       }
+    },
+    "packages/container-orchestrator": {
+      "name": "@nosana/container-orchestrator",
+      "version": "0.0.0"
+    },
+    "packages/job-runtime": {
+      "name": "@nosana/job-runtime",
+      "version": "0.0.0"
     }
   }
 }

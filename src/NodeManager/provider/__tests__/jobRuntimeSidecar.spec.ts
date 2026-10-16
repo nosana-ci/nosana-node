@@ -72,8 +72,7 @@ describe('Provider job runtime sidecar', () => {
     solana.connection = { rpcEndpoint: TEST_RPC };
     orchestration = {
       name: 'docker',
-      host: '/var/run/docker.sock',
-      getProtocol: vi.fn().mockReturnValue('socket'),
+      socketPath: '/var/run/docker.sock',
       resolveHostPath: vi.fn(async () => '/host/docker.sock'),
       stopAndDeleteContainer: vi.fn().mockResolvedValue(undefined),
       pullImage: vi.fn().mockResolvedValue(undefined),
@@ -265,14 +264,6 @@ describe('Provider job runtime sidecar', () => {
 
       expect(orchestration.stopAndDeleteContainer).not.toHaveBeenCalled();
       expect(orchestration.listVolumes).not.toHaveBeenCalled();
-      expect(orchestration.runFlowContainer).not.toHaveBeenCalled();
-    });
-
-    it('does nothing when the runtime is not reached over a socket', async () => {
-      orchestration.getProtocol.mockReturnValue('http');
-
-      await provider.startJobRuntimeSidecar(flow);
-
       expect(orchestration.runFlowContainer).not.toHaveBeenCalled();
     });
 

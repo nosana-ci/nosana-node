@@ -14,7 +14,7 @@ import {
 import { RequiredResource } from '@nosana/sdk';
 import { extractLogsAndResultsFromLogBuffer } from '../../utils/extractLogsAndResultsFromLogBuffer.js';
 import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
-import { ContainerOrchestrationInterface } from '../../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { ProgressBarReporter } from '../../utils/progressBarReporter.js';
 import { createResourceName } from '../helpers/createResourceName.js';
@@ -26,7 +26,7 @@ import { convertFromBytes } from '../../utils/convertFromBytes.js';
 import { createHFArgs } from '../helpers/createHFArgs.js';
 import { createS3Args } from '../helpers/createS3Args.js';
 import { createOllamaArgs } from '../helpers/createOllamaArgs.js';
-import { liveAbortSignal } from '../../../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '@nosana/container-orchestrator';
 import { formatTime } from '../../../utils/formatTime.js';
 
 /**

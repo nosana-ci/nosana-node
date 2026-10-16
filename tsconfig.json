@@ -21,6 +21,16 @@
     "esm": true,
     "experimentalSpecifierResolution": "node"
   },
-  "include": ["src/**/*", "package.json", "src/static/*.json"],
-  "exclude": ["src/tests", "src/**/__mocks__/**", "src/**/__tests__/**"]
+  "include": [
+    "src/**/*",
+    "packages/container-orchestrator/src/**/*",
+    "package.json",
+    "src/static/*.json"
+  ],
+  "exclude": [
+    "src/tests",
+    "src/**/__mocks__/**",
+    "src/**/__tests__/**",
+    "packages/container-orchestrator/src/**/__tests__/**"
+  ]
 }

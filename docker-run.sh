@@ -15,6 +15,7 @@ docker run -it --rm \
   -v "${HOME}"/.nosana/:/root/.nosana/ \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$(pwd)"/src:/nosana/src \
+  -v "$(pwd)"/packages:/nosana/packages \
   -v "$(pwd)"/package.json:/nosana/package.json \
   -v "$(pwd)"/tsconfig.json:/nosana/tsconfig.json \
   nosana_node:latest \

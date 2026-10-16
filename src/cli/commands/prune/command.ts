@@ -5,8 +5,8 @@ export const nodePruneCommand = new Command('prune')
   .description('Safely prune none required images and resources.')
   .addOption(
     new Option(
-      '--docker, --podman <URI>',
-      'Podman/Docker connection URI',
+      '--docker, --podman <path>',
+      'Podman/Docker socket path',
     ).default('~/.nosana/podman/podman.sock'),
   )
   .addOption(

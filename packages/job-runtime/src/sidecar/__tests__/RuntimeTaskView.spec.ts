@@ -6,7 +6,7 @@ import type { JobRuntimeDeps } from '../../types.js';
 import type { GpuSnapshot } from '../../gpu/gpuStats.js';
 import { createJobRuntimeWsConnectionHandler } from '../../wsHandler.js';
 import {
-  DockerClient,
+  ContainerRuntime,
   RuntimeTaskView,
   runtimeTaskSource,
 } from '../RuntimeTaskView.js';
@@ -28,7 +28,7 @@ function makeView(
   docker: ReturnType<typeof fakeDocker>['docker'],
   gpu?: () => Promise<GpuSnapshot | undefined>,
 ) {
-  const view = new RuntimeTaskView(docker as unknown as DockerClient, JOB, {
+  const view = new RuntimeTaskView(docker as unknown as ContainerRuntime, JOB, {
     gpu,
     discoveryIntervalMs: 60_000,
     statsIntervalMs: 20,
@@ -92,10 +92,10 @@ describe('RuntimeTaskView discovery', () => {
 
     await view.discover();
 
-    expect(docker.listContainers).toHaveBeenCalledWith({
-      all: true,
-      filters: { label: [`com.nosana.job=${JOB}`, 'com.nosana.op'] },
-    });
+    expect(docker.listContainersByLabels).toHaveBeenCalledWith(
+      [`com.nosana.job=${JOB}`, 'com.nosana.op'],
+      { all: true },
+    );
     expect(docker.getContainer).toHaveBeenCalledWith('c1');
     expect(docker.getContainer).toHaveBeenCalledWith('c2');
     await vi.waitFor(() => {
@@ -425,7 +425,7 @@ describe('RuntimeTaskView status and RuntimeFlowStore', () => {
     const { docker, state } = fakeDocker();
     state.listing = [opListing('c1', 'op-a')];
     let release!: () => void;
-    docker.listContainers.mockImplementationOnce(
+    docker.listContainersByLabels.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           release = () => resolve(state.listing);

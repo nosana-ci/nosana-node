@@ -167,6 +167,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/markets/{id}/spare-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Available spare capacity slots for a market */
+        get: operations["getMarketsByIdSpare-capacity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/markets/{id}/required-resources": {
         parameters: {
             query?: never;
@@ -466,6 +483,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["postBenchmarksMarket-thresholdsUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/benchmarks/market-thresholds/simulate-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBenchmarksMarket-thresholdsSimulate-impact"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1328,6 +1361,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/reservations/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create, renew or replay a queued reservation request (filled now, or later by signed webhook) */
+        post: operations["postReservationsRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reservations/requests/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel a reservation request and release the holds under its key */
+        delete: operations["deleteReservationsRequestsByKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reservations/requirements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List metrics usable as reservation requirements with the values nodes have (optionally only `?metrics=a,b`) */
+        get: operations["getReservationsRequirements"];
+        put?: never;
+        /** Requirement options scoped to the queued or working hosts that satisfy the given requirements (e.g. the chosen GPU) */
+        post: operations["postReservationsRequirements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reservations/gpus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List GPU models (name, VRAM) in the open markets, with host counts and the hourly price range there */
+        get: operations["getReservationsGpus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reservations/available": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dry run: queued nodes a deployment without a market could get for the requirements, across the markets it may post to */
+        post: operations["postReservationsAvailable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -1863,7 +1982,10 @@ export interface operations {
                     sft?: (string | null) | null;
                     usd_reward_per_hour?: number;
                     nos_reward_per_second?: number;
+                    max_usd_uptime_reward_per_day?: number;
                     utilization_target?: (number | null) | null;
+                    spare_utilization_percent?: ((string | number) | null) | null;
+                    spare_max_timeout_seconds?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: number;
                     job_expiration?: number;
@@ -1888,7 +2010,10 @@ export interface operations {
                     sft?: (string | null) | null;
                     usd_reward_per_hour?: number;
                     nos_reward_per_second?: number;
+                    max_usd_uptime_reward_per_day?: number;
                     utilization_target?: (number | null) | null;
+                    spare_utilization_percent?: ((string | number) | null) | null;
+                    spare_max_timeout_seconds?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: number;
                     job_expiration?: number;
@@ -1913,7 +2038,10 @@ export interface operations {
                     sft?: (string | null) | null;
                     usd_reward_per_hour?: number;
                     nos_reward_per_second?: number;
+                    max_usd_uptime_reward_per_day?: number;
                     utilization_target?: (number | null) | null;
+                    spare_utilization_percent?: ((string | number) | null) | null;
+                    spare_max_timeout_seconds?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: number;
                     job_expiration?: number;
@@ -1960,6 +2088,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    "getMarketsByIdSpare-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        slots: number;
+                        maxTimeoutSeconds: (number | null) | null;
+                    };
+                    "multipart/form-data": {
+                        slots: number;
+                        maxTimeoutSeconds: (number | null) | null;
+                    };
+                    "text/plain": {
+                        slots: number;
+                        maxTimeoutSeconds: (number | null) | null;
+                    };
+                };
             };
         };
     };
@@ -2556,6 +2716,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2571,6 +2732,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2586,6 +2748,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2625,6 +2788,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2640,6 +2804,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2655,6 +2820,7 @@ export interface operations {
                     expiry?: string;
                     internal?: boolean;
                     lifecycle?: boolean;
+                    match?: (("exact" | "minimum") | null) | null;
                     processor?: string;
                     operationId?: number;
                     group?: (string | null) | null;
@@ -2799,6 +2965,83 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    "postBenchmarksMarket-thresholdsSimulate-impact": {
+        parameters: {
+            query?: never;
+            header: {
+                authorization: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    thresholdId: number;
+                    marketAddresses: (string | null)[];
+                    jsonLogic: Record<string, never>;
+                    interval?: (string | null) | null;
+                    isOptional?: boolean;
+                    isGating?: boolean;
+                };
+                "multipart/form-data": {
+                    thresholdId: number;
+                    marketAddresses: (string | null)[];
+                    jsonLogic: Record<string, never>;
+                    interval?: (string | null) | null;
+                    isOptional?: boolean;
+                    isGating?: boolean;
+                };
+                "text/plain": {
+                    thresholdId: number;
+                    marketAddresses: (string | null)[];
+                    jsonLogic: Record<string, never>;
+                    interval?: (string | null) | null;
+                    isOptional?: boolean;
+                    isGating?: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        evaluatedNodes: number;
+                        nodes: {
+                            nodeAddress: string;
+                            marketAddress: string;
+                            assignedMarket: (string | null) | null;
+                            reason: "missingMetric" | "noRecentData" | "expired" | "belowRequirement";
+                            measured: ((number | string | boolean) | null) | null;
+                        }[];
+                    };
+                    "multipart/form-data": {
+                        evaluatedNodes: number;
+                        nodes: {
+                            nodeAddress: string;
+                            marketAddress: string;
+                            assignedMarket: (string | null) | null;
+                            reason: "missingMetric" | "noRecentData" | "expired" | "belowRequirement";
+                            measured: ((number | string | boolean) | null) | null;
+                        }[];
+                    };
+                    "text/plain": {
+                        evaluatedNodes: number;
+                        nodes: {
+                            nodeAddress: string;
+                            marketAddress: string;
+                            assignedMarket: (string | null) | null;
+                            reason: "missingMetric" | "noRecentData" | "expired" | "belowRequirement";
+                            measured: ((number | string | boolean) | null) | null;
+                        }[];
+                    };
+                };
             };
         };
     };
@@ -3061,6 +3304,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -3239,6 +3483,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -3417,6 +3662,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -3619,6 +3865,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -3797,6 +4044,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -3975,6 +4223,7 @@ export interface operations {
                         expiry?: string;
                         internal?: boolean;
                         lifecycle?: boolean;
+                        match?: (("exact" | "minimum") | null) | null;
                         processor?: string;
                         operationId?: number;
                         group?: (string | null) | null;
@@ -5728,12 +5977,15 @@ export interface operations {
             content: {
                 "application/json": {
                     address: string;
+                    authorization: string;
                 };
                 "multipart/form-data": {
                     address: string;
+                    authorization: string;
                 };
                 "text/plain": {
                     address: string;
+                    authorization: string;
                 };
             };
         };
@@ -9879,6 +10131,662 @@ export interface operations {
                     };
                     "text/plain": {
                         value: number;
+                    };
+                };
+            };
+        };
+    };
+    postReservationsRequests: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    key: string;
+                    market?: string;
+                    requirements?: Record<string, never>;
+                    count: string | number;
+                    ttlSeconds?: string | number;
+                    maxUsdPerHour?: number;
+                    maxJobPrice?: string | number;
+                };
+                "multipart/form-data": {
+                    key: string;
+                    market?: string;
+                    requirements?: Record<string, never>;
+                    count: string | number;
+                    ttlSeconds?: string | number;
+                    maxUsdPerHour?: number;
+                    maxJobPrice?: string | number;
+                };
+                "text/plain": {
+                    key: string;
+                    market?: string;
+                    requirements?: Record<string, never>;
+                    count: string | number;
+                    ttlSeconds?: string | number;
+                    maxUsdPerHour?: number;
+                    maxJobPrice?: string | number;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        key: string;
+                        /**
+                         * @default waiting
+                         * @enum {string}
+                         */
+                        status: "waiting" | "fulfilled" | "cancelled" | "expired";
+                        requested: number;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                        holdExpiresAt: ((Record<string, never> | string | number) | null) | null;
+                        expiresAt: Record<string, never> | string | number;
+                    };
+                    "multipart/form-data": {
+                        key: string;
+                        /**
+                         * @default waiting
+                         * @enum {string}
+                         */
+                        status: "waiting" | "fulfilled" | "cancelled" | "expired";
+                        requested: number;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                        holdExpiresAt: ((Record<string, never> | string | number) | null) | null;
+                        expiresAt: Record<string, never> | string | number;
+                    };
+                    "text/plain": {
+                        key: string;
+                        /**
+                         * @default waiting
+                         * @enum {string}
+                         */
+                        status: "waiting" | "fulfilled" | "cancelled" | "expired";
+                        requested: number;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                        holdExpiresAt: ((Record<string, never> | string | number) | null) | null;
+                        expiresAt: Record<string, never> | string | number;
+                    };
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    deleteReservationsRequestsByKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string;
+            };
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        key: string;
+                        /**
+                         * @default cancelled
+                         * @enum {string}
+                         */
+                        status: "cancelled" | "fulfilled" | "expired";
+                        released: number;
+                    };
+                    "multipart/form-data": {
+                        key: string;
+                        /**
+                         * @default cancelled
+                         * @enum {string}
+                         */
+                        status: "cancelled" | "fulfilled" | "expired";
+                        released: number;
+                    };
+                    "text/plain": {
+                        key: string;
+                        /**
+                         * @default cancelled
+                         * @enum {string}
+                         */
+                        status: "cancelled" | "fulfilled" | "expired";
+                        released: number;
+                    };
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getReservationsRequirements: {
+        parameters: {
+            query?: {
+                metrics?: string | string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                    "multipart/form-data": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                    "text/plain": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postReservationsRequirements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    metrics?: string[];
+                    requirements?: Record<string, never>;
+                };
+                "multipart/form-data": {
+                    metrics?: string[];
+                    requirements?: Record<string, never>;
+                };
+                "text/plain": {
+                    metrics?: string[];
+                    requirements?: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                    "multipart/form-data": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                    "text/plain": {
+                        nodes: number;
+                        metrics: {
+                            key: string;
+                            group: (string | null) | null;
+                            /**
+                             * @default integer
+                             * @enum {string}
+                             */
+                            type: "integer" | "float" | "text" | "boolean" | "json";
+                            /**
+                             * @default exact
+                             * @enum {string}
+                             */
+                            match: "exact" | "minimum";
+                            perInstance: boolean;
+                            min?: number;
+                            max?: number;
+                            values: {
+                                value: number | string | boolean;
+                                nodes: number;
+                            }[];
+                        }[];
+                    };
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getReservationsGpus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        gpus: {
+                            name: string;
+                            vramGb: number;
+                            nodes: number;
+                            available: number;
+                            working: number;
+                            markets: string[];
+                            price: ({
+                                minUsdPerHour: number;
+                                maxUsdPerHour: number;
+                            } | null) | null;
+                        }[];
+                    };
+                    "multipart/form-data": {
+                        gpus: {
+                            name: string;
+                            vramGb: number;
+                            nodes: number;
+                            available: number;
+                            working: number;
+                            markets: string[];
+                            price: ({
+                                minUsdPerHour: number;
+                                maxUsdPerHour: number;
+                            } | null) | null;
+                        }[];
+                    };
+                    "text/plain": {
+                        gpus: {
+                            name: string;
+                            vramGb: number;
+                            nodes: number;
+                            available: number;
+                            working: number;
+                            markets: string[];
+                            price: ({
+                                minUsdPerHour: number;
+                                maxUsdPerHour: number;
+                            } | null) | null;
+                        }[];
+                    };
+                };
+            };
+        };
+    };
+    postReservationsAvailable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    requirements?: Record<string, never>;
+                };
+                "multipart/form-data": {
+                    requirements?: Record<string, never>;
+                };
+                "text/plain": {
+                    requirements?: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        total: number;
+                        price: ({
+                            minUsdPerHour: number;
+                            maxUsdPerHour: number;
+                        } | null) | null;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                    };
+                    "multipart/form-data": {
+                        total: number;
+                        price: ({
+                            minUsdPerHour: number;
+                            maxUsdPerHour: number;
+                        } | null) | null;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                    };
+                    "text/plain": {
+                        total: number;
+                        price: ({
+                            minUsdPerHour: number;
+                            maxUsdPerHour: number;
+                        } | null) | null;
+                        nodes: {
+                            nodeAddress: string;
+                            market: string;
+                        }[];
+                    };
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
+                    };
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        message: string;
+                    };
+                    "multipart/form-data": {
+                        message: string;
+                    };
+                    "text/plain": {
+                        message: string;
                     };
                 };
             };

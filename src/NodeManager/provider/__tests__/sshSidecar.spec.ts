@@ -15,7 +15,7 @@ import {
   JOB_LABEL,
   OP_INDEX_LABEL,
   SERVICE_LABEL,
-} from '../containerOrchestration/labels.js';
+} from '@nosana/container-orchestrator';
 
 describe('sshSidecar', () => {
   const publicKeyA =
@@ -152,7 +152,7 @@ describe('sshSidecar', () => {
       withSshSidecar(base, {
         jobId: 'job',
         opIndex: 1,
-        runtime: { name: 'podman', host: '/run/podman/podman.sock' },
+        runtime: { name: 'podman', socketPath: '/run/podman/podman.sock' },
         prepare,
       }),
     ).toStrictEqual({
@@ -188,7 +188,7 @@ describe('sshSidecar', () => {
     const docker = withSshSidecar(base, {
       jobId: 'job',
       opIndex: 0,
-      runtime: { name: 'docker', host: '/var/run/docker.sock' },
+      runtime: { name: 'docker', socketPath: '/var/run/docker.sock' },
       prepare,
     });
     expect(docker.env?.DOCKER_HOST).toBe('unix:///var/run/docker.sock');

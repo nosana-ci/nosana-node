@@ -2,8 +2,10 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
-    "rootDir": "src",
+    "rootDir": "../..",
     "outDir": "dist",
     "declaration": false
-  }
+  },
+  "include": ["src/**/*", "../container-orchestrator/src/**/*"],
+  "exclude": ["src/**/__tests__/**", "../container-orchestrator/src/**/__tests__/**"]
 }

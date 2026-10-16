@@ -1,6 +1,7 @@
 import { DB } from '../../../NodeManager/db/index.js';
 import { ResourceManager } from '../../../NodeManager/node/resource/resourceManager.js';
-import { selectContainerOrchestrationProvider } from '../../../NodeManager/provider/containerOrchestration/selectContainerOrchestration.js';
+import { selectContainerOrchestrationProvider } from '@nosana/container-orchestrator';
+import { nodeOrchestrationHooks } from '../../../NodeManager/provider/orchestrationHooks.js';
 import { NodeRepository } from '../../../NodeManager/repository/NodeRepository.js';
 
 export * from './action.js';
@@ -17,7 +18,7 @@ export async function pruneResources(options: { [key: string]: any }) {
       options.podman,
       options.gpu,
       undefined,
-      repository,
+      nodeOrchestrationHooks(repository),
     );
 
     const resourceManager = new ResourceManager(

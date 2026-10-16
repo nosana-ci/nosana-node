@@ -7,56 +7,11 @@ import {
   VolumeInspectInfo,
   ContainerCreateOptions,
   ContainerInspectInfo,
+  ContainerInfo,
 } from 'dockerode';
 import { DockerAuth, RestartPolicy } from '@nosana/sdk';
 
-import { ReturnedStatus } from '../types.js';
-
-// export interface ContainerOrchestrationInterface {
-//   getConnection(): any;
-
-//   pullImage(image: string, authorisation?: DockerAuth): Promise<ReturnedStatus>;
-//   hasImage(image: string): Promise<boolean>;
-//   getImage(image: string): Promise<Image>;
-//   listImages(): Promise<ImageInfo[]>;
-//   deleteImage(image: string): Promise<ReturnedStatus>;
-
-//   createNetwork(name: string): Promise<ReturnedStatus>;
-//   hasNetwork(name: string): Promise<boolean>;
-//   deleteNetwork(name: string): Promise<ReturnedStatus>;
-
-//   createVolume(name?: string): Promise<ReturnedStatus<VolumeCreateResponse>>;
-//   getVolume(name: string): Promise<ReturnedStatus<Volume>>;
-//   hasVolume(name: string): Promise<boolean>;
-//   getRawVolume(name: string): Promise<Volume>;
-//   listVolumes(): Promise<VolumeInspectInfo[]>;
-//   deleteVolume(name: string): Promise<ReturnedStatus>;
-
-//   getContainersByName(names: string[]): Promise<Container[]>;
-
-//   getContainer(id: string): Promise<Container>;
-//   runContainer(
-//     args: ContainerCreateOptions,
-//     addAbortListener?: boolean,
-//   ): Promise<ReturnedStatus<Container>>;
-//   runFlowContainer(
-//     image: string,
-//     args: RunContainerArgs,
-//     addAbortListener?: boolean,
-//   ): Promise<ReturnedStatus<Container>>;
-//   stopContainer(id: string): Promise<ReturnedStatus>;
-//   stopAndDeleteContainer(id: string): Promise<ReturnedStatus>;
-//   isContainerExited(id: string): Promise<ReturnedStatus<boolean>>;
-//   doesContainerExist(id: string): Promise<ReturnedStatus<boolean>>;
-
-//   healthy(): Promise<ReturnedStatus>;
-//   check(): Promise<string>;
-
-//   healthy(): Promise<ReturnedStatus>;
-//   check(): Promise<string>;
-
-//   getProtocol(): string;
-// }
+import { ReturnedStatus } from './types.js';
 
 export type RunContainerArgs = {
   name?: string;
@@ -103,7 +58,7 @@ export type RunContainerArgs = {
 export interface ContainerOrchestrationInterface {
   teeRuntime?: string;
   name: string;
-  host: string;
+  socketPath: string;
   getConnection(): any;
 
   pullImage(
@@ -141,6 +96,13 @@ export interface ContainerOrchestrationInterface {
     labels: string[],
     options?: { all?: boolean },
   ): Promise<Container[]>;
+  /** The same selection as {@link getContainersByLabels}, as listings. */
+  listContainersByLabels(
+    labels: string[],
+    options?: { all?: boolean },
+  ): Promise<ContainerInfo[]>;
+  /** A handle on a container by id or name; no round trip. */
+  getContainer(id: string): Container;
   /**
    * The host-side path behind a path the node sees. The node may run in a
    * container with the runtime socket mounted elsewhere, and the daemon
@@ -167,7 +129,5 @@ export interface ContainerOrchestrationInterface {
   doesContainerExist(id: string): Promise<boolean>;
 
   healthy(): Promise<ReturnedStatus>;
-  check(): Promise<string>;
-
-  getProtocol(): string;
+  check(): Promise<void>;
 }

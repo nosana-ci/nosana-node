@@ -1,15 +1,15 @@
 import { DockerContainerOrchestration } from './docker/index.js';
 import { PodmanContainerOrchestration } from './podman/index.js';
 
-import type { NodeRepository } from '../../repository/NodeRepository.js';
+import type { OrchestrationHooks } from './hooks.js';
 import type { ContainerOrchestrationInterface } from './interface.js';
 
 export function selectContainerOrchestrationProvider(
   provider: string,
-  url: string,
+  socketPath: string,
   gpu: string,
   teeRuntime: string | undefined,
-  repository: NodeRepository,
+  hooks: OrchestrationHooks = {},
 ): ContainerOrchestrationInterface {
   if (provider !== 'docker' && teeRuntime === 'SEV-SNP') {
     throw new Error('Custom runtimes are only supported with the Docker provider.');
@@ -17,9 +17,9 @@ export function selectContainerOrchestrationProvider(
 
   switch (provider) {
     case 'podman':
-      return new PodmanContainerOrchestration(url, gpu, teeRuntime, repository);
+      return new PodmanContainerOrchestration(socketPath, gpu, teeRuntime, hooks);
     case 'docker':
     default:
-      return new DockerContainerOrchestration(url, gpu, teeRuntime, repository);
+      return new DockerContainerOrchestration(socketPath, gpu, teeRuntime, hooks);
   }
 }

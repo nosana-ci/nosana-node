@@ -6,12 +6,15 @@
     "nosana-node": "./dist/src/index.js"
   },
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev:start": "./docker-run.sh start --docker /var/run/docker.sock",
     "dev:run": "./docker-run.sh run --docker /var/run/docker.sock",
     "dev:podman:start": "./podman-run.sh start",
     "dev:podman:run": "./podman-run.sh run",
-    "build": "npm run prepare && tsc && cp .env ./dist/ && cp .env.prd ./dist/ && cp .env.dev ./dist/",
+    "build": "npm run prepare && tsc && node scripts/rewrite-dist-imports.mjs dist && cp .env ./dist/ && cp .env.prd ./dist/ && cp .env.dev ./dist/",
     "generate": "npm run generate:host-manager",
     "generate:host-manager": "openapi-typescript https://host-manager.k8s.dev.nos.ci/swagger/json -o ./src/NodeManager/clients/hostManager/schema.d.ts",
     "test": "APP_ENV=development DOCKER_CERT_PATH= vitest run",

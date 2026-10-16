@@ -5,7 +5,7 @@ import { BalanceHandler } from '../balance/balanceHandler.js';
 import { KeyHandler } from '../key/keyHandler.js';
 import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
 import { StakeHandler } from '../stake/StakeHandler.js';
-import { ContainerOrchestrationInterface } from '../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { askYesNoQuestion } from '../../utils/utils.js';
 export class HealthHandler {
   private address: PublicKey;

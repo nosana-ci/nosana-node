@@ -6,7 +6,7 @@ import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
 import { JobHandler } from './job/jobHandler.js';
 import { DB } from '../db/index.js';
-import { ContainerOrchestrationInterface } from '../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { Provider } from '../provider/Provider.js';
 import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
 import { isNodeOnboarded } from '../utils/utils.js';
@@ -17,7 +17,8 @@ import { KeyHandler } from './key/keyHandler.js';
 import { ExpiryHandler } from './expiry/expiryHandler.js';
 import { GridHandler } from './grid/gridHandler.js';
 import { ResourceManager } from './resource/resourceManager.js';
-import { selectContainerOrchestrationProvider } from '../provider/containerOrchestration/selectContainerOrchestration.js';
+import { selectContainerOrchestrationProvider } from '@nosana/container-orchestrator';
+import { nodeOrchestrationHooks } from '../provider/orchestrationHooks.js';
 import { RegisterHandler } from './register/index.js';
 import { BalanceHandler } from './balance/balanceHandler.js';
 import {
@@ -60,7 +61,7 @@ export class BasicNode {
       options.podman,
       options.gpu,
       options.trustedExecutionRuntime,
-      this.repository,
+      nodeOrchestrationHooks(this.repository),
     );
     this.resourceManager = new ResourceManager(
       this.containerOrchestration,
