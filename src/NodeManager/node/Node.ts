@@ -28,6 +28,7 @@ import {
 import { pollForRun } from './utils/poll.js';
 import { configs } from '../configs/configs.js';
 import { TaskManagerRegistry } from './task/TaskManagerRegistry.js';
+import { reportError } from '../monitoring/reportError.js';
 import { StopReason, StopReasons } from './task/TaskManager.js';
 
 export class BasicNode {
@@ -191,6 +192,27 @@ export class BasicNode {
   async setup(market: Market): Promise<void> {
     await this.resourceManager.resyncResourcesDB();
     await this.resourceManager.fetchMarketRequiredResources(market);
+  }
+
+  /**
+   * Best effort: on failure jobs run without the sidecar, so it is shown to the
+   * operator and reported off the node rather than stopping the node.
+   */
+  async pullJobRuntimeImage(): Promise<void> {
+    try {
+      await this.provider.pullJobRuntimeImage();
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      console.error(
+        `Failed to pull the job runtime image, jobs will run without it: ${failure.message}`,
+      );
+      void reportError({
+        error_type: 'jobRuntimeImagePull',
+        error_name: failure.name,
+        error_message: failure.message,
+        error_stack: failure.stack ?? '',
+      });
+    }
   }
 
   run(): Promise<void> {

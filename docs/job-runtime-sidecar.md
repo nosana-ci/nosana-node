@@ -81,8 +81,9 @@ Starting the sidecar is best effort. A failure is reported to the host manager
 node reports its other best-effort failures, the provider's logging proxy keeps
 the error entry, and the job runs on without the sidecar. The node skips it when:
 
-- `JOB_RUNTIME_IMAGE` is not in the local image store. The node never pulls it, so
-  a node without the image starts its ops without waiting on a registry;
+- `JOB_RUNTIME_IMAGE` is not in the local image store. The node pulls it before
+  each job loop, never at sidecar start, so a node whose pull failed starts its
+  ops without waiting on a registry;
 - the flow is not an onchain job. Only the job handler registers flows in the
   `TaskManagerRegistry`, so market benchmarks and `nosana node run` get no
   sidecar.
@@ -108,15 +109,14 @@ Build the image from the repo root:
 docker build --platform linux/amd64 -f packages/job-runtime/Dockerfile -t nosana/job-runtime:local .
 ```
 
-The node never pulls the image; it uses whatever `JOB_RUNTIME_IMAGE` names in the
-local image store. Like `FRP_SERVER_IMAGE` it is set in `.env`, currently to
-`nosana/job-runtime:local`.
-**That tag is not on a registry.** The manual `job runtime patch`, `minor` and
+The node pulls whatever `JOB_RUNTIME_IMAGE` names before each job loop (a
+cached image needs no registry call). Like `FRP_SERVER_IMAGE` it is set in
+`.env`. The manual `job runtime patch`, `minor` and
 `major` CI jobs push `nosana/job-runtime:<short sha>` and tag it with the next
 such version after the highest `vX.Y.Z` on Docker Hub. The matching bump job
-then commits that version to `.env` on the branch it ran for. If the image is removed (by
-`nosana node prune`, or by the image resync after 24 h with no job), jobs run
-without a sidecar until the image is rebuilt or pulled again.
+then commits that version to `.env` on the branch it ran for. To run a local
+build instead, set `JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds
+it cached.
 
 Run it by hand against a running job:
 
@@ -149,9 +149,6 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   seeded from the node database alone; the sidecar re-applies its changes to
   it on its next discovery pass (every 2 s). Until a later change makes one
   side the only owner, use one API per job for SSH keys.
-- **The image must be on the node already.** The node does not pull
-  `JOB_RUNTIME_IMAGE`; build or pull it on the host (`docker pull` or the build
-  below). Without it the node skips the sidecar silently.
 - **The sidecar holds the runtime socket.** The `ro` on the bind protects the
   socket file, not the API behind it, which is the full runtime API (the
   terminal is an exec, SSH key writes are archive puts), so a compromised

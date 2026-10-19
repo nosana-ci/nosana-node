@@ -314,6 +314,14 @@ describe('Provider job runtime sidecar', () => {
     });
   });
 
+  describe('pullJobRuntimeImage', () => {
+    it('pulls the configured image', async () => {
+      await provider.pullJobRuntimeImage();
+
+      expect(orchestration.pullImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
+    });
+  });
+
   describe('stopJobRuntimeSidecar', () => {
     it('removes the proxy, the sidecar and its volume', async () => {
       await provider.stopJobRuntimeSidecar(TEST_JOB);

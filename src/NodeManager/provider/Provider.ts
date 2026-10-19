@@ -233,8 +233,9 @@ export class Provider {
     // free before they are created again. The volume is kept.
     await this.removeJobRuntimeContainers(name);
 
-    // Never pulled: the op loop waits on this call, and a registry round
-    // trip must not hold it. A node without the image skips the sidecar.
+    // Never pulled here: the op loop waits on this call, and a registry round
+    // trip must not hold it. pullJobRuntimeImage fetches it before the job
+    // loop; a node whose pull failed skips the sidecar.
     if (!(await this.containerOrchestration.hasImage(jobRuntime.containerImage))) return;
     this.resourceManager.images.setImage(jobRuntime.containerImage);
 
@@ -313,6 +314,14 @@ export class Provider {
         [SERVICE_LABEL]: 'job-runtime-frpc',
       },
     });
+  }
+
+  /**
+   * Pulls the job runtime image, so the next job's sidecar finds it local.
+   * Runs before each job loop; a cached image costs no registry round trip.
+   */
+  public async pullJobRuntimeImage(): Promise<void> {
+    await this.containerOrchestration.pullImage(configs().jobRuntime.containerImage);
   }
 
   /**

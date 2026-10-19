@@ -170,6 +170,14 @@ export default class NodeManager {
     }
 
     /**
+     * job runtime image
+     *
+     * pulled here, with or without a requested market, so a job's sidecar
+     * never waits on a registry
+     */
+    await this.node.pullJobRuntimeImage();
+
+    /**
      * this variable was added to know when the node has gone past the setup/checks stages
      * and is now starting job work and queueing,
      * this is mainly put that we want to report error and end the node only when it hasn't passed
