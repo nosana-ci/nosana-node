@@ -87,13 +87,29 @@ github release:
     RELEASE_NPM_PACKAGES: auto
     RELEASE_NPM_REQUIRED: "true"
 
-job runtime build:
+# Builds the job runtime image and tags it with the next version after the
+# highest vX.Y.Z on Docker Hub. One manual job per bump, like the kit's deploys.
+.job runtime build:
   extends: build
   variables:
     CONTAINER_TEST: nosana/job-runtime:$CI_COMMIT_SHORT_SHA
     # build passes this unquoted as the build context, so it splits into the
     # Dockerfile flag and the repo root context the Dockerfile needs.
     DOCKERFILE_DIR: --file packages/job-runtime/Dockerfile .
+    JOB_RUNTIME_BUMP: patch
+  script:
+    - !reference [build, script]
+    # Picked after the build, so concurrent builds rarely collide.
+    - apk add --no-cache curl jq
+    - JOB_RUNTIME_TAG=$(curl -sS --fail "https://hub.docker.com/v2/repositories/nosana/job-runtime/tags?page_size=100"
+        | jq -r --arg bump "$JOB_RUNTIME_BUMP" '[.results[].name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("v") | split(".") | map(tonumber)] | max // [0, 0, 0]
+        | if $bump == "major" then [.[0] + 1, 0, 0] elif $bump == "minor" then [.[0], .[1] + 1, 0] else [.[0], .[1], .[2] + 1] end
+        | "v\(.[0]).\(.[1]).\(.[2])"')
+    - docker buildx imagetools create --tag nosana/job-runtime:$JOB_RUNTIME_TAG $CONTAINER_TEST
+    - echo "JOB_RUNTIME_TAG=$JOB_RUNTIME_TAG" > job-runtime.env
+  artifacts:
+    reports:
+      dotenv: job-runtime.env
   rules:
     - if: $CI_MERGE_REQUEST_ID
       when: manual
@@ -102,19 +118,49 @@ job runtime build:
       when: manual
       allow_failure: true
 
-# Commits the image tag built above into .env on the branch the pipeline ran for.
-job runtime bump:
+job runtime patch:
+  extends: .job runtime build
+
+job runtime minor:
+  extends: .job runtime build
+  variables:
+    JOB_RUNTIME_BUMP: minor
+
+job runtime major:
+  extends: .job runtime build
+  variables:
+    JOB_RUNTIME_BUMP: major
+
+# Commits the version built above into .env on the branch the pipeline ran for.
+# One per build job, since a job waits on every job it needs.
+.job runtime bump:
   extends: .auto-deploy
   stage: deploy
-  needs:
-    - job: job runtime build
   variables:
     RUN_AUTO_BUMP: ok
     AUTO_BUMP_REPO: $CI_PROJECT_PATH
     AUTO_BUMP_BRANCH: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME # empty on main, which release.sh defaults to
     AUTO_BUMP_FILE: .env
     AUTO_BUMP_SCG_PREFIX: "job-runtime:"
-    CI_COMMIT_TAG: $CI_COMMIT_SHORT_SHA # release.sh writes this as the tag
+  # release.sh writes CI_COMMIT_TAG as the tag. JOB_RUNTIME_TAG comes from the
+  # build's dotenv report; without it (a failed build) release.sh refuses to run.
+  before_script:
+    - export CI_COMMIT_TAG="$JOB_RUNTIME_TAG"
   rules:
     - if: $CI_MERGE_REQUEST_ID
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+job runtime patch bump:
+  extends: .job runtime bump
+  needs:
+    - job: job runtime patch
+
+job runtime minor bump:
+  extends: .job runtime bump
+  needs:
+    - job: job runtime minor
+
+job runtime major bump:
+  extends: .job runtime bump
+  needs:
+    - job: job runtime major
