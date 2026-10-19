@@ -1,7 +1,7 @@
 import { PassThrough } from 'stream';
 import { vi } from 'vitest';
 
-import type { DockerClient } from '../RuntimeTaskView.js';
+import type { ContainerRuntime } from '../RuntimeTaskView.js';
 
 export const JOB = 'JobAddr1111111111111111111111111111111111111';
 
@@ -102,12 +102,12 @@ export function opListing(
   };
 }
 
-/** A dockerode stand-in: `listing` is what every listContainers returns. */
+/** A runtime stand-in: `listing` is what every listContainersByLabels returns. */
 export function fakeDocker(containers: FakeContainer[] = []) {
   const byId = new Map(containers.map((c) => [c.id, c]));
   const state = { listing: [] as ContainerListing[] };
   const docker = {
-    listContainers: vi.fn(async () => state.listing),
+    listContainersByLabels: vi.fn(async () => state.listing),
     getContainer: vi.fn((id: string) => {
       let container = byId.get(id);
       if (!container) {
@@ -120,7 +120,7 @@ export function fakeDocker(containers: FakeContainer[] = []) {
   return {
     docker,
     /** The same fake, typed as what the sidecar takes. */
-    client: docker as unknown as DockerClient,
+    client: docker as unknown as ContainerRuntime,
     state,
   };
 }

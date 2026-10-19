@@ -2,19 +2,29 @@ import Dockerode from 'dockerode';
 import { DockerAuth } from '@nosana/sdk';
 
 import { repoTagsContainsImage } from '../utils/repoTagsContainsImage.js';
-import { createLoggingProxy } from '../../../..//monitoring/proxy/loggingProxy.js';
-import { abortControllerSelector } from '../../../../node/abort/abortControllerSelector.js';
-import { MultiProgressBarReporter } from '../../../../node/utils/multiProgressBarReporter.js';
+import type { PullProgress } from '../../hooks.js';
+
+/** A pull nobody watches. */
+const silentProgress: PullProgress = {
+  start: () => undefined,
+  update: () => undefined,
+  stop: () => undefined,
+};
 
 export class DockerExtended extends Dockerode {
+  constructor(
+    options: Dockerode.DockerOptions,
+    private readonly pullProgress?: () => PullProgress,
+  ) {
+    super(options);
+  }
+
   async promisePull(
     image: string,
     controller: AbortController,
     authorisation?: DockerAuth,
   ) {
-    const multiProgressBarReporter = createLoggingProxy(
-      new MultiProgressBarReporter(),
-    );
+    const multiProgressBarReporter = this.pullProgress?.() ?? silentProgress;
 
     return await new Promise((resolve, reject): any =>
       this.pull(
@@ -25,8 +35,7 @@ export class DockerExtended extends Dockerode {
             stream.destroy();
             reject(
               new Error(
-                `Pulling image aborted due to ${abortControllerSelector().signal.reason
-                }`,
+                `Pulling image aborted due to ${controller.signal.reason}`,
               ),
             );
           };

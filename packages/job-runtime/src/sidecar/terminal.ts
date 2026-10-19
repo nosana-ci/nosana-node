@@ -2,13 +2,17 @@ import type { Duplex } from 'stream';
 import type { Container, Exec } from 'dockerode';
 
 import type { JobTerminalPort, JobTerminalSession } from '../types.js';
-import type { DockerClient } from './RuntimeTaskView.js';
-import { JOB_LABEL, OP_LABEL, isSafeIdentifier } from './labels.js';
+import {
+  JOB_LABEL,
+  OP_LABEL,
+  isSafeIdentifier,
+} from '@nosana/container-orchestrator';
+
+import type { ContainerRuntime } from './RuntimeTaskView.js';
 
 /**
- * COPY of src/NodeManager/provider/webTerminal.ts, adapted to a dockerode
- * client in place of the node's orchestration interface. The package never
- * imports from the node.
+ * COPY of src/NodeManager/provider/webTerminal.ts over the shared orchestrator
+ * interface; the node's copy stays until the node API is deprecated.
  */
 
 const DEFAULT_TERMINAL_COLS = 80;
@@ -19,12 +23,12 @@ const MAX_TERMINAL_DIMENSION = 1000;
  * Finds the single running container that belongs to a job (optionally scoped
  * to a specific operation) and opens an interactive PTY exec session into it.
  */
-export function createSidecarTerminal(docker: DockerClient): JobTerminalPort {
+export function createSidecarTerminal(docker: ContainerRuntime): JobTerminalPort {
   return (jobId, options) => createJobTerminalExec(docker, jobId, options);
 }
 
 export async function createJobTerminalExec(
-  docker: DockerClient,
+  docker: ContainerRuntime,
   jobId: string,
   options: {
     op?: string;
@@ -83,24 +87,16 @@ export async function createJobTerminalExec(
 }
 
 async function findJobContainer(
-  docker: DockerClient,
+  docker: ContainerRuntime,
   jobId: string,
   op?: string,
 ): Promise<Container> {
   // Requiring the operation label keeps the job's SSH sidecars, which carry
   // the job label too, out of the selection.
-  let containers;
-  try {
-    containers = await docker.listContainers({
-      all: false,
-      filters: {
-        label: [`${JOB_LABEL}=${jobId}`, op ? `${OP_LABEL}=${op}` : OP_LABEL],
-        status: ['running'],
-      },
-    });
-  } catch (_) {
-    throw new Error('could not get containers');
-  }
+  const containers = await docker.listContainersByLabels([
+    `${JOB_LABEL}=${jobId}`,
+    op ? `${OP_LABEL}=${op}` : OP_LABEL,
+  ]);
 
   if (containers.length === 0) {
     throw new Error(`No running container found for job ${jobId}`);

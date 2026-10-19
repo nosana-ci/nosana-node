@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import Docker from 'dockerode';
+import { DockerContainerOrchestration } from '@nosana/container-orchestrator';
 
 import type { JobRuntimeDeps } from '../types.js';
 import { createSidecarChain, servesOneJob, SidecarNetwork } from './chain.js';
@@ -7,7 +7,7 @@ import { createGpuSampler } from './gpuSampler.js';
 import { JobRuntimeServer } from './JobRuntimeServer.js';
 import { RuntimeFlowStore } from './RuntimeFlowStore.js';
 import {
-  DockerClient,
+  ContainerRuntime,
   RuntimeTaskView,
   runtimeTaskSource,
 } from './RuntimeTaskView.js';
@@ -59,7 +59,9 @@ export function readSidecarConfig(env: NodeJS.ProcessEnv): SidecarConfig {
 /** Wires the job API's runtime routes to the container runtime. */
 export function createSidecar(
   config: SidecarConfig,
-  docker: DockerClient = new Docker({ socketPath: config.dockerSocket }),
+  // The sidecar only lists containers and takes handles, which podman's
+  // socket answers over the Docker API too, so one orchestrator serves both.
+  docker: ContainerRuntime = new DockerContainerOrchestration(config.dockerSocket, 'all'),
 ) {
   const view = new RuntimeTaskView(docker, config.jobAddress, {
     gpu: createGpuSampler(),

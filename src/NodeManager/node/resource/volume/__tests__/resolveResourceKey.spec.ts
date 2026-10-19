@@ -4,7 +4,7 @@ import { Resource } from '@nosana/sdk/dist/types/resources.js';
 
 import { VolumeManager } from '../volumeManager.js';
 import { NodeRepository } from '../../../../repository/NodeRepository.js';
-import { ContainerOrchestrationInterface } from '../../../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { VolumeResource } from '../../../../db/index.js';
 
 /**

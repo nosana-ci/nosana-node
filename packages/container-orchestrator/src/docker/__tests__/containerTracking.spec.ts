@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { DockerContainerOrchestration } from '../index.js';
-import { NodeRepository } from '../../../../repository/NodeRepository.js';
 
 /**
  * Every container the node starts is recorded through the orchestration layer
@@ -12,13 +11,13 @@ import { NodeRepository } from '../../../../repository/NodeRepository.js';
 function makeSubject() {
   const trackContainer = vi.fn();
   const untrackContainer = vi.fn();
-  const repository = { trackContainer, untrackContainer } as unknown as NodeRepository;
+  const tracker = { trackContainer, untrackContainer };
 
   const orchestration = new DockerContainerOrchestration(
     '/tmp/does-not-connect.sock',
     'all',
     undefined,
-    repository,
+    { tracker },
   );
 
   const started = { id: 'created-id', start: vi.fn(async () => {}) };

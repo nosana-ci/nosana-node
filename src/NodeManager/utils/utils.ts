@@ -65,14 +65,6 @@ const colors = {
   RESET: '\u001b[0m',
 };
 
-/**
- * Method to test and cast strings into string arrays
- * @param {string | string[]} value The string or string array being tested and casted
- * @returns { string[] } Returns a string array
- */
-const ifStringCastToArray = (value: string | string[]) =>
-  typeof value === 'string' ? [value] : value;
-
 function logTable(data: any) {
   if (data && data.length > 0) {
     const ts = new Transform({
@@ -112,7 +104,6 @@ export {
   clearLine,
   askYesNoQuestion,
   colors,
-  ifStringCastToArray,
   SECONDS_PER_DAY,
   isNodeOnboarded,
 };

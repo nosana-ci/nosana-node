@@ -132,12 +132,10 @@ describe('SidecarSshAccess', () => {
 
     await access.list(JOB);
 
-    expect(docker.listContainers).toHaveBeenCalledWith({
-      all: true,
-      filters: {
-        label: [`com.nosana.job=${JOB}`, 'com.nosana.service=ssh-sidecar'],
-      },
-    });
+    expect(docker.listContainersByLabels).toHaveBeenCalledWith(
+      [`com.nosana.job=${JOB}`, 'com.nosana.service=ssh-sidecar'],
+      { all: true },
+    );
   });
 
   it('writes a sidecar it never wrote: the overlay on top of its keys', async () => {
@@ -323,7 +321,7 @@ describe('SidecarSshAccess', () => {
 
     await access.reconcile(JOB);
 
-    expect(docker.listContainers).not.toHaveBeenCalled();
+    expect(docker.listContainersByLabels).not.toHaveBeenCalled();
   });
 
   it('lists the overlay alone before the job has an SSH sidecar', async () => {

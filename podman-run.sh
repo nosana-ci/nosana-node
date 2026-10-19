@@ -53,6 +53,7 @@ docker exec -it "$PODMAN_CONTAINER" podman run -it --rm \
   -v /root/.nosana:/root/.nosana \
   --mount type=bind,source=/podman.sock,target=/root/.nosana/podman/podman.sock \
   -v "$NOSANA_SRC/src:/nosana/src" \
+  -v "$NOSANA_SRC/packages:/nosana/packages" \
   -v "$NOSANA_SRC/package.json:/nosana/package.json" \
   -v "$NOSANA_SRC/tsconfig.json:/nosana/tsconfig.json" \
   "$IMAGE_NAME" \

@@ -37,7 +37,7 @@ describe('readSidecarConfig', () => {
     });
   });
 
-  it('refuses a missing job, an unknown network and a bad port', () => {
+  it('refuses a missing job, an unknown network or port', () => {
     expect(() => readSidecarConfig({})).toThrow('JOB_ADDRESS');
     expect(() =>
       readSidecarConfig({ JOB_ADDRESS: 'job', NOSANA_NETWORK: 'testnet' }),

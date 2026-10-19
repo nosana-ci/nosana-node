@@ -9,62 +9,43 @@ import {
   VolumeCreateResponse,
   VolumeInspectInfo,
   ContainerInspectInfo,
+  ContainerInfo,
 } from 'dockerode';
 import { DockerAuth } from '@nosana/sdk';
 
-import type { NodeRepository } from '../../../repository/NodeRepository.js';
+import type { OrchestrationHooks } from '../hooks.js';
 import { DockerExtended } from './dockerExtended/index.js';
-import { createSeverObject } from './utils/createServerObject.js';
 import {
   ContainerOrchestrationInterface,
   RunContainerArgs,
 } from '../interface.js';
 
-import { ReturnedStatus } from '../../types.js';
-import { checkDeprecationDeadline } from './utils/deadline.js';
+import { ReturnedStatus } from '../types.js';
 import { createDockerRunOptions } from './createDockerRunOptions.js';
-import { liveAbortSignal } from '../../../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '../utils/liveAbortSignal.js';
 
 export class DockerContainerOrchestration
   implements ContainerOrchestrationInterface {
   public docker: DockerExtended;
-  public host: string;
-  public port: string;
-  public protocol: 'https' | 'http' | 'ssh' | 'socket';
+  public socketPath: string;
   public name: string = 'docker';
   public gpu: string = 'all';
   public teeRuntime?: string;
   public listeners = new Map<string, Array<() => Promise<void>>>();
 
   constructor(
-    server: string,
+    socketPath: string,
     gpu: string,
     teeRuntime?: string,
-    protected repository?: NodeRepository,
+    protected hooks: OrchestrationHooks = {},
   ) {
     this.gpu = gpu;
     this.teeRuntime = teeRuntime;
-    if (server.startsWith('http') || server.startsWith('ssh')) {
-      const { host, port, protocol } = createSeverObject(server);
-
-      this.host = host;
-      this.port = port;
-      this.protocol = protocol;
-      this.docker = new DockerExtended({
-        host: this.host,
-        port: this.port,
-        protocol: this.protocol,
-      });
-    } else {
-      // Assume server is a socket path
-      this.protocol = 'socket';
-      if (server.startsWith('~')) {
-        server = server.replace('~', os.homedir());
-      }
-      this.host = server;
-      this.port = '';
-      this.docker = new DockerExtended({ socketPath: this.host });
+    if (socketPath.startsWith('~')) {
+      socketPath = socketPath.replace('~', os.homedir());
     }
+    this.socketPath = socketPath;
+    this.docker = new DockerExtended({ socketPath }, hooks.pullProgress);
   }
 
   async checkCustomRuntimeAvailability(runtime: string): Promise<boolean> {
@@ -122,18 +103,29 @@ export class DockerContainerOrchestration
     labels: string[],
     options: { all?: boolean } = {},
   ): Promise<Container[]> {
+    const containers = await this.listContainersByLabels(labels, options);
+    return containers.map((info) => this.docker.getContainer(info.Id));
+  }
+
+  async listContainersByLabels(
+    labels: string[],
+    options: { all?: boolean } = {},
+  ): Promise<ContainerInfo[]> {
     try {
-      const containers = await this.docker.listContainers({
+      return await this.docker.listContainers({
         all: options.all ?? false,
         filters: {
           label: labels,
           ...(options.all ? {} : { status: ['running'] }),
         },
       });
-      return containers.map((info) => this.docker.getContainer(info.Id));
     } catch (_) {
       throw new Error('could not get containers');
     }
+  }
+
+  getContainer(id: string): Container {
+    return this.docker.getContainer(id);
   }
 
   async resolveHostPath(path: string): Promise<string> {
@@ -297,10 +289,6 @@ export class DockerContainerOrchestration
   }
 
   async healthy(): Promise<ReturnedStatus> {
-    if (this.protocol != 'socket') {
-      checkDeprecationDeadline();
-    }
-
     try {
       const info = await this.docker.info();
       if (typeof info === 'object' && info !== null && info.ID) {
@@ -310,10 +298,6 @@ export class DockerContainerOrchestration
     } catch (error) {
       return { status: false, error };
     }
-  }
-
-  getProtocol(): string {
-    return this.protocol;
   }
 
   setupContainerAbortListener(
@@ -343,7 +327,7 @@ export class DockerContainerOrchestration
    */
   protected recordContainer(id: string, name?: string, track = true): void {
     if (!track) return;
-    this.repository?.trackContainer(id, { name });
+    this.hooks.tracker?.trackContainer(id, { name });
   }
 
   async runContainer(
@@ -439,7 +423,7 @@ export class DockerContainerOrchestration
 
       // Removed, so forget it. Keyed by the resolved id, matching what
       // `recordContainer` wrote.
-      this.repository?.untrackContainer(info.Id);
+      this.hooks.tracker?.untrackContainer(info.Id);
       return info;
     } catch (error) {
       // A 404 means the container is already gone — Docker auto-removed it on
@@ -448,7 +432,7 @@ export class DockerContainerOrchestration
       // Any other failure leaves the container in place, so it stays tracked
       // for the next resync to retry rather than being forgotten while alive.
       if ((error as { statusCode?: number }).statusCode === 404) {
-        this.repository?.untrackContainer(id);
+        this.hooks.tracker?.untrackContainer(id);
       }
       return undefined;
     }
@@ -473,14 +457,13 @@ export class DockerContainerOrchestration
     }
   }
 
-  async check(): Promise<string> {
+  async check(): Promise<void> {
     const { status, error } = await this.healthy();
     if (!status) {
       throw new Error(
         `error on container orchestration (docker or podman), error: ${error}`,
       );
     }
-    return `${this.protocol}://${this.host}:${this.port}`;
   }
 }
 

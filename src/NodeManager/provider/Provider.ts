@@ -25,9 +25,9 @@ import {
   applyLoggingProxyToClass,
 } from '../monitoring/proxy/loggingProxy.js';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
-import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '@nosana/container-orchestrator';
 import type { Container } from 'dockerode';
-import { ContainerOrchestrationInterface, RunContainerArgs } from './containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface, RunContainerArgs } from '@nosana/container-orchestrator';
 import {
   generateProxies,
   generateUrlSecretObject,
@@ -40,13 +40,13 @@ import {
   OP_INDEX_LABEL,
   OP_LABEL,
   SERVICE_LABEL,
-} from './containerOrchestration/labels.js';
+} from '@nosana/container-orchestrator';
 import {
   createJobTerminalExec,
   type TerminalSession,
 } from './webTerminal.js';
 
-import { SshAccessError, SshAccessManager } from './SshAccessManager.js';
+import { SshAccessManager } from './SshAccessManager.js';
 import { TaskManagerRegistry } from '../node/task/TaskManagerRegistry.js';
 import { getSDK } from '../sdk/index.js';
 
@@ -221,8 +221,6 @@ export class Provider {
   public async startJobRuntimeSidecar(flow: Flow): Promise<void> {
     const { jobRuntime, frp, network } = configs();
     if (!TaskManagerRegistry.getInstance().has(flow.id)) return;
-    // The sidecar reads everything through the runtime socket.
-    if (!this.sshEnabled) return;
 
     const name = JOB_RUNTIME_PREFIX + flow.id;
 
@@ -361,16 +359,12 @@ export class Provider {
   /**
    * Opens an interactive PTY exec session into a running job container for the
    * wallet-authorized web terminal. The authorization check is performed by the
-   * caller (the terminal websocket route); this only enforces that the feature
-   * is enabled and that we can reach the runtime over a socket.
+   * caller (the terminal websocket route).
    */
   public async createJobTerminalSession(
     jobId: string,
     options: { op?: string; cols?: number; rows?: number } = {},
   ): Promise<TerminalSession> {
-    if (!this.sshEnabled) {
-      throw new Error('Web terminal is not enabled');
-    }
     return createJobTerminalExec(this.containerOrchestration, jobId, options);
   }
 
@@ -379,32 +373,14 @@ export class Provider {
     publicKey: string,
     expiresAt?: string,
   ): Promise<void> {
-    this.assertSshEnabled();
     await this.sshAccess.authorize(jobId, publicKey, expiresAt);
   }
 
   public async listSshKeysForJob(jobId: string) {
-    this.assertSshEnabled();
     return this.sshAccess.list(jobId);
   }
   public async revokeSshKeyForJob(jobId: string, publicKey: string) {
-    this.assertSshEnabled();
     return this.sshAccess.revoke(jobId, publicKey);
-  }
-
-  /**
-   * SSH requires the runtime to be reached over a socket the sidecar can mount
-   * to exec into the workload. Every SSH entry point, including the web
-   * terminal, checks this and nothing else.
-   */
-  private get sshEnabled(): boolean {
-    return this.containerOrchestration.getProtocol() === 'socket';
-  }
-
-  private assertSshEnabled(): void {
-    if (!this.sshEnabled) {
-      throw new SshAccessError('SSH access is not enabled on this node', 503);
-    }
   }
 
   /** The SSH sidecars of a job, one per operation, created ones included. */
@@ -419,7 +395,7 @@ export class Provider {
   /** The runtime socket as a host path, which is what a bind source must be. */
   private resolveHostSocketPath(): Promise<string> {
     return (this.hostSocketPath ??= this.containerOrchestration.resolveHostPath(
-      this.containerOrchestration.host,
+      this.containerOrchestration.socketPath,
     ));
   }
 
@@ -508,105 +484,100 @@ export class Provider {
         await this.containerOrchestration.createNetwork(name, controller);
 
         const exposed = isOpExposed(op as Operation<'container/run'>);
-        const sshEnabled = this.sshEnabled;
-        if (exposed || sshEnabled) {
-          await this.containerOrchestration.pullImage(
-            this.frpcImage,
-            undefined,
-            controller,
-          );
+        await this.containerOrchestration.pullImage(
+          this.frpcImage,
+          undefined,
+          controller,
+        );
 
-          this.resourceManager.images.setImage(this.frpcImage);
+        this.resourceManager.images.setImage(this.frpcImage);
 
-          const proxies: any[] = [];
-          let isLoadBalanced = false;
-          let deploymentHash: string | undefined;
+        const proxies: any[] = [];
+        let isLoadBalanced = false;
+        let deploymentHash: string | undefined;
 
-          if (exposed) {
-            /**
-             * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
-             * deterministic url generation
-             */
-            const config = NodeConfigsSingleton.getInstance();
-            isLoadBalanced = !!flow.jobDefinition.deployment_id;
-            deploymentHash = isLoadBalanced
-              ? // @ts-ignore
-              config.options.isNodeRun
-                ? flow.jobDefinition.deployment_id
-                : createHash(
-                  `${flow.jobDefinition.deployment_id}:${flow.project}`,
-                  45,
-                )
-              : undefined;
+        if (exposed) {
+          /**
+           * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
+           * deterministic url generation
+           */
+          const config = NodeConfigsSingleton.getInstance();
+          isLoadBalanced = !!flow.jobDefinition.deployment_id;
+          deploymentHash = isLoadBalanced
+            ? // @ts-ignore
+            config.options.isNodeRun
+              ? flow.jobDefinition.deployment_id
+              : createHash(
+                `${flow.jobDefinition.deployment_id}:${flow.project}`,
+                45,
+              )
+            : undefined;
 
-            const generated = generateProxies(
-              flow.id,
-              op,
-              index,
-              ports,
-              name,
-              op.id,
-              deploymentHash,
-            );
-            idMaps = generated.idMap;
-            proxies.push(...generated.proxies);
-          }
-
-          let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+          const generated = generateProxies(
+            flow.id,
+            op,
+            index,
+            ports,
             name,
-            networks,
-            flow,
-            proxies,
-            isLoadBalanced,
+            op.id,
             deploymentHash,
           );
-          if (sshEnabled) {
-            // Keys are job wide and may have been authorized before this
-            // operation started; the seed runs between create and start.
-            sidecarConfig = withSshSidecar(sidecarConfig, {
-              jobId: flow.id,
-              opIndex: index,
-              runtime: {
-                name: this.containerOrchestration.name,
-                host: await this.resolveHostSocketPath(),
-              },
-              prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+          idMaps = generated.idMap;
+          proxies.push(...generated.proxies);
+        }
+
+        let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+          name,
+          networks,
+          flow,
+          proxies,
+          isLoadBalanced,
+          deploymentHash,
+        );
+        // Keys are job wide and may have been authorized before this
+        // operation started; the seed runs between create and start.
+        sidecarConfig = withSshSidecar(sidecarConfig, {
+          jobId: flow.id,
+          opIndex: index,
+          runtime: {
+            name: this.containerOrchestration.name,
+            socketPath: await this.resolveHostSocketPath(),
+          },
+          prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+        });
+        frpcContainer = await this.containerOrchestration.runFlowContainer(
+          this.frpcImage,
+          sidecarConfig,
+        );
+
+        if (exposed) {
+          if (op.args.private) {
+            this.repository.updateflowStateSecret(flow.id, {
+              [flow.id]: generateUrlSecretObject(idMaps, op.id),
+              urlmode: 'private',
             });
-          }
-          frpcContainer = await this.containerOrchestration.runFlowContainer(
-            this.frpcImage,
-            sidecarConfig,
-          );
+            emitter.emit('flow:secrets-updated', {
+              flowId: flow.id,
+              opId: op.id,
+            });
+          } else {
+            const newSecret = generateUrlSecretObject(idMaps, op.id);
 
-          if (exposed) {
-            if (op.args.private) {
-              this.repository.updateflowStateSecret(flow.id, {
-                [flow.id]: generateUrlSecretObject(idMaps, op.id),
-                urlmode: 'private',
-              });
-              emitter.emit('flow:secrets-updated', {
-                flowId: flow.id,
-                opId: op.id,
-              });
-            } else {
-              const newSecret = generateUrlSecretObject(idMaps, op.id);
+            const currentSecrets =
+              this.repository.getFlowSecret(flow.id, flow.id) || {};
+            const mergedSecrets = {
+              ...currentSecrets,
+              ...newSecret,
+            };
 
-              const currentSecrets =
-                this.repository.getFlowSecret(flow.id, flow.id) || {};
-              const mergedSecrets = {
-                ...currentSecrets,
-                ...newSecret,
-              };
-
-              this.repository.updateflowStateSecret(flow.id, {
-                [flow.id]: mergedSecrets,
-                urlmode: 'public',
-              });
-              emitter.emit('flow:secrets-updated', {
-                flowId: flow.id,
-                opId: op.id,
-              });
-            }
+            this.repository.updateflowStateSecret(flow.id, {
+              [flow.id]: mergedSecrets,
+              urlmode: 'public',
+            });
+            emitter.emit('flow:secrets-updated', {
+              flowId: flow.id,
+              opId: op.id,
+            });
           }
         }
 

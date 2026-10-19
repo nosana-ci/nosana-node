@@ -11,6 +11,7 @@ Relevant code:
 - `packages/job-runtime/src/main.ts`: the image's entrypoint.
 - `packages/job-runtime/src/sidecar/`: the runtime-backed implementation of the job API ports.
 - `packages/job-runtime/Dockerfile`: the image.
+- `packages/container-orchestrator`: the Docker/Podman orchestrators and labels, shared with the node (the sidecar lists containers through the Docker one, which podman's socket answers too).
 - `src/NodeManager/provider/Provider.ts`: `startJobRuntimeSidecar` / `stopJobRuntimeSidecar`.
 - `src/NodeManager/node/task/TaskManager.ts`: where those two are called.
 
@@ -84,8 +85,7 @@ the error entry, and the job runs on without the sidecar. The node skips it when
   a node without the image starts its ops without waiting on a registry;
 - the flow is not an onchain job. Only the job handler registers flows in the
   `TaskManagerRegistry`, so market benchmarks and `nosana node run` get no
-  sidecar;
-- the node reaches the runtime over TCP rather than a socket (the same rule as SSH).
+  sidecar.
 
 ### Sidecar environment (set by the node)
 

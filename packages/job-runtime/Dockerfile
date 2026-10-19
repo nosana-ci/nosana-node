@@ -13,9 +13,17 @@ FROM node:20-bookworm-slim AS build
 
 WORKDIR /nosana
 COPY package.json npm-shrinkwrap.json tsconfig.json ./
+# The workspace manifests, so `npm ci` can link them.
+COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
+COPY packages/job-runtime/package.json ./packages/job-runtime/
 RUN npm ci --include=dev --ignore-scripts
+COPY scripts/rewrite-dist-imports.mjs ./scripts/
+COPY packages/container-orchestrator ./packages/container-orchestrator
 COPY packages/job-runtime ./packages/job-runtime
-RUN npx tsc -p packages/job-runtime/tsconfig.build.json
+# Emits both packages under dist/packages/<dir>/src, then points the bare
+# `@nosana/container-orchestrator` imports at the emitted copy.
+RUN npx tsc -p packages/job-runtime/tsconfig.build.json \
+  && node scripts/rewrite-dist-imports.mjs packages/job-runtime/dist
 
 # Stage 2: the runtime. A glibc base is the one hard requirement: the mounted
 # nvidia-smi is dynamically linked against it. Nothing else is installed: the
@@ -33,9 +41,10 @@ WORKDIR /nosana
 # The package has no dependencies of its own; it runs off the repo's
 # production dependencies.
 COPY package.json npm-shrinkwrap.json ./
+COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
+COPY packages/job-runtime/package.json ./packages/job-runtime/
 RUN npm ci --omit=dev --ignore-scripts
 
-COPY packages/job-runtime/package.json ./packages/job-runtime/
 COPY --from=build /nosana/packages/job-runtime/dist ./packages/job-runtime/dist
 
-ENTRYPOINT ["node", "--no-warnings", "packages/job-runtime/dist/main.js"]
+ENTRYPOINT ["node", "--no-warnings", "packages/job-runtime/dist/packages/job-runtime/src/main.js"]

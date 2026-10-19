@@ -13,8 +13,13 @@ import {
 } from '@nosana/ssh';
 
 import type { SshAccessPort, SshKeyGrantView } from '../types.js';
-import type { DockerClient } from './RuntimeTaskView.js';
-import { JOB_LABEL, SERVICE_LABEL, isSafeIdentifier } from './labels.js';
+import {
+  JOB_LABEL,
+  SERVICE_LABEL,
+  isSafeIdentifier,
+} from '@nosana/container-orchestrator';
+
+import type { ContainerRuntime } from './RuntimeTaskView.js';
 import { createTar, readTarFile } from './tar.js';
 
 /** COPY of the constants in src/NodeManager/provider/sshSidecar.ts. */
@@ -173,7 +178,7 @@ export class SidecarSshAccess implements SshAccessPort {
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(
-    private readonly docker: DockerClient,
+    private readonly docker: ContainerRuntime,
     private readonly dataDir: string,
     private readonly now: () => number = Date.now,
   ) {}
@@ -247,12 +252,10 @@ export class SidecarSshAccess implements SshAccessPort {
 
   /** The job's SSH sidecars, created ones included. */
   private async sidecars(jobId: string): Promise<SshSidecar[]> {
-    const infos = await this.docker.listContainers({
-      all: true,
-      filters: {
-        label: [`${JOB_LABEL}=${jobId}`, `${SERVICE_LABEL}=${SSH_SIDECAR_SERVICE}`],
-      },
-    });
+    const infos = await this.docker.listContainersByLabels(
+      [`${JOB_LABEL}=${jobId}`, `${SERVICE_LABEL}=${SSH_SIDECAR_SERVICE}`],
+      { all: true },
+    );
     return infos.map((info) => ({
       id: info.Id,
       running: info.State === 'running',

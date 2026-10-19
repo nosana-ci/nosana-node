@@ -6,15 +6,24 @@ import type WebSocket from 'ws';
 
 import type { TaskLog, TaskSource, TaskStat, TaskView } from '../types.js';
 import { attributeGpuStats, type GpuStat } from '../gpu/gpuStats.js';
-import { GROUP_LABEL, JOB_LABEL, OP_LABEL } from './labels.js';
+import {
+  type ContainerOrchestrationInterface,
+  GROUP_LABEL,
+  JOB_LABEL,
+  OP_LABEL,
+} from '@nosana/container-orchestrator';
 import { parseLogFrames } from './parseBuffer.js';
 import { parseDockerStat } from './parseDockerStat.js';
 import { StatsBuffer } from './StatsBuffer.js';
 import { LogBuffer } from './LogBuffer.js';
 import type { GpuSampler } from './gpuSampler.js';
 
-/** The part of a dockerode client the sidecar uses. */
-export type DockerClient = Pick<Dockerode, 'listContainers' | 'getContainer'>;
+/** What the sidecar needs from the container runtime: listings by label
+ * and a handle per container (logs, stats, exec, archives). */
+export type ContainerRuntime = Pick<
+  ContainerOrchestrationInterface,
+  'listContainersByLabels' | 'getContainer'
+>;
 
 /**
  * Where the job is, as far as the container runtime can tell: `init` before
@@ -101,7 +110,7 @@ export class RuntimeTaskView implements TaskView {
   private discoveryTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private readonly docker: DockerClient,
+    private readonly docker: ContainerRuntime,
     private readonly jobId: string,
     options: {
       gpu?: GpuSampler;
@@ -149,10 +158,10 @@ export class RuntimeTaskView implements TaskView {
     let infos: Dockerode.ContainerInfo[];
     try {
       // Requiring the operation label keeps the job's SSH sidecars out.
-      infos = await this.docker.listContainers({
-        all: true,
-        filters: { label: [`${JOB_LABEL}=${this.jobId}`, OP_LABEL] },
-      });
+      infos = await this.docker.listContainersByLabels(
+        [`${JOB_LABEL}=${this.jobId}`, OP_LABEL],
+        { all: true },
+      );
     } catch {
       return; // The runtime is unreachable; keep what is known.
     }

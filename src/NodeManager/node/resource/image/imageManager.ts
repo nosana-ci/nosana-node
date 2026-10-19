@@ -1,7 +1,7 @@
 import { DockerAuth } from '@nosana/sdk';
 
 import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
-import { ContainerOrchestrationInterface } from '../../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';
 import { repoTagsContainsImage } from '../helpers/repoTagsContainsImage.js';
