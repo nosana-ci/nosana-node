@@ -1,10 +1,11 @@
 import { Client, ContainerRunArgs, JobDefinition } from "@nosana/sdk";
 
 import { HostManager } from './hostManager.js';
-import TaskManager, { OperationProgressStatuses } from "../task/TaskManager.js";
+import { TaskManager, OperationProgressStatuses } from '@nosana/job-runtime/taskManager';
 import { Provider } from "../../provider/Provider.js";
 import { NodeRepository } from "../../repository/NodeRepository.js";
-import { createLoggingProxy, logEmitter } from '../../monitoring/proxy/loggingProxy.js';
+import { createLoggingProxy, logEmitter } from '@nosana/common';
+import { createTaskContext } from '../jobRuntime.js';
 
 /**
  * Set on the container by the start script that launched it. Absent when the
@@ -44,6 +45,7 @@ export class Benchmark {
         this.repository,
         this.benchmarkId,
         this.sdk.solana.wallet.publicKey.toString(),
+        createTaskContext(),
         this.jobDefinition,
       ),
       'BenchmarkTaskManager',

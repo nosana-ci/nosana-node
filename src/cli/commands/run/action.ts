@@ -1,5 +1,5 @@
 import util from 'util';
-import { createHash, JobDefinition } from '@nosana/sdk';
+import { JobDefinition } from '@nosana/sdk';
 
 import { Provider } from '../../../NodeManager/provider/Provider.js';
 import { ResourceManager } from '../../../NodeManager/node/resource/resourceManager.js';
@@ -9,14 +9,16 @@ import { selectContainerOrchestrationProvider } from '@nosana/container-orchestr
 import { nodeOrchestrationHooks } from '../../../NodeManager/provider/orchestrationHooks.js';
 import { log } from '../../../NodeManager/monitoring/log/NodeLog.js';
 import { ConsoleLogger } from '../../../NodeManager/monitoring/log/console/ConsoleLogger.js';
-import TaskManager, {
-  StopReasons,
-} from '../../../NodeManager/node/task/TaskManager.js';
+import { TaskManager, StopReasons } from '@nosana/job-runtime/taskManager';
+import {
+  configureJobRuntimeForNode,
+  createTaskContext,
+} from '../../../NodeManager/node/jobRuntime.js';
 import { loadJobDefinitionFromFile } from '../../../NodeManager/utils/jobDefinitionParser.js';
 import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsTable.js';
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
 import { getSDK } from '../../../NodeManager/sdk/index.js';
-import { createLoggingProxy } from '../../../NodeManager/monitoring/proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 
 export async function runJob(
   jobDefinitionFile: string,
@@ -33,14 +35,13 @@ export async function runJob(
       jobDefinitionFile,
     );
 
-    if (jobDefinition.deployment_id) {
-      jobDefinition.deployment_id = createHash(
-        `local-${jobDefinition.deployment_id
-        }:${sdk.solana.wallet.publicKey.toString()}`,
-        45,
-      );
+    configureJobRuntimeForNode();
 
-      generateDeploymentEndpointsTable(jobDefinition);
+    if (jobDefinition.deployment_id) {
+      generateDeploymentEndpointsTable(
+        jobDefinition,
+        sdk.solana.wallet.publicKey.toString(),
+      );
     }
 
     /**
@@ -81,6 +82,7 @@ export async function runJob(
       repository,
       job,
       sdk.solana.wallet.publicKey.toString(),
+      createTaskContext(),
       jobDefinition,
     );
     tm.bootstrap();

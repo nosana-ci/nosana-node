@@ -1,5 +1,5 @@
 import type Dockerode from 'dockerode';
-import type { TaskStat } from '../../node/task/TaskManager.js';
+import type { TaskStat } from '@nosana/job-runtime/taskManager';
 
 const MB = 1024 * 1024;
 const GB = 1024 * 1024 * 1024;

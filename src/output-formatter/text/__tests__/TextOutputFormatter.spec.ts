@@ -3,7 +3,7 @@ import { TextOutputFormatter } from '../TextOutputFormatter.js';
 import { OUTPUT_EVENTS } from '../../outputEvents.js';
 import { textOutputEventHandlers } from '../TextOutputEventHandlers.js';
 
-vi.mock('../TextOutputEventHandlers', () => {
+vi.mock('../TextOutputEventHandlers.js', () => {
   return {
     textOutputEventHandlers: outputEventsMock,
   };

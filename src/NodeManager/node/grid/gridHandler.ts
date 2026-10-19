@@ -1,5 +1,5 @@
 import { KeyWallet, Market, Run, Client as SDK } from "@nosana/sdk";
-import { applyLoggingProxyToClass } from "../../monitoring/proxy/loggingProxy.js";
+import { applyLoggingProxyToClass } from "@nosana/common";
 import { NodeRepository } from "../../repository/NodeRepository.js";
 import {
   BlockheightBasedTransactionConfirmationStrategy,

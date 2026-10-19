@@ -7,14 +7,19 @@ import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import {
   applyLoggingProxyToClass,
   createLoggingProxy,
-} from '../../monitoring/proxy/loggingProxy.js';
+} from '@nosana/common';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 import { JobExternalUtil } from './jobExternalUtil.js';
 import { abortControllerSelector } from '../abort/abortControllerSelector.js';
-import { TaskManagerRegistry } from '../task/TaskManagerRegistry.js';
-import TaskManager, { StopReason, StopReasons } from '../task/TaskManager.js';
+import {
+  TaskManager,
+  TaskManagerRegistry,
+  StopReason,
+  StopReasons,
+  createInitialFlow,
+} from '@nosana/job-runtime/taskManager';
 import { JobRegistry } from './JobRegistry.js';
-import { createInitialFlow } from '../task/helpers/createInitialFlow.js';
+import { createTaskContext } from '../jobRuntime.js';
 
 export const jobEmitter = new EventEmitter();
 
@@ -273,6 +278,7 @@ export class JobHandler {
               this.repository,
               this.jobId(),
               job.project.toString(),
+              createTaskContext(),
               jobDefinition,
             ),
           ),
@@ -309,6 +315,7 @@ export class JobHandler {
             this.repository,
             this.jobId(),
             job.project.toString(),
+            createTaskContext(),
           ),
         );
 

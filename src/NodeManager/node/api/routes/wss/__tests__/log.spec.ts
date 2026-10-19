@@ -1,8 +1,8 @@
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { TaskManagerRegistry } from '../../../../task/TaskManagerRegistry.js';
-import { TaskLog } from '../../../../task/TaskManager.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
+import { TaskLog } from '@nosana/job-runtime/taskManager';
 import { wssTaskManagerLogRoute } from '../log.js';
 
 describe('wssTaskManagerLogRoute', () => {

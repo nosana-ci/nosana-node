@@ -2,7 +2,7 @@ import type { Client } from "@nosana/sdk";
 
 import { ApiHandler } from './node/api/ApiHandler.js';
 import { BasicNode } from './node/Node.js';
-import { createLoggingProxy } from './monitoring/proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 import { state } from './monitoring/state/NodeState.js';
 import { stateStreaming } from './monitoring/streaming/StateStreamer.js';
 import { log } from './monitoring/log/NodeLog.js';

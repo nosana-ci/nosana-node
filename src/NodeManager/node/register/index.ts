@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { confirm, input } from '@inquirer/prompts';
 
 import { HostManager } from '../market/hostManager.js';
-import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 
 export class RegisterHandler {
   private answers:

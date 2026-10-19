@@ -2,10 +2,10 @@ import type { Response } from 'express';
 
 import { parseInterval } from '../../utils/interval.js';
 import { createEventSource } from '../../eventsource/index.js';
-import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 
 import type { NodeAPIRequest } from '../../types/index.js';
-import type { TaskStat } from '../../../task/TaskManager.js';
+import type { TaskStat } from '@nosana/job-runtime/taskManager';
 
 export function getJobStatsStreamRoute(
   req: NodeAPIRequest<{ jobId: string }>,

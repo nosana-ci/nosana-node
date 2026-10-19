@@ -8,12 +8,13 @@ the sidecar is an extra, separate way in.
 
 Relevant code:
 
-- `packages/job-runtime/src/main.ts`: the image's entrypoint.
-- `packages/job-runtime/src/sidecar/`: the runtime-backed implementation of the job API ports.
+- `packages/job-runtime/src/api/`: the job API routes and the ports they read through; `api/runtime/` implements those ports straight from the container runtime socket and `api/gpu/` parses `nvidia-smi` for the stats' GPU block.
+- `packages/job-runtime/src/taskManager/`: the task manager, one job's operation lifecycle, behind three ports (`ports/`: flow repository, orchestration provider, task context) and a runtime config set at boot (`runtimeConfig.ts`). The node is one host of it and imports it as `@nosana/job-runtime/taskManager`, which loads none of `api/`; the sidecar image carries it too.
+- `packages/job-runtime/src/main.ts`: the image's entrypoint, which reads `config.ts`, wires `api/` over the socket and serves it with `server.ts`; `chain.ts` is the onchain job lookup the auth needs.
 - `packages/job-runtime/Dockerfile`: the image.
 - `packages/container-orchestrator`: the Docker/Podman orchestrators and labels, shared with the node (the sidecar lists containers through the Docker one, which podman's socket answers too).
 - `src/NodeManager/provider/Provider.ts`: `startJobRuntimeSidecar` / `stopJobRuntimeSidecar`.
-- `src/NodeManager/node/task/TaskManager.ts`: where those two are called.
+- `packages/job-runtime/src/taskManager/TaskManager.ts`: where those two are called.
 
 ## What it serves
 

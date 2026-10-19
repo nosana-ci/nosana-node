@@ -1,9 +1,9 @@
 import chalk from 'chalk';
-import { logEmitter, LogEntry } from '../proxy/loggingProxy.js';
+import { logEmitter, LogEntry } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
-import type { LogType } from '../../node/task/TaskManager.js';
-import { TaskManagerRegistry } from '../../node/task/TaskManagerRegistry.js';
+import type { LogType } from '@nosana/job-runtime/taskManager';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 import { Job } from '@nosana/sdk';
 
 export interface LogObserver {

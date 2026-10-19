@@ -3,7 +3,7 @@ import { JsonOutputFormatter } from '../JsonOutputFormatter.js';
 import { OUTPUT_EVENTS } from '../../outputEvents.js';
 import { jsonOutputEventHandlers } from '../JsonOutputEventHandlers.js';
 
-vi.mock('../JsonOutputEventHandlers', () => {
+vi.mock('../JsonOutputEventHandlers.js', () => {
   return {
     jsonOutputEventHandlers: outputEventsMock,
   };

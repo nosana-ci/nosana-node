@@ -8,7 +8,7 @@ import { JobHandler } from './job/jobHandler.js';
 import { DB } from '../db/index.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { Provider } from '../provider/Provider.js';
-import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { isNodeOnboarded } from '../utils/utils.js';
 import { ApiHandler } from './api/ApiHandler.js';
 import { NodeRepository } from '../repository/NodeRepository.js';
@@ -27,9 +27,13 @@ import {
 } from './abort/abortControllerSelector.js';
 import { pollForRun } from './utils/poll.js';
 import { configs } from '../configs/configs.js';
-import { TaskManagerRegistry } from './task/TaskManagerRegistry.js';
 import { reportError } from '../monitoring/reportError.js';
-import { StopReason, StopReasons } from './task/TaskManager.js';
+import { configureJobRuntimeForNode } from './jobRuntime.js';
+import {
+  StopReason,
+  StopReasons,
+  TaskManagerRegistry,
+} from '@nosana/job-runtime/taskManager';
 
 export class BasicNode {
   private apiHandler: ApiHandler;
@@ -53,6 +57,7 @@ export class BasicNode {
 
   private sdk: Client;
   constructor(options: { [key: string]: any }) {
+    configureJobRuntimeForNode();
     this.sdk = getSDK();
 
     const db = new DB(options.config).db;

@@ -10,7 +10,7 @@ import { configs } from '../../configs/configs.js';
 import { sleep } from '../../utils/utils.js';
 import { NodeAPIRequest } from './types/index.js';
 import { stateStreaming } from '../../monitoring/streaming/StateStreamer.js';
-import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { Provider } from '../../provider/Provider.js';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 
@@ -49,7 +49,7 @@ import { requestExit } from '../../../exitCodes.js';
 import type NodeManager from '../../index.js';
 import { NodeAlreadyActiveError } from '../../errors/NodeAlreadyActiveError.js';
 import { reportError } from '../../monitoring/reportError.js';
-import { TaskManagerRegistry } from '../task/TaskManagerRegistry.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 
 /** Rebuilds to fail before the process is replaced. */
 const MAX_PROXY_RESTART_FAILURES = 3;

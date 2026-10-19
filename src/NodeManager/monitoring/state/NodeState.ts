@@ -1,4 +1,4 @@
-import { logEmitter, LogEntry } from '../proxy/loggingProxy.js';
+import { logEmitter, LogEntry } from '@nosana/common';
 import { classifyState } from './classifyState.js';
 
 export interface StateObserver {

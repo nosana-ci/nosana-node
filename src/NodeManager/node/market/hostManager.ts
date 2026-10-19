@@ -1,7 +1,7 @@
 import { JobDefinition } from "@nosana/sdk";
 
 import { hostManagerClientSelector } from "../../clients/hostManager/index.js";
-import type { operations } from "../../clients/hostManager/schema.d.ts";
+import type { operations } from "../../clients/hostManager/schema.d.js";
 
 type RequestMarketResponse = operations["getNodesRequest-market"]["responses"][200]["content"]["application/json"];
 export type SubmitBenchmarkBody = operations["postBenchmarksByIdSubmit-results"]["requestBody"]["content"]["application/json"];

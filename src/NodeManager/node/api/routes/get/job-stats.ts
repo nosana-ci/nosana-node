@@ -2,7 +2,7 @@ import { Response } from 'express';
 
 import { NodeAPIRequest } from '../../types/index.js';
 import { parseInterval } from '../../utils/interval.js';
-import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 
 export function getJobStatsRoute(
   req: NodeAPIRequest<{ jobId: string }>,

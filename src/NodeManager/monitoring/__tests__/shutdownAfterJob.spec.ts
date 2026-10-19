@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 
-import { createLoggingProxy } from '../proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 import { log } from '../log/NodeLog.js';
 import { ConsoleLogger } from '../log/console/ConsoleLogger.js';
 

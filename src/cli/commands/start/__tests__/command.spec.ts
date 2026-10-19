@@ -1,8 +1,8 @@
-import { startNodeCommand } from '../command';
+import { startNodeCommand } from '../command.js';
 
-import { startNode } from '../action';
+import { startNode } from '../action.js';
 
-vi.mock('../action', () => ({
+vi.mock('../action.js', () => ({
   startNode: vi.fn(),
 }));
 

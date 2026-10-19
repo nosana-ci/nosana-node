@@ -4,7 +4,7 @@ import { Client as SDK, Run, Job } from '@nosana/sdk';
 import { ClientSubscriptionId } from '@solana/web3.js';
 
 import ApiEventEmitter from '../api/ApiEventEmitter.js';
-import { logEmitter } from '../../monitoring/proxy/loggingProxy.js';
+import { logEmitter } from '@nosana/common';
 
 export class ExpiryHandler {
   private jobAddress: string | undefined;

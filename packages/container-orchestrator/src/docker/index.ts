@@ -1,4 +1,5 @@
 import os from 'os';
+import { OperationError } from '@nosana/common';
 import {
   Container,
   ContainerCreateOptions,
@@ -170,10 +171,7 @@ export class DockerContainerOrchestration
         authorisation,
       );
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'image-pull-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'image-pull-error');
     }
   }
 
@@ -216,10 +214,7 @@ export class DockerContainerOrchestration
         abortSignal: liveAbortSignal(controller?.signal),
       });
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'resource-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'resource-error');
     }
   }
 
@@ -242,10 +237,7 @@ export class DockerContainerOrchestration
     try {
       return await this.docker.createVolume({ Name: name });
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'resource-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'resource-error');
     }
   }
 
@@ -350,10 +342,7 @@ export class DockerContainerOrchestration
       }
       return container;
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'container-runtime-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'container-runtime-error');
     }
   }
 
@@ -380,10 +369,7 @@ export class DockerContainerOrchestration
 
       return container;
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'container-runtime-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'container-runtime-error');
     }
   }
 

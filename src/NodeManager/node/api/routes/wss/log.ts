@@ -2,8 +2,8 @@ import WebSocket from 'ws';
 import { sleep } from '@nosana/sdk';
 import { logStreaming } from '../../../../monitoring/streaming/LogStreamer.js';
 import { getSDK } from '../../../../sdk/index.js';
-import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
-import { TaskLog } from '../../../task/TaskManager.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
+import { TaskLog } from '@nosana/job-runtime/taskManager';
 
 /**
  * Lines of history a client gets when it doesn't ask for a number. A service

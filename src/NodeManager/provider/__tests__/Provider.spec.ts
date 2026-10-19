@@ -29,13 +29,7 @@ vi.mock('../../configs/configs.js', () => ({
   }),
 }));
 
-vi.mock('../../configs/NodeConfigs.js', () => ({
-  NodeConfigsSingleton: {
-    getInstance: vi.fn().mockReturnValue({ options: { isNodeRun: false } }),
-  },
-}));
-
-vi.mock('../../monitoring/proxy/loggingProxy.js', () => ({
+vi.mock('@nosana/common', () => ({
   applyLoggingProxyToClass: vi.fn(),
 }));
 

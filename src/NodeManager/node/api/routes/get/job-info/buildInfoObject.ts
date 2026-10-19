@@ -1,5 +1,5 @@
 import { FlowState, OpState } from '@nosana/sdk';
-import TaskManager from '../../../../task/TaskManager.js';
+import { TaskManager } from '@nosana/job-runtime/taskManager';
 
 type TaskStatus = Record<string, string | null>;
 type RedactedFlowState = Omit<OpState, 'logs' | 'providerId'>;

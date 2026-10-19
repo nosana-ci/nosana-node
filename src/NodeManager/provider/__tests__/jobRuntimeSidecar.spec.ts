@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Flow } from '@nosana/sdk';
 
 import { Provider } from '../Provider.js';
-import { TaskManagerRegistry } from '../../node/task/TaskManagerRegistry.js';
-import type TaskManager from '../../node/task/TaskManager.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
+import type { TaskManager } from '@nosana/job-runtime/taskManager';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
@@ -27,12 +27,6 @@ vi.mock('../../configs/configs.js', () => ({
   }),
 }));
 
-vi.mock('../../configs/NodeConfigs.js', () => ({
-  NodeConfigsSingleton: {
-    getInstance: vi.fn().mockReturnValue({ options: { isNodeRun: false } }),
-  },
-}));
-
 vi.mock('../../sdk/index.js', () => ({
   getSDK: () => ({
     solana: {
@@ -42,7 +36,7 @@ vi.mock('../../sdk/index.js', () => ({
   }),
 }));
 
-vi.mock('../../monitoring/proxy/loggingProxy.js', async () => {
+vi.mock('@nosana/common', async () => {
   const { EventEmitter } = await import('events');
   return {
     applyLoggingProxyToClass: vi.fn(),

@@ -1,7 +1,7 @@
 import type { OrchestrationHooks } from '@nosana/container-orchestrator';
 
 import type { NodeRepository } from '../repository/NodeRepository.js';
-import { createLoggingProxy } from '../monitoring/proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 import { MultiProgressBarReporter } from '../node/utils/multiProgressBarReporter.js';
 
 /**

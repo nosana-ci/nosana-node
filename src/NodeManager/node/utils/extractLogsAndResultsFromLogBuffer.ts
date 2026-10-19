@@ -3,7 +3,7 @@ import { parseLogFrames } from '../../provider/utils/parseBuffer.js';
 import {
   createResultsObject,
   extractResultFromLog,
-} from './extractResultsFromLogs.js';
+} from '@nosana/common';
 
 export function extractLogsAndResultsFromLogBuffer(
   logBuffer: Buffer,

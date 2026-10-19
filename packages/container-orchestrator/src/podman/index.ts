@@ -1,4 +1,5 @@
 import { Container } from 'dockerode';
+import { OperationError } from '@nosana/common';
 import type { OrchestrationHooks } from '../hooks.js';
 import { ReturnedStatus } from '../types.js';
 import { DockerContainerOrchestration } from '../docker/index.js';
@@ -43,10 +44,7 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
         abortSignal: liveAbortSignal(controller?.signal),
       });
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'resource-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'resource-error');
     }
   }
 
@@ -99,10 +97,7 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
 
       throw error;
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'container-runtime-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'container-runtime-error');
     }
   }
 }

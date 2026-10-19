@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import { TaskManagerRegistry } from '../../../task/TaskManagerRegistry.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 import { NodeAPIRequest } from '../../types/index.js';
 
 /**

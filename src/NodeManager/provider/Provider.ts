@@ -1,5 +1,4 @@
 import {
-  createHash,
   ExposedPort,
   Flow,
   getExposePorts,
@@ -14,16 +13,13 @@ import EventEmitter from 'events';
 import Dockerode from 'dockerode';
 
 import { configs } from '../configs/configs.js';
-import { NodeConfigsSingleton } from '../configs/NodeConfigs.js';
 import { NodeRepository } from '../repository/NodeRepository.js';
 import {
   ExposedPortHealthCheck,
   RestartableHealthCheck,
 } from './ExposedPortHealthCheck.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
-import {
-  applyLoggingProxyToClass,
-} from '../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass, deploymentExposeId } from '@nosana/common';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
 import { liveAbortSignal } from '@nosana/container-orchestrator';
 import type { Container } from 'dockerode';
@@ -47,14 +43,14 @@ import {
 } from './webTerminal.js';
 
 import { SshAccessManager } from './SshAccessManager.js';
-import { TaskManagerRegistry } from '../node/task/TaskManagerRegistry.js';
+import { TaskManagerRegistry, type OrchestrationProvider } from '@nosana/job-runtime/taskManager';
 import { getSDK } from '../sdk/index.js';
 
 /** The port the job runtime sidecar listens on and its proxy publishes. */
 const JOB_RUNTIME_PORT = '8080';
 const JOB_RUNTIME_PREFIX = 'job-runtime-';
 
-export class Provider {
+export class Provider implements OrchestrationProvider {
   private readonly frpcImage = configs().frp.containerImage;
   private jobRuntimeVolumesSwept = false;
   private readonly sshAccess: SshAccessManager;
@@ -510,16 +506,9 @@ export class Provider {
            * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
            * deterministic url generation
            */
-          const config = NodeConfigsSingleton.getInstance();
           isLoadBalanced = !!flow.jobDefinition.deployment_id;
           deploymentHash = isLoadBalanced
-            ? // @ts-ignore
-            config.options.isNodeRun
-              ? flow.jobDefinition.deployment_id
-              : createHash(
-                `${flow.jobDefinition.deployment_id}:${flow.project}`,
-                45,
-              )
+            ? deploymentExposeId(flow.jobDefinition.deployment_id!, flow.project)
             : undefined;
 
           const generated = generateProxies(

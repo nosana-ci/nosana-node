@@ -1,6 +1,6 @@
 import { ContainerCreateOptions } from "dockerode";
 import type { RestartPolicy } from '@nosana/sdk';
-import { RunContainerArgs } from "../interface";
+import { RunContainerArgs } from "../interface.js";
 
 function parseRestartPolicy(restart_policy: RestartPolicy | '' | undefined) {
   if (typeof restart_policy === 'string') {

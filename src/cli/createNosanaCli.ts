@@ -42,9 +42,7 @@ export const createNosanaCLI = (version: string) =>
         );
       }
 
-      const isNodeRun = command.args[0] === 'node' && command.args[1] === 'run';
-
-      configs({ ...opts, isNodeRun });
+      configs(opts);
     })
     .addOption(
       new Option('--log <logLevel>', 'Log level')

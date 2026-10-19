@@ -1,6 +1,4 @@
-import { randomBytes } from 'crypto';
 import {
-  createHash,
   ExposedPort,
   getExposeIdHash,
   getExposePorts,
@@ -12,22 +10,7 @@ import {
 
 import { isPrivate } from './ops-util.js';
 import { configs } from '../configs/configs.js';
-
-export const generateExposeId = (
-  flowId: string,
-  op: number | string,
-  port: number | string,
-  isPrivate?: boolean,
-): string => {
-  const idLength = 45;
-
-  if (isPrivate) {
-    const randomData = randomBytes(45).toString('hex');
-    return createHash(randomData, idLength);
-  } else {
-    return getExposeIdHash(flowId, op, port);
-  }
-};
+import { generateExposeId } from '@nosana/common';
 
 export const getJobUrls = (job: JobDefinition, flowId: string): string[] => {
   const urls: string[] = [];

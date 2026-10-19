@@ -2,7 +2,6 @@ import { NodeConfigsSingleton } from './NodeConfigs.js';
 import { loadConfigurationValue } from '../utils/utils.js';
 
 export type configType = {
-  isNodeRun: boolean;
   hostManagerBaseUrl: string;
   explorerUrl: string;
   signMessage: string;
@@ -29,7 +28,6 @@ export const configs = (options?: { [key: string]: any }): configType => {
   const nodeConfigs = NodeConfigsSingleton.getInstance(options);
 
   return {
-    isNodeRun: options?.isNodeRun,
     hostManagerBaseUrl: loadConfigurationValue('HOST_MANAGER_BASE_URL'),
     explorerUrl: loadConfigurationValue('EXPLORER_URL'),
     signMessage: loadConfigurationValue('SIGN_MESSAGE'),

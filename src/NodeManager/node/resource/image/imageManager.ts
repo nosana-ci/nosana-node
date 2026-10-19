@@ -1,6 +1,6 @@
 import { DockerAuth } from '@nosana/sdk';
 
-import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';

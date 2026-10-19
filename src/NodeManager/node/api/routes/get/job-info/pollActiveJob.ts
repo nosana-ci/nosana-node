@@ -1,7 +1,7 @@
 import { EventSource } from '../../../eventsource/index.js';
 import { buildInfoObject, JobInfoResponse } from './buildInfoObject.js';
 import { NodeRepository } from '../../../../../repository/NodeRepository.js';
-import { TaskManagerRegistry } from '../../../../task/TaskManagerRegistry.js';
+import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
 
 const INTERVAL_MS = 1000;
 

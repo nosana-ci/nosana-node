@@ -13,7 +13,7 @@ import {
 
 import { RequiredResource } from '@nosana/sdk';
 import { extractLogsAndResultsFromLogBuffer } from '../../utils/extractLogsAndResultsFromLogBuffer.js';
-import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { ProgressBarReporter } from '../../utils/progressBarReporter.js';

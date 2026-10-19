@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createLoggingProxy } from '../proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 import { NodeState } from '../state/NodeState.js';
 
 describe('node state during a benchmark', () => {

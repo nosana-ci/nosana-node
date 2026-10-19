@@ -3,7 +3,7 @@ import { NodeRepository } from '../../repository/NodeRepository.js';
 import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import { JobDefinitionStrategySelector } from './defination/JobDefinitionStrategy.js';
 import { ResultReturnStrategySelector } from './result/ResultReturnStrategy.js';
-import { createInitialFlow } from '../task/helpers/createInitialFlow.js';
+import { createInitialFlow } from '@nosana/job-runtime/taskManager';
 
 const JOB_DEFINITION_RETRY_DELAYS_SECONDS = [0.5, 1, 18.5];
 

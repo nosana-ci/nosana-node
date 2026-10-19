@@ -1,8 +1,8 @@
-import { runNodeCommand } from '../command';
+import { runNodeCommand } from '../command.js';
 
-import { runJob } from '../action';
+import { runJob } from '../action.js';
 
-vi.mock('../action', () => ({
+vi.mock('../action.js', () => ({
   runJob: vi.fn(),
 }));
 

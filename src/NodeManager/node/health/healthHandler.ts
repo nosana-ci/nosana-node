@@ -3,7 +3,7 @@ import { PublicKey } from '@solana/web3.js';
 import { MarketHandler } from '../market/marketHandler.js';
 import { BalanceHandler } from '../balance/balanceHandler.js';
 import { KeyHandler } from '../key/keyHandler.js';
-import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { StakeHandler } from '../stake/StakeHandler.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { askYesNoQuestion } from '../../utils/utils.js';
