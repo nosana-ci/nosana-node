@@ -20,7 +20,8 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
     hooks: OrchestrationHooks = {},
   ) {
     super(socketPath, gpu, teeRuntime, hooks);
-    this.dispatcher = new Agent({ connect: { socketPath } });
+    // The parent's copy, with `~` expanded; undici takes the path literally.
+    this.dispatcher = new Agent({ connect: { socketPath: this.socketPath } });
   }
 
   async libPodAPICall(path: string, options: RequestInit): Promise<Response> {
