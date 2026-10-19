@@ -13,10 +13,7 @@ container, which also runs a small Go SSH server (`sshgw`) when SSH is enabled.
 Path 3 does not use SSH at all and streams a `docker exec` / `podman exec` PTY
 directly from the node.
 
-Both features require the node to talk to the container runtime over a
-**socket** (`RUNTIME` protocol `socket`); SSH is silently not offered and the
-web terminal refuses sessions when the node talks to the runtime over TCP. The
-`FRP_SERVER_IMAGE` must be an `nosana/frpc` build that ships `sshgw` (see the
+The `FRP_SERVER_IMAGE` must be an `nosana/frpc` build that ships `sshgw` (see the
 [frps](https://gitlab.com/nosana-ci/apps/platform/frps) repository, `sshgw/`).
 
 Relevant code:
@@ -30,8 +27,7 @@ Relevant code:
 
 ## Enable Host Support
 
-Both features are always available; a node only offers SSH when it reaches the
-runtime over a socket.
+Both features are always available.
 
 To test a local sidecar image, build it from a checkout of the frps repository
 and point the node at it:
@@ -303,8 +299,8 @@ and bridges it to the socket:
 - Failures close the socket: `4001` unauthorized, `1008` bad request, `1011`
   internal error.
 
-The web terminal needs neither the sidecar, SSH keys, nor FRP TCPMUX — only
-socket access to the runtime.
+The web terminal needs neither the sidecar, SSH keys, nor FRP TCPMUX, only the
+runtime socket.
 
 ## Security Model
 

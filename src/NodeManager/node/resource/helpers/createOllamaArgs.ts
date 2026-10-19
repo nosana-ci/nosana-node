@@ -1,10 +1,10 @@
 import { ContainerCreateOptions } from 'dockerode';
 
-import { s3HelperImage } from '../definition/index.js';
 
 export const createOllamaArgs = (
   volumeName: string,
   model: string,
+  image: string,
 ): ContainerCreateOptions => ({
   AttachStdin: false,
   AttachStdout: true,
@@ -13,7 +13,7 @@ export const createOllamaArgs = (
   OpenStdin: false,
   StdinOnce: false,
   Cmd: ['Ollama', model],
-  Image: s3HelperImage,
+  Image: image,
   HostConfig: {
     Mounts: [
       {

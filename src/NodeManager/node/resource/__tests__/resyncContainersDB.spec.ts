@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { ResourceManager } from '../resourceManager.js';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
-import { ContainerOrchestrationInterface } from '../../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { ContainerResource } from '../../../db/index.js';
 
 /**

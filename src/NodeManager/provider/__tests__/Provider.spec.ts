@@ -7,10 +7,11 @@ import EventEmitter from 'events';
 import { SSH_SIDECAR_KEYS_DIR, SSH_SIDECAR_SERVICE } from '../sshSidecar.js';
 import {
   JOB_LABEL,
+  GROUP_LABEL,
   OP_INDEX_LABEL,
   OP_LABEL,
   SERVICE_LABEL,
-} from '../containerOrchestration/labels.js';
+} from '@nosana/container-orchestrator';
 import { Readable } from 'stream';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
@@ -114,9 +115,8 @@ describe('Provider', () => {
       getContainersByLabels: vi.fn().mockResolvedValue([]),
       resolveHostPath: vi.fn(async (path: string) => path),
       getContainerByName: vi.fn().mockResolvedValue(undefined),
-      getProtocol: vi.fn().mockReturnValue('socket'),
       name: 'docker',
-      host: '/var/run/docker.sock',
+      socketPath: '/var/run/docker.sock',
     };
 
     mockRepository = {
@@ -465,16 +465,6 @@ describe('Provider', () => {
       ]);
     });
 
-    it('refuses key management when the runtime is not reached over a socket', async () => {
-      mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
-      await expect(
-        provider.authorizeSshKeyForJob(TEST_FLOW_ID, publicKey),
-      ).rejects.toMatchObject({ status: 503 });
-      await expect(provider.listSshKeysForJob(TEST_FLOW_ID)).rejects.toMatchObject({
-        status: 503,
-      });
-      expect(mockRepository.setSshKeyGrants).not.toHaveBeenCalled();
-    });
   });
 
   describe('taskManagerContainerRunOperation', () => {
@@ -689,42 +679,6 @@ describe('Provider', () => {
       beforeEach(() => {
         (isOpExposed as any).mockReturnValue(false);
         (getExposePorts as any).mockReturnValue([]);
-        // No frpc sidecar is created for an unexposed op only when SSH is also
-        // unavailable, i.e. the runtime is not reached over a socket.
-        mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
-      });
-
-      it('should NOT pull or use frpcImage', async () => {
-        const emitter = new EventEmitter();
-        const controller = new AbortController();
-
-        const operationPromise = provider.taskManagerContainerRunOperation(
-          baseFlow,
-          baseOp,
-          controller,
-          emitter,
-        );
-
-        await operationPromise;
-
-        const pullImageCalls = mockContainerOrchestration.pullImage.mock.calls;
-        const frpcPullCall = pullImageCalls.find(
-          (call: any[]) => call[0] === TEST_FRPC_IMAGE,
-        );
-        expect(frpcPullCall).toBeUndefined();
-
-        const setImageCalls = mockResourceManager.images.setImage.mock.calls;
-        const frpcSetImageCall = setImageCalls.find(
-          (call: any[]) => call[0] === TEST_FRPC_IMAGE,
-        );
-        expect(frpcSetImageCall).toBeUndefined();
-
-        const runFlowContainerCalls =
-          mockContainerOrchestration.runFlowContainer.mock.calls;
-        const frpcContainerCall = runFlowContainerCalls.find(
-          (call: any[]) => call[0] === TEST_FRPC_IMAGE,
-        );
-        expect(frpcContainerCall).toBeUndefined();
       });
 
       it('should label workload containers by job and operation', async () => {
@@ -746,6 +700,7 @@ describe('Provider', () => {
         expect(workloadCall[1].labels).toStrictEqual({
           [JOB_LABEL]: TEST_FLOW_ID,
           [OP_LABEL]: TEST_OP_ID,
+          [GROUP_LABEL]: TEST_OP_ID,
           [OP_INDEX_LABEL]: '0',
         });
       });
@@ -832,12 +787,6 @@ describe('Provider', () => {
         ]);
         expect(sidecarCall[1].env.SSH_GATEWAY_ENABLED).toBe('1');
         expect(mockRepository.updateflowStateSecret).toHaveBeenCalled();
-      });
-
-      it('does not run a sidecar when the runtime is not reached over a socket', async () => {
-        mockContainerOrchestration.getProtocol.mockReturnValue('tcp');
-
-        expect(await runOperation()).toBeUndefined();
       });
     });
   });

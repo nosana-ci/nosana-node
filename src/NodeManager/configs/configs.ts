@@ -15,6 +15,12 @@ export type configType = {
   api: {
     port: number;
   };
+  jobRuntime: {
+    containerImage: string;
+  };
+  resourceManager: {
+    containerImage: string;
+  };
   minDiskSpace: number;
   network: 'devnet' | 'mainnet';
 };
@@ -35,6 +41,12 @@ export const configs = (options?: { [key: string]: any }): configType => {
     },
     api: {
       port: parseInt(loadConfigurationValue('API_PORT')),
+    },
+    jobRuntime: {
+      containerImage: loadConfigurationValue('JOB_RUNTIME_IMAGE'),
+    },
+    resourceManager: {
+      containerImage: loadConfigurationValue('RESOURCE_MANAGER_IMAGE'),
     },
     minDiskSpace: parseInt(loadConfigurationValue('MIN_DISK_SPACE')),
     network: options?.network ?? nodeConfigs.getNetwork(),

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import { ImageManager } from "../imageManager.js";
 import { NodeRepository } from "../../../../repository/NodeRepository.js";
-import { ContainerOrchestrationInterface } from "../../../../provider/containerOrchestration/interface.js";
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { ResourceHistory } from "../../../../db/index.js";
 
 const AUTH = { server: "ghcr.io", username: "nosana", password: "hunter2" };

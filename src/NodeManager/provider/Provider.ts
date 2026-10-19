@@ -20,13 +20,14 @@ import {
   ExposedPortHealthCheck,
   RestartableHealthCheck,
 } from './ExposedPortHealthCheck.js';
-import { s3HelperImage } from '../node/resource/definition/index.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
-import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
+import {
+  applyLoggingProxyToClass,
+} from '../monitoring/proxy/loggingProxy.js';
 import { promiseTimeoutWrapper } from '../utils/timeoutPromiseWrapper.js';
-import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '@nosana/container-orchestrator';
 import type { Container } from 'dockerode';
-import { ContainerOrchestrationInterface, RunContainerArgs } from './containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface, RunContainerArgs } from '@nosana/container-orchestrator';
 import {
   generateProxies,
   generateUrlSecretObject,
@@ -34,19 +35,28 @@ import {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { sshSidecarFilters, withSshSidecar } from './sshSidecar.js';
 import {
+  GROUP_LABEL,
   JOB_LABEL,
   OP_INDEX_LABEL,
   OP_LABEL,
-} from './containerOrchestration/labels.js';
+  SERVICE_LABEL,
+} from '@nosana/container-orchestrator';
 import {
   createJobTerminalExec,
   type TerminalSession,
 } from './webTerminal.js';
 
-import { SshAccessError, SshAccessManager } from './SshAccessManager.js';
+import { SshAccessManager } from './SshAccessManager.js';
+import { TaskManagerRegistry } from '../node/task/TaskManagerRegistry.js';
+import { getSDK } from '../sdk/index.js';
+
+/** The port the job runtime sidecar listens on and its proxy publishes. */
+const JOB_RUNTIME_PORT = '8080';
+const JOB_RUNTIME_PREFIX = 'job-runtime-';
 
 export class Provider {
   private readonly frpcImage = configs().frp.containerImage;
+  private jobRuntimeVolumesSwept = false;
   private readonly sshAccess: SshAccessManager;
   private proxyStartupAbortController: AbortController | undefined = undefined;
   constructor(
@@ -199,18 +209,171 @@ export class Provider {
   }
 
   /**
+   * Starts the job's API sidecar (packages/job-runtime) and publishes it at
+   * https://<jobId>.<frp server>. The sidecar serves the job API's runtime
+   * routes from the container runtime alone; the node's own API is unchanged.
+   *
+   * Throws on failure; the task manager treats it as best effort and the job
+   * runs on without it. Only onchain jobs get one. The job handler registers
+   * those in the task manager registry, and a market benchmark or
+   * `nosana node run` never does.
+   */
+  public async startJobRuntimeSidecar(flow: Flow): Promise<void> {
+    const { jobRuntime, frp, network } = configs();
+    if (!TaskManagerRegistry.getInstance().has(flow.id)) return;
+
+    const name = JOB_RUNTIME_PREFIX + flow.id;
+
+    if (!this.jobRuntimeVolumesSwept) {
+      await this.removeOrphanedJobRuntimeVolumes();
+      this.jobRuntimeVolumesSwept = true;
+    }
+
+    // A resumed flow may find the previous run's pair; the names must be
+    // free before they are created again. The volume is kept.
+    await this.removeJobRuntimeContainers(name);
+
+    // Never pulled here: the op loop waits on this call, and a registry round
+    // trip must not hold it. pullJobRuntimeImage fetches it before the job
+    // loop; a node whose pull failed skips the sidecar.
+    if (!(await this.containerOrchestration.hasImage(jobRuntime.containerImage))) return;
+    this.resourceManager.images.setImage(jobRuntime.containerImage);
+
+    // The same socket path as the SSH sidecar (see withSshSidecar).
+    const socketDest =
+      this.containerOrchestration.name === 'podman'
+        ? '/run/podman/podman.sock'
+        : '/var/run/docker.sock';
+    const sdk = getSDK();
+    const rpc = sdk.solana.connection?.rpcEndpoint;
+
+    await this.containerOrchestration.runFlowContainer(jobRuntime.containerImage, {
+      name,
+      // GPU stats need the device; a job without GPU ops (on a node that
+      // may have no GPU driver) gets a sidecar without one.
+      ...(jobUsesGpu(flow) ? { gpu: true } : {}),
+      pid_mode: 'host',
+      networks: { NOSANA_GATEWAY: {} },
+      aliases: [name],
+      restart_policy: 'on-failure',
+      env: {
+        JOB_ADDRESS: flow.id,
+        NOSANA_NETWORK: network,
+        ...(rpc ? { SOLANA_RPC: rpc } : {}),
+        NODE_ADDRESS: sdk.solana.wallet.publicKey.toString(),
+        DOCKER_SOCKET: socketDest,
+        JOB_RUNTIME_PORT,
+      },
+      volumes: [
+        {
+          type: 'bind',
+          name: await this.resolveHostSocketPath(),
+          dest: socketDest,
+          readonly: true,
+        },
+        { name, dest: '/nosana-job-runtime' },
+      ],
+      labels: {
+        [JOB_LABEL]: flow.id,
+        [SERVICE_LABEL]: 'job-runtime',
+      },
+      // The socket makes a compromised sidecar root on the host whatever
+      // runs inside it, so the container itself gets nothing it does not
+      // need: no capabilities (the API, nvidia-smi and /proc need none), no
+      // privilege escalation, and a pid budget that fits node plus its
+      // nvidia-smi spawns.
+      security: {
+        capDrop: ['ALL'],
+        noNewPrivileges: true,
+        pidsLimit: 256,
+      },
+    });
+
+    await this.containerOrchestration.pullImage(this.frpcImage);
+    this.resourceManager.images.setImage(this.frpcImage);
+
+    await this.containerOrchestration.runFlowContainer(this.frpcImage, {
+      ...this.generateFrpcContainerConfig(
+        name,
+        { NOSANA_GATEWAY: {} },
+        flow,
+        [
+          {
+            name,
+            localIp: name,
+            localPorts: JOB_RUNTIME_PORT,
+            customDomain: `${flow.id}.${frp.serverAddr}`,
+          },
+        ],
+        false,
+        undefined,
+      ),
+      restart_policy: 'on-failure',
+      labels: {
+        [JOB_LABEL]: flow.id,
+        [SERVICE_LABEL]: 'job-runtime-frpc',
+      },
+    });
+  }
+
+  /**
+   * Pulls the job runtime image, so the next job's sidecar finds it local.
+   * Runs before each job loop; a cached image costs no registry round trip.
+   */
+  public async pullJobRuntimeImage(): Promise<void> {
+    await this.containerOrchestration.pullImage(configs().jobRuntime.containerImage);
+  }
+
+  /**
+   * Removes the job's API sidecar, its proxy and its volume. Throws on
+   * failure; a container that will not go stays tracked for the next resync.
+   */
+  public async stopJobRuntimeSidecar(flowId: string): Promise<void> {
+    if (!TaskManagerRegistry.getInstance().has(flowId)) return;
+
+    const name = JOB_RUNTIME_PREFIX + flowId;
+    await this.removeJobRuntimeContainers(name);
+    await this.containerOrchestration.deleteVolume(name);
+  }
+
+  /** Removes the sidecar and its proxy by name; one already gone is fine. */
+  private async removeJobRuntimeContainers(name: string): Promise<void> {
+    await Promise.all(
+      [`frpc-${name}`, name].map((container) =>
+        this.containerOrchestration.stopAndDeleteContainer(container),
+      ),
+    );
+  }
+
+  /**
+   * Removes job-runtime-<jobId> volumes left by a job whose stop never ran (the
+   * node died mid-job). The volume resync does not know them, and a reaped
+   * sidecar container leaves its named volume behind. Runs once, on the first
+   * sidecar start after boot. A job still registered keeps its volume, and a
+   * volume still in use fails to delete and is kept for the next boot.
+   */
+  private async removeOrphanedJobRuntimeVolumes(): Promise<void> {
+    const registry = TaskManagerRegistry.getInstance();
+    for (const { Name } of await this.containerOrchestration.listVolumes()) {
+      if (!Name?.startsWith(JOB_RUNTIME_PREFIX)) continue;
+      if (registry.has(Name.slice(JOB_RUNTIME_PREFIX.length))) continue;
+      try {
+        await this.containerOrchestration.deleteVolume(Name);
+      } catch {
+        // In use or already gone.
+      }
+    }
+  }
+
+  /**
    * Opens an interactive PTY exec session into a running job container for the
    * wallet-authorized web terminal. The authorization check is performed by the
-   * caller (the terminal websocket route); this only enforces that the feature
-   * is enabled and that we can reach the runtime over a socket.
+   * caller (the terminal websocket route).
    */
   public async createJobTerminalSession(
     jobId: string,
     options: { op?: string; cols?: number; rows?: number } = {},
   ): Promise<TerminalSession> {
-    if (!this.sshEnabled) {
-      throw new Error('Web terminal is not enabled');
-    }
     return createJobTerminalExec(this.containerOrchestration, jobId, options);
   }
 
@@ -219,32 +382,14 @@ export class Provider {
     publicKey: string,
     expiresAt?: string,
   ): Promise<void> {
-    this.assertSshEnabled();
     await this.sshAccess.authorize(jobId, publicKey, expiresAt);
   }
 
   public async listSshKeysForJob(jobId: string) {
-    this.assertSshEnabled();
     return this.sshAccess.list(jobId);
   }
   public async revokeSshKeyForJob(jobId: string, publicKey: string) {
-    this.assertSshEnabled();
     return this.sshAccess.revoke(jobId, publicKey);
-  }
-
-  /**
-   * SSH requires the runtime to be reached over a socket the sidecar can mount
-   * to exec into the workload. Every SSH entry point, including the web
-   * terminal, checks this and nothing else.
-   */
-  private get sshEnabled(): boolean {
-    return this.containerOrchestration.getProtocol() === 'socket';
-  }
-
-  private assertSshEnabled(): void {
-    if (!this.sshEnabled) {
-      throw new SshAccessError('SSH access is not enabled on this node', 503);
-    }
   }
 
   /** The SSH sidecars of a job, one per operation, created ones included. */
@@ -259,7 +404,7 @@ export class Provider {
   /** The runtime socket as a host path, which is what a bind source must be. */
   private resolveHostSocketPath(): Promise<string> {
     return (this.hostSocketPath ??= this.containerOrchestration.resolveHostPath(
-      this.containerOrchestration.host,
+      this.containerOrchestration.socketPath,
     ));
   }
 
@@ -348,115 +493,111 @@ export class Provider {
         await this.containerOrchestration.createNetwork(name, controller);
 
         const exposed = isOpExposed(op as Operation<'container/run'>);
-        const sshEnabled = this.sshEnabled;
-        if (exposed || sshEnabled) {
-          await this.containerOrchestration.pullImage(
-            this.frpcImage,
-            undefined,
-            controller,
-          );
+        await this.containerOrchestration.pullImage(
+          this.frpcImage,
+          undefined,
+          controller,
+        );
 
-          this.resourceManager.images.setImage(this.frpcImage);
+        this.resourceManager.images.setImage(this.frpcImage);
 
-          const proxies: any[] = [];
-          let isLoadBalanced = false;
-          let deploymentHash: string | undefined;
+        const proxies: any[] = [];
+        let isLoadBalanced = false;
+        let deploymentHash: string | undefined;
 
-          if (exposed) {
-            /**
-             * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
-             * deterministic url generation
-             */
-            const config = NodeConfigsSingleton.getInstance();
-            isLoadBalanced = !!flow.jobDefinition.deployment_id;
-            deploymentHash = isLoadBalanced
-              ? // @ts-ignore
-              config.options.isNodeRun
-                ? flow.jobDefinition.deployment_id
-                : createHash(
-                  `${flow.jobDefinition.deployment_id}:${flow.project}`,
-                  45,
-                )
-              : undefined;
+        if (exposed) {
+          /**
+           * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
+           * deterministic url generation
+           */
+          const config = NodeConfigsSingleton.getInstance();
+          isLoadBalanced = !!flow.jobDefinition.deployment_id;
+          deploymentHash = isLoadBalanced
+            ? // @ts-ignore
+            config.options.isNodeRun
+              ? flow.jobDefinition.deployment_id
+              : createHash(
+                `${flow.jobDefinition.deployment_id}:${flow.project}`,
+                45,
+              )
+            : undefined;
 
-            const generated = generateProxies(
-              flow.id,
-              op,
-              index,
-              ports,
-              name,
-              op.id,
-              deploymentHash,
-            );
-            idMaps = generated.idMap;
-            proxies.push(...generated.proxies);
-          }
-
-          let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+          const generated = generateProxies(
+            flow.id,
+            op,
+            index,
+            ports,
             name,
-            networks,
-            flow,
-            proxies,
-            isLoadBalanced,
+            op.id,
             deploymentHash,
           );
-          if (sshEnabled) {
-            // Keys are job wide and may have been authorized before this
-            // operation started; the seed runs between create and start.
-            sidecarConfig = withSshSidecar(sidecarConfig, {
-              jobId: flow.id,
-              opIndex: index,
-              runtime: {
-                name: this.containerOrchestration.name,
-                host: await this.resolveHostSocketPath(),
-              },
-              prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+          idMaps = generated.idMap;
+          proxies.push(...generated.proxies);
+        }
+
+        let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+          name,
+          networks,
+          flow,
+          proxies,
+          isLoadBalanced,
+          deploymentHash,
+        );
+        // Keys are job wide and may have been authorized before this
+        // operation started; the seed runs between create and start.
+        sidecarConfig = withSshSidecar(sidecarConfig, {
+          jobId: flow.id,
+          opIndex: index,
+          runtime: {
+            name: this.containerOrchestration.name,
+            socketPath: await this.resolveHostSocketPath(),
+          },
+          prepare: (sidecar) => this.sshAccess.prepare(flow.id, sidecar),
+        });
+        frpcContainer = await this.containerOrchestration.runFlowContainer(
+          this.frpcImage,
+          sidecarConfig,
+        );
+
+        if (exposed) {
+          if (op.args.private) {
+            this.repository.updateflowStateSecret(flow.id, {
+              [flow.id]: generateUrlSecretObject(idMaps, op.id),
+              urlmode: 'private',
             });
-          }
-          frpcContainer = await this.containerOrchestration.runFlowContainer(
-            this.frpcImage,
-            sidecarConfig,
-          );
+            emitter.emit('flow:secrets-updated', {
+              flowId: flow.id,
+              opId: op.id,
+            });
+          } else {
+            const newSecret = generateUrlSecretObject(idMaps, op.id);
 
-          if (exposed) {
-            if (op.args.private) {
-              this.repository.updateflowStateSecret(flow.id, {
-                [flow.id]: generateUrlSecretObject(idMaps, op.id),
-                urlmode: 'private',
-              });
-              emitter.emit('flow:secrets-updated', {
-                flowId: flow.id,
-                opId: op.id,
-              });
-            } else {
-              const newSecret = generateUrlSecretObject(idMaps, op.id);
+            const currentSecrets =
+              this.repository.getFlowSecret(flow.id, flow.id) || {};
+            const mergedSecrets = {
+              ...currentSecrets,
+              ...newSecret,
+            };
 
-              const currentSecrets =
-                this.repository.getFlowSecret(flow.id, flow.id) || {};
-              const mergedSecrets = {
-                ...currentSecrets,
-                ...newSecret,
-              };
-
-              this.repository.updateflowStateSecret(flow.id, {
-                [flow.id]: mergedSecrets,
-                urlmode: 'public',
-              });
-              emitter.emit('flow:secrets-updated', {
-                flowId: flow.id,
-                opId: op.id,
-              });
-            }
+            this.repository.updateflowStateSecret(flow.id, {
+              [flow.id]: mergedSecrets,
+              urlmode: 'public',
+            });
+            emitter.emit('flow:secrets-updated', {
+              flowId: flow.id,
+              opId: op.id,
+            });
           }
         }
 
         if (op.args.resources) {
+          const resourceManagerImage = configs().resourceManager.containerImage;
           await this.containerOrchestration.pullImage(
-            s3HelperImage,
+            resourceManagerImage,
             undefined,
             controller,
           );
-          this.resourceManager.images.setImage(s3HelperImage);
+          this.resourceManager.images.setImage(resourceManagerImage);
 
           // transformCollections has already resolved any SpreadMarker objects by this point
           const resourceVolumes = await this.resourceManager.getResourceVolumes(
@@ -492,6 +633,7 @@ export class Provider {
           labels: {
             [JOB_LABEL]: flow.id,
             [OP_LABEL]: op.id,
+            [GROUP_LABEL]: op.execution?.group ?? op.id,
             [OP_INDEX_LABEL]: index.toString(),
           },
         };
@@ -886,6 +1028,15 @@ function getEntrypoint(arg: OperationArgsMap['container/run'], flow: Flow) {
     !flow.jobDefinition.global.entrypoint
     ? arg.entrypoint
     : flow.jobDefinition.global.entrypoint;
+}
+
+/** Whether any of the job's container ops runs with a GPU. */
+function jobUsesGpu(flow: Flow): boolean {
+  return (flow.jobDefinition.ops ?? []).some(
+    (op) =>
+      op.type === 'container/run' &&
+      !!getGpu(op.args as OperationArgsMap['container/run'], flow),
+  );
 }
 
 function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {

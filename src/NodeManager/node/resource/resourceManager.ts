@@ -2,7 +2,7 @@ import { Market, RequiredResource } from '@nosana/sdk';
 import { HFResource, Resource } from '@nosana/sdk/dist/types/resources.js';
 
 import { HostManager } from '../market/hostManager.js';
-import { ContainerOrchestrationInterface } from '../../provider/containerOrchestration/interface.js';
+import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 import { createResourceName } from './helpers/createResourceName.js';
 import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';

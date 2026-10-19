@@ -3,12 +3,12 @@ import { generateKeyPairSync } from 'crypto';
 import type { JobDefinition } from '@nosana/sdk';
 import type { Container } from 'dockerode';
 import type { SshKeyGrant } from '../db/index.js';
-import type { RunContainerArgs } from './containerOrchestration/interface.js';
+import type { RunContainerArgs } from '@nosana/container-orchestrator';
 import {
   JOB_LABEL,
   OP_INDEX_LABEL,
   SERVICE_LABEL,
-} from './containerOrchestration/labels.js';
+} from '@nosana/container-orchestrator';
 import {
   getSshKeyIdentity,
   isValidSshPublicKey,
@@ -46,7 +46,7 @@ export function withSshSidecar(
     jobId: string;
     opIndex: number;
     /** Runtime name and the socket path as the daemon sees it on the host. */
-    runtime: { name: string; host: string };
+    runtime: { name: string; socketPath: string };
     prepare: (container: Container) => Promise<void>;
   },
 ): RunContainerArgs {
@@ -68,7 +68,7 @@ export function withSshSidecar(
       ...(config.volumes ?? []),
       {
         type: 'bind',
-        name: sidecar.runtime.host,
+        name: sidecar.runtime.socketPath,
         dest: socketDest,
         readonly: true,
       },

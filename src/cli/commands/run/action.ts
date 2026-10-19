@@ -5,7 +5,8 @@ import { Provider } from '../../../NodeManager/provider/Provider.js';
 import { ResourceManager } from '../../../NodeManager/node/resource/resourceManager.js';
 import { NodeRepository } from '../../../NodeManager/repository/NodeRepository.js';
 import { DB } from '../../../NodeManager/db/index.js';
-import { selectContainerOrchestrationProvider } from '../../../NodeManager/provider/containerOrchestration/selectContainerOrchestration.js';
+import { selectContainerOrchestrationProvider } from '@nosana/container-orchestrator';
+import { nodeOrchestrationHooks } from '../../../NodeManager/provider/orchestrationHooks.js';
 import { log } from '../../../NodeManager/monitoring/log/NodeLog.js';
 import { ConsoleLogger } from '../../../NodeManager/monitoring/log/console/ConsoleLogger.js';
 import TaskManager, {
@@ -56,7 +57,7 @@ export async function runJob(
       options.podman,
       options.gpu,
       options.trustedExecutionRuntime,
-      repository,
+      nodeOrchestrationHooks(repository),
     );
 
     const resourceManager = new ResourceManager(

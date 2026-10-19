@@ -3,7 +3,7 @@ import { createInterface } from 'readline';
 
 import { parseLogFrames } from './utils/parseBuffer.js';
 import { parseDockerStat } from './utils/parseDockerStat.js';
-import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+import { liveAbortSignal } from '@nosana/container-orchestrator';
 
 import type EventEmitter from 'events';
 import type Dockerode from 'dockerode';

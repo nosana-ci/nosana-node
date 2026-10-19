@@ -6,12 +6,15 @@
     "nosana-node": "./dist/src/index.js"
   },
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev:start": "./docker-run.sh start --docker /var/run/docker.sock",
     "dev:run": "./docker-run.sh run --docker /var/run/docker.sock",
     "dev:podman:start": "./podman-run.sh start",
     "dev:podman:run": "./podman-run.sh run",
-    "build": "npm run prepare && tsc && cp .env ./dist/ && cp .env.prd ./dist/ && cp .env.dev ./dist/",
+    "build": "npm run prepare && tsc && node scripts/rewrite-dist-imports.mjs dist && cp .env ./dist/ && cp .env.prd ./dist/ && cp .env.dev ./dist/",
     "generate": "npm run generate:host-manager",
     "generate:host-manager": "openapi-typescript https://host-manager.k8s.dev.nos.ci/swagger/json -o ./src/NodeManager/clients/hostManager/schema.d.ts",
     "test": "APP_ENV=development DOCKER_CERT_PATH= vitest run",
@@ -21,10 +24,10 @@
     "publish:next": "npm run build && npm publish --tag=next --access public",
     "publish:public": "npm run build && npm publish --access public",
     "prepare": "npm run generate && ts-patch install && typia patch",
-    "prettier": "prettier --check ./src",
-    "prettier:fix": "prettier --write ./src",
-    "eslint": "eslint ./src",
-    "eslint:fix": "eslint --fix ./src",
+    "prettier": "prettier --check ./src ./packages",
+    "prettier:fix": "prettier --write ./src ./packages",
+    "eslint": "eslint ./src ./packages",
+    "eslint:fix": "eslint --fix ./src ./packages",
     "lint": " npm run eslint",
     "lint:fix": "npm run prettier:fix && npm run eslint:fix"
   },

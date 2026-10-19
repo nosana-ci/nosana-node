@@ -21,8 +21,8 @@ export const startNodeCommand = new Command('start')
   .addOption(walletOption)
   .addOption(
     new Option(
-      '--docker, --podman <URI>',
-      'Podman/Docker connection URI',
+      '--docker, --podman <path>',
+      'Podman/Docker socket path',
     ).default('~/.nosana/podman/podman.sock'),
   )
   .addOption(
