@@ -111,7 +111,9 @@ docker build --platform linux/amd64 -f packages/job-runtime/Dockerfile -t nosana
 The node never pulls the image; it uses whatever `JOB_RUNTIME_IMAGE` names in the
 local image store. Like `FRP_SERVER_IMAGE` it is set in `.env`, currently to
 `nosana/job-runtime:local`.
-**That tag is not on a registry.** If the image is removed (by
+**That tag is not on a registry.** The manual `job runtime build` CI job
+pushes `nosana/job-runtime:<short sha>`, then `job runtime bump` commits that
+tag to `.env` on the branch it ran for. If the image is removed (by
 `nosana node prune`, or by the image resync after 24 h with no job), jobs run
 without a sidecar until the image is rebuilt or pulled again.
 
