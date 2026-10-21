@@ -113,6 +113,24 @@ describe('RuntimeLog', () => {
       expect(console.log).not.toHaveBeenCalled();
     });
 
+    it('writes the workload’s output too, which node run prints', () => {
+      logEmitter.emit('log', {
+        class: 'FlowStore',
+        method: 'displayLog',
+        arguments: ['/docker-entrypoint.sh: Configuration complete\n'],
+        timestamp: new Date().toISOString(),
+        type: 'call',
+      } as LogEntry);
+
+      // One line, the output's own newline escaped inside it.
+      expect(written).toHaveLength(1);
+      expect(written[0].trimEnd()).not.toContain('\n');
+      expect(JSON.parse(written[0].slice(1))).toMatchObject({
+        type: 'log',
+        log: '/docker-entrypoint.sh: Configuration complete\n',
+      });
+    });
+
     it('writes a pull’s progress frames too, which draw its bars', () => {
       logEmitter.emit('log', {
         class: 'MultiProgressBarReporter',
