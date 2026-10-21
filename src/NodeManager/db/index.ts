@@ -3,19 +3,20 @@ import os from 'os';
 import { LowSync } from 'lowdb/lib';
 import { JSONFileSyncPreset } from 'lowdb/node';
 
-import { Flow } from '@nosana/sdk';
+import type { ResourceHistory, VolumeResource } from '@nosana/job-runtime/resources';
+
 import { CudaCheckSuccessResponse } from '../types/index.js';
 
 import { pkg } from '../../static/index.js';
 
-export type SshKeyGrant = { sshPublicKey: string; expiresAt?: string };
-
 export type NodeDb = {
-  sshKeyGrants?: Record<string, SshKeyGrant[]>;
-  /** One SSH host key (PKCS#8 PEM) per job, shared by all of its sidecars. */
-  sshHostKeys?: Record<string, string>;
-  flows: { [key: string]: Flow };
   resources: Resources;
+  /**
+   * The last job this node submitted a result for. An RPC can still answer
+   * its run for a while after, and the node must not take that for a job it
+   * still holds (see RunHandler).
+   */
+  finishedJob?: string;
   info: {
     version: string;
     country: string;
@@ -62,40 +63,8 @@ export type ContainerResource = {
   createdAt: Date;
 };
 
-export type ResourceHistory = {
-  lastUsed: Date;
-  usage: number;
-  required: boolean;
-  isPrivate?: boolean;
-  /**
-   * The project a resource is scoped to when it must not be shared freely
-   * across projects. Absent on shared, public resources.
-   *
-   * For a volume it is set once the resource is mounted writable (`allowWrite`)
-   * or fetched from an auth-gated remote: a writable mount can leave the job's
-   * own bytes behind, and an auth-gated resource is private to the credentials
-   * that fetched it, so the volume is keyed by project and never reused by
-   * another — a different project falls through to a clean copy of its own.
-   *
-   * For a private image it is the project the image was last pulled for. The
-   * daemon holds one copy per image reference, so this gates reuse rather than
-   * separating storage: a job from a different project must re-authenticate
-   * (forcing a pull) before it may reuse the cached copy.
-   */
-  project?: string;
-};
-
-export type VolumeResource = ResourceHistory & {
-  volume: string;
-  /**
-   * True from the moment the Docker volume is created until its download
-   * completes. The entry is written before the download starts so that a
-   * crash mid-download cannot orphan the volume: a pending entry is resynced
-   * when its resource is requested again, and expired like any other entry
-   * otherwise. Absent on entries written before this field existed.
-   */
-  pending?: boolean;
-};
+/** The cache records, shared with a job's sidecar (see @nosana/job-runtime/resources). */
+export type { ResourceHistory, VolumeResource };
 
 const initial_state: NodeDb = {
   resources: {
@@ -103,7 +72,6 @@ const initial_state: NodeDb = {
     volumes: {},
     containers: {},
   },
-  flows: {},
   info: {
     version: pkg.version,
     country: '',
@@ -133,11 +101,14 @@ const initial_state: NodeDb = {
 
 export class DB {
   public db: LowSync<NodeDb>;
+  /** The node's data directory, the database's and the jobs' runtime sockets'. */
+  public readonly dir: string;
 
   constructor(configLocation: string) {
     if (configLocation[0] === '~') {
       configLocation = configLocation.replace('~', os.homedir());
     }
+    this.dir = configLocation;
 
     fs.mkdirSync(configLocation, { recursive: true });
 
@@ -156,8 +127,10 @@ export class DB {
       this.db.data.resources.containers = {};
     }
 
-    if (!this.db.data.flows) {
-      this.db.data.flows = initial_state.flows;
+    // A job's records are its runtime's now. Node versions that ran jobs
+    // themselves kept them here.
+    for (const legacy of ['flows', 'sshKeyGrants', 'sshHostKeys']) {
+      delete (this.db.data as Record<string, unknown>)[legacy];
     }
 
     if (!this.db.data.info) {

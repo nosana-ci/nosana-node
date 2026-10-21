@@ -1,0 +1,108 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import chalk from 'chalk';
+import { logEmitter, type LogEntry } from '@nosana/common';
+
+import { TaskManagerRegistry } from '../../taskManager/TaskManagerRegistry.js';
+import { RuntimeLog } from '../RuntimeLog.js';
+import { LogStream } from '../streams.js';
+
+chalk.level = 0;
+
+const JOB = 'job';
+
+describe('RuntimeLog', () => {
+  let stream: LogStream;
+  let runtimeLog: RuntimeLog;
+  let pushed: any[];
+  const task = { addlog: vi.fn() };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stream = new LogStream(JOB);
+    pushed = [];
+    vi.spyOn(stream, 'push').mockImplementation((entry) => void pushed.push(entry));
+    runtimeLog = new RuntimeLog(JOB, stream);
+    TaskManagerRegistry.getInstance().register(JOB, task as any);
+  });
+
+  afterEach(() => {
+    runtimeLog.close();
+    TaskManagerRegistry.getInstance().remove(JOB);
+    vi.restoreAllMocks();
+  });
+
+  it('streams a replayed pull’s progress and mirrors it into the job’s system log', () => {
+    logEmitter.emit('log', {
+      class: 'MultiProgressBarReporter',
+      method: 'update',
+      arguments: [{ status: 'Downloading', id: 'layer' }],
+      timestamp: new Date().toISOString(),
+      type: 'call',
+    } as LogEntry);
+
+    expect(pushed).toEqual([
+      expect.objectContaining({
+        job: JOB,
+        type: 'multi-process-bar-update',
+        payload: { event: { status: 'Downloading', id: 'layer' } },
+      }),
+    ]);
+    expect(task.addlog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        opId: 'system',
+        group: 'system',
+        type: 'info',
+        message: {
+          type: 'multi-process-bar-update',
+          payload: { event: { status: 'Downloading', id: 'layer' } },
+        },
+      }),
+    );
+  });
+
+  it('logs the job’s own phases on all three', () => {
+    runtimeLog.phase('error', 'Job definition validation failed');
+
+    expect(pushed[0]).toMatchObject({
+      job: JOB,
+      type: 'error',
+      log: 'Job definition validation failed',
+    });
+    expect(task.addlog).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', message: 'Job definition validation failed' }),
+    );
+    expect(console.error).toHaveBeenCalledWith('Job definition validation failed');
+  });
+
+  it('leaves out what is not a job phase', () => {
+    logEmitter.emit('log', {
+      class: 'MarketHandler',
+      method: 'check',
+      arguments: [],
+      timestamp: new Date().toISOString(),
+      type: 'call',
+    } as LogEntry);
+
+    expect(pushed).toEqual([]);
+  });
+});
+
+describe('LogStream', () => {
+  it('replays its history to a late subscriber and refuses another job', () => {
+    const stream = new LogStream(JOB);
+    stream.push({ job: JOB, log: 'a', method: 'm', type: 'info', timestamp: 1 });
+
+    const ws = { send: vi.fn(), close: vi.fn() } as any;
+    stream.subscribe(ws, JOB);
+    expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+      path: 'log',
+      data: JSON.stringify({ job: JOB, log: 'a', method: 'm', type: 'info', timestamp: 1 }),
+    });
+
+    const other = { send: vi.fn(), close: vi.fn() } as any;
+    stream.subscribe(other, 'another job');
+    expect(other.close).toHaveBeenCalledWith(1008, 'Invalid job address');
+    expect(other.send).not.toHaveBeenCalled();
+  });
+});

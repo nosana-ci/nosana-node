@@ -18,7 +18,7 @@ const packagesDir = path.resolve(process.cwd(), 'packages');
 
 // specifier -> emitted entry point, for every `exports` entry of every
 // workspace package tsc emitted (`@nosana/job-runtime`,
-// `@nosana/job-runtime/taskManager`, ...). Entries tsc did not emit stay in
+// `@nosana/job-runtime/host`, ...). Entries tsc did not emit stay in
 // `missing`: an import of one would never resolve at runtime. Published
 // @nosana packages (sdk, ssh, ipfs, ...) are not workspace packages and stay
 // bare.

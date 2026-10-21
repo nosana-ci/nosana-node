@@ -1,7 +1,6 @@
 import { Container } from 'dockerode';
 import { OperationError } from '@nosana/common';
 import type { OrchestrationHooks } from '../hooks.js';
-import { ReturnedStatus } from '../types.js';
 import { DockerContainerOrchestration } from '../docker/index.js';
 import { RunContainerArgs } from '../interface.js';
 import { createPodmanRunOptions } from './utils/createPodmanRunOptions.js';
@@ -63,7 +62,9 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(createPodmanRunOptions(image, args, this.gpu)),
+          body: JSON.stringify(
+            createPodmanRunOptions(image, this.withHookLabels(args), this.gpu),
+          ),
         });
 
         if (create.status === 201) {

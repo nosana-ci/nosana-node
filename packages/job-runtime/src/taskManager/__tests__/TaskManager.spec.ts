@@ -67,8 +67,6 @@ function createProvider(
       },
     ),
     stopTaskManagerOperation: vi.fn(async () => {}),
-    startJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
-    stopJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
   } as unknown as OrchestrationProvider;
 }
 
@@ -100,8 +98,6 @@ function createServiceProvider(
       },
     ),
     stopTaskManagerOperation: vi.fn(async () => {}),
-    startJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
-    stopJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
   } as unknown as OrchestrationProvider;
 }
 
@@ -268,136 +264,6 @@ describe('TaskManager', () => {
         'stopped',
       ]);
       expect(state.status).toEqual('failed');
-    });
-  });
-
-  describe('job runtime sidecar', () => {
-    /** A service provider that records the order of op and sidecar calls. */
-    function createSidecarProvider(order: string[]): OrchestrationProvider {
-      const service = createServiceProvider({ server: 0 });
-      return {
-        ...service,
-        runTaskManagerOperation: vi.fn(
-          (
-            flow: Flow,
-            op: Operation<OperationType>,
-            controller: AbortController,
-            emitter: EventEmitter,
-          ) => {
-            order.push(`run:${op.id}`);
-            return service.runTaskManagerOperation(
-              flow,
-              op,
-              controller,
-              emitter,
-            );
-          },
-        ),
-        startJobRuntimeSidecar: vi.fn(async () => {
-          order.push('sidecar:start');
-        }),
-        stopJobRuntimeSidecar: vi.fn(async () => {
-          order.push('sidecar:stop');
-        }),
-      } as unknown as OrchestrationProvider;
-    }
-
-    it('starts the sidecar before the first op and stops it when the job ends', async () => {
-      const order: string[] = [];
-      const provider = createSidecarProvider(order);
-      const repository = new MemoryFlowRepository();
-      const manager = new TaskManager(
-        provider,
-        repository,
-        TEST_JOB_ID,
-        TEST_PROJECT,
-        TEST_CONTEXT,
-        createJobDefinition([createRunOp('server')]),
-      );
-      manager.bootstrap();
-
-      const running = manager.start();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(provider.startJobRuntimeSidecar).toHaveBeenCalledTimes(1);
-      expect(provider.startJobRuntimeSidecar).toHaveBeenCalledWith(
-        expect.objectContaining({ id: TEST_JOB_ID }),
-      );
-      expect(order).toEqual(['sidecar:start', 'run:server']);
-
-      await manager.stop(StopReasons.STOPPED);
-      await running;
-
-      // Once from start()'s cleanup, once more from stop().
-      expect(provider.stopJobRuntimeSidecar).toHaveBeenCalledWith(TEST_JOB_ID);
-      expect(provider.stopJobRuntimeSidecar).toHaveBeenCalledTimes(2);
-      expect(repository.getFlowState(TEST_JOB_ID).status).toEqual('success');
-    });
-
-    it('stops the sidecar when the job completes on its own', async () => {
-      const provider = {
-        ...createProvider(),
-        startJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
-        stopJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
-      } as unknown as OrchestrationProvider;
-
-      const repository = await runJob(provider, [createRunOp('op-1')]);
-
-      expect(provider.startJobRuntimeSidecar).toHaveBeenCalledTimes(1);
-      expect(provider.stopJobRuntimeSidecar).toHaveBeenCalledTimes(1);
-      expect(provider.stopJobRuntimeSidecar).toHaveBeenCalledWith(TEST_JOB_ID);
-      expect(repository.getFlowState(TEST_JOB_ID).status).toEqual('success');
-    });
-
-    it('reports a sidecar failure off the node and runs the job', async () => {
-      const provider = {
-        ...createProvider(),
-        startJobRuntimeSidecar: vi.fn(() =>
-          Promise.reject(new Error('no image')),
-        ),
-      } as unknown as OrchestrationProvider;
-
-      const repository = await runJob(provider, [createRunOp('op-1')]);
-
-      expect(repository.getFlowState(TEST_JOB_ID).status).toEqual('success');
-      expect(reportError).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error_type: 'jobRuntimeSidecarStart',
-          error_message: 'no image',
-        }),
-      );
-    });
-
-    it('skips ops a stop marked while the sidecar was starting', async () => {
-      let releaseSidecar!: () => void;
-      const provider = {
-        ...createProvider(),
-        startJobRuntimeSidecar: vi.fn(
-          () => new Promise<void>((resolve) => (releaseSidecar = resolve)),
-        ),
-        stopJobRuntimeSidecar: vi.fn(() => Promise.resolve()),
-      } as unknown as OrchestrationProvider;
-      const repository = new MemoryFlowRepository();
-      const manager = new TaskManager(
-        provider,
-        repository,
-        TEST_JOB_ID,
-        TEST_PROJECT,
-        TEST_CONTEXT,
-        createJobDefinition([createRunOp('op-1')]),
-      );
-      manager.bootstrap();
-
-      const running = manager.start();
-      await new Promise((resolve) => setImmediate(resolve));
-      const stopping = manager.stop(StopReasons.STOPPED);
-      releaseSidecar();
-      await stopping;
-      await running;
-
-      expect(provider.runTaskManagerOperation).not.toHaveBeenCalled();
-      expect(repository.getFlowState(TEST_JOB_ID).opStates[0].status).toEqual(
-        'stopped',
-      );
     });
   });
 });

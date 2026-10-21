@@ -1,6 +1,6 @@
 /**
- * The task manager on its own, for hosts that run jobs but serve no job API
- * (the node): `@nosana/job-runtime/taskManager` loads none of `api/`.
+ * The task manager: one job's operation lifecycle, which the job runtime
+ * sidecar runs (see ../runtime/runJob.ts).
  */
 export {
   default as TaskManager,

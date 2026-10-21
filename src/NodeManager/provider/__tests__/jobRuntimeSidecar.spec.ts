@@ -1,18 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Flow } from '@nosana/sdk';
 
 import { Provider } from '../Provider.js';
-import { TaskManagerRegistry } from '@nosana/job-runtime/taskManager';
-import type { TaskManager } from '@nosana/job-runtime/taskManager';
 
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
 const TEST_JOB_RUNTIME_IMAGE = 'test-job-runtime:latest';
 const TEST_JOB = 'job-abc';
-const TEST_NODE = 'node-address';
 const TEST_RPC = 'https://rpc.example.com';
+const TEST_HOST_DIR = '/root/.nosana/jobs/job-abc';
 
-const solana: { connection?: { rpcEndpoint: string } } = {};
+const TEST_NODE = 'node-xyz';
+
+/** An error as dockerode throws it, with the runtime's HTTP status. */
+const runtimeError = (statusCode: number, message: string) =>
+  Object.assign(new Error(message), { statusCode });
+
+const solana: { connection?: { rpcEndpoint: string }; wallet?: unknown } = {
+  wallet: { publicKey: { toString: () => TEST_NODE } },
+};
 
 vi.mock('../../configs/configs.js', () => ({
   configs: () => ({
@@ -24,16 +29,12 @@ vi.mock('../../configs/configs.js', () => ({
     },
     network: 'devnet',
     jobRuntime: { containerImage: TEST_JOB_RUNTIME_IMAGE },
+    resourceManager: { containerImage: 'test-resource-manager:latest' },
   }),
 }));
 
 vi.mock('../../sdk/index.js', () => ({
-  getSDK: () => ({
-    solana: {
-      ...solana,
-      wallet: { publicKey: { toString: () => TEST_NODE } },
-    },
-  }),
+  getSDK: () => ({ solana }),
 }));
 
 vi.mock('@nosana/common', async () => {
@@ -44,267 +45,355 @@ vi.mock('@nosana/common', async () => {
   };
 });
 
-const flow = {
-  id: TEST_JOB,
-  project: 'project',
-  jobDefinition: {
-    version: '0.1',
-    type: 'container',
-    ops: [
-      { type: 'container/run', id: 'run', args: { image: 'ubuntu', gpu: true } },
-    ],
-  },
-  state: {},
-} as unknown as Flow;
-
 describe('Provider job runtime sidecar', () => {
   let orchestration: any;
   let resourceManager: any;
+  let repository: any;
   let provider: Provider;
+  let gpus: unknown[];
+  let inspectSidecar: ReturnType<typeof vi.fn>;
+  let sidecar: any;
+
+  const sidecarArgs = () =>
+    orchestration.runFlowContainer.mock.calls.find(
+      ([image]: [string]) => image === TEST_JOB_RUNTIME_IMAGE,
+    )?.[1];
 
   beforeEach(() => {
     solana.connection = { rpcEndpoint: TEST_RPC };
+    gpus = [{ index: 0 }];
     orchestration = {
       name: 'docker',
+      gpu: 'all',
       socketPath: '/var/run/docker.sock',
-      resolveHostPath: vi.fn(async () => '/host/docker.sock'),
+      resolveHostPath: vi.fn(async (path: string) =>
+        path === '/var/run/docker.sock' ? '/host/docker.sock' : `/host${path}`,
+      ),
       stopAndDeleteContainer: vi.fn().mockResolvedValue(undefined),
       pullImage: vi.fn().mockResolvedValue(undefined),
-      hasImage: vi.fn().mockResolvedValue(true),
+      createNetwork: vi.fn().mockResolvedValue(undefined),
       listVolumes: vi.fn().mockResolvedValue([]),
       runFlowContainer: vi.fn().mockResolvedValue({ id: 'container' }),
+      getContainersByLabels: vi.fn().mockResolvedValue([]),
+      listContainersByLabels: vi.fn().mockResolvedValue([]),
+      doesContainerExist: vi.fn().mockResolvedValue(true),
       deleteVolume: vi.fn().mockResolvedValue(undefined),
+      getContainer: vi.fn(() => sidecar),
     };
-    resourceManager = { images: { setImage: vi.fn() } };
-    provider = new Provider(orchestration, {} as any, resourceManager);
-    TaskManagerRegistry.getInstance().register(
-      TEST_JOB,
-      {} as unknown as TaskManager,
-    );
+    sidecar = {
+      inspect: (...args: unknown[]) => inspectSidecar(...args),
+      wait: vi.fn(async () => ({ StatusCode: 0 })),
+      start: vi.fn(async () => undefined),
+    };
+    inspectSidecar = vi.fn(async () => ({
+      State: { Running: true },
+      NetworkSettings: { Networks: { NOSANA_GATEWAY: { IPAddress: '192.168.101.7' } } },
+    }));
+    resourceManager = {
+      volumes: { resourceManagerImage: 'test-resource-manager:latest' },
+    };
+    repository = { getNodeInfo: () => ({ gpus: { devices: gpus } }) };
+    provider = new Provider(orchestration, repository, resourceManager);
   });
 
-  afterEach(() => {
-    TaskManagerRegistry.getInstance().remove(TEST_JOB);
-  });
+  describe('startJobRuntime', () => {
+    it('runs the sidecar with the job address, the host it runs on and its socket', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 
-  describe('startJobRuntimeSidecar', () => {
-    it('runs the sidecar with the runtime socket, host pids and a GPU', async () => {
-      await provider.startJobRuntimeSidecar(flow);
-
-      expect(orchestration.hasImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
-      expect(orchestration.pullImage).not.toHaveBeenCalledWith(
-        TEST_JOB_RUNTIME_IMAGE,
-      );
-      expect(resourceManager.images.setImage).toHaveBeenCalledWith(
-        TEST_JOB_RUNTIME_IMAGE,
-      );
-      expect(orchestration.runFlowContainer).toHaveBeenNthCalledWith(
-        1,
-        TEST_JOB_RUNTIME_IMAGE,
-        {
-          name: `job-runtime-${TEST_JOB}`,
-          gpu: true,
-          pid_mode: 'host',
-          networks: { NOSANA_GATEWAY: {} },
-          aliases: [`job-runtime-${TEST_JOB}`],
-          restart_policy: 'on-failure',
-          env: {
-            JOB_ADDRESS: TEST_JOB,
-            NOSANA_NETWORK: 'devnet',
-            SOLANA_RPC: TEST_RPC,
-            NODE_ADDRESS: TEST_NODE,
-            DOCKER_SOCKET: '/var/run/docker.sock',
-            JOB_RUNTIME_PORT: '8080',
-          },
-          volumes: [
-            {
-              type: 'bind',
-              name: '/host/docker.sock',
-              dest: '/var/run/docker.sock',
-              readonly: true,
-            },
-            { name: `job-runtime-${TEST_JOB}`, dest: '/nosana-job-runtime' },
-          ],
-          labels: {
-            'com.nosana.job': TEST_JOB,
-            'com.nosana.service': 'job-runtime',
-          },
-          security: { capDrop: ['ALL'], noNewPrivileges: true, pidsLimit: 256 },
-        },
-      );
-      // Tracked like any job container, so a resync reaps it.
-      expect(orchestration.runFlowContainer.mock.calls[0][1].track).toBeUndefined();
-    });
-
-    it('publishes the sidecar at <jobId>.<frp server>', async () => {
-      await provider.startJobRuntimeSidecar(flow);
-
-      expect(orchestration.pullImage).toHaveBeenCalledWith(TEST_FRPC_IMAGE);
-      expect(resourceManager.images.setImage).toHaveBeenCalledWith(
-        TEST_FRPC_IMAGE,
-      );
-      const [image, args] = orchestration.runFlowContainer.mock.calls[1];
-      expect(image).toBe(TEST_FRPC_IMAGE);
-      expect(args).toMatchObject({
-        name: `frpc-job-runtime-${TEST_JOB}`,
-        cmd: ['/entrypoint.sh'],
+      expect(orchestration.pullImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
+      // No restart policy: the node starts it again (see JobRuntimeSession).
+      expect(sidecarArgs()).toEqual({
+        name: `job-runtime-${TEST_JOB}`,
+        gpu: true,
+        pid_mode: 'host',
         networks: { NOSANA_GATEWAY: {} },
-        requires_network_mode: true,
-        restart_policy: 'on-failure',
+        aliases: [`job-runtime-${TEST_JOB}`],
+        env: {
+          JOB_ADDRESS: TEST_JOB,
+          JOB_KIND: 'onchain',
+          NODE_ADDRESS: TEST_NODE,
+          NOSANA_NETWORK: 'devnet',
+          SOLANA_RPC: TEST_RPC,
+          CONTAINER_RUNTIME: 'docker',
+          DOCKER_SOCKET: '/var/run/docker.sock',
+          GPU: 'all',
+          FRP_SERVER_ADDR: TEST_SERVER_ADDRESS,
+          FRP_SERVER_PORT: '7000',
+          FRP_SERVER_IMAGE: TEST_FRPC_IMAGE,
+          RESOURCE_MANAGER_IMAGE: 'test-resource-manager:latest',
+          NOSANA_NODE_VERSION: expect.any(String),
+          JOB_RUNTIME_PORT: '8080',
+        },
+        volumes: [
+          {
+            type: 'bind',
+            name: '/host/docker.sock',
+            dest: '/var/run/docker.sock',
+            readonly: true,
+          },
+          { name: `job-runtime-${TEST_JOB}`, dest: '/nosana-job-runtime' },
+          { type: 'bind', name: `/host${TEST_HOST_DIR}`, dest: '/nosana-host' },
+        ],
         labels: {
           'com.nosana.job': TEST_JOB,
-          'com.nosana.service': 'job-runtime-frpc',
+          'com.nosana.node': TEST_NODE,
+          'com.nosana.service': 'job-runtime',
         },
-      });
-      expect(args.env).toEqual({
-        FRP_SERVER_ADDR: TEST_SERVER_ADDRESS,
-        FRP_SERVER_PORT: '7000',
-        NOSANA_ID: TEST_JOB,
-        JOB_ID: TEST_JOB,
-        DEPLOYMENT_ID: '',
-        FRP_PROXIES: JSON.stringify([
-          {
-            name: `job-runtime-${TEST_JOB}`,
-            localIp: `job-runtime-${TEST_JOB}`,
-            localPorts: '8080',
-            customDomain: `${TEST_JOB}.${TEST_SERVER_ADDRESS}`,
-          },
-        ]),
+        security: {
+          capDrop: ['ALL'],
+          noNewPrivileges: true,
+          pidsLimit: 256,
+        },
       });
     });
 
-    it('removes a leftover pair before creating it again', async () => {
-      await provider.startJobRuntimeSidecar(flow);
+    it('starts an inline run’s sidecar as one, on a gateway network it makes sure of', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'inline');
+
+      expect(sidecarArgs().env.JOB_KIND).toBe('inline');
+      expect(orchestration.createNetwork).toHaveBeenCalledWith('NOSANA_GATEWAY');
+      expect(orchestration.createNetwork.mock.invocationCallOrder[0]).toBeLessThan(
+        orchestration.runFlowContainer.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('starts no frpc of its own: the sidecar publishes its job API', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(orchestration.runFlowContainer).toHaveBeenCalledTimes(1);
+    });
+
+    it('replaces a sidecar a previous node left, keeping its volume', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 
       expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledWith(
         `job-runtime-${TEST_JOB}`,
       );
-      expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledWith(
-        `frpc-job-runtime-${TEST_JOB}`,
-      );
       expect(
-        orchestration.stopAndDeleteContainer.mock.invocationCallOrder[1],
+        orchestration.stopAndDeleteContainer.mock.invocationCallOrder[0],
       ).toBeLessThan(orchestration.runFlowContainer.mock.invocationCallOrder[0]);
       expect(orchestration.deleteVolume).not.toHaveBeenCalled();
+    });
+
+    it('gives a node without GPUs a sidecar without one', async () => {
+      gpus = [];
+
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(sidecarArgs()).not.toHaveProperty('gpu');
+    });
+
+    it('passes the TEE runtime the node offers', async () => {
+      orchestration.teeRuntime = 'SEV-GUEST';
+
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(sidecarArgs().env.TEE_RUNTIME).toBe('SEV-GUEST');
     });
 
     it('mounts the podman socket where the sidecar expects it on podman', async () => {
       orchestration.name = 'podman';
 
-      await provider.startJobRuntimeSidecar(flow);
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 
-      const args = orchestration.runFlowContainer.mock.calls[0][1];
-      expect(args.env.DOCKER_SOCKET).toBe('/run/podman/podman.sock');
-      expect(args.volumes[0]).toEqual({
-        type: 'bind',
-        name: '/host/docker.sock',
-        dest: '/run/podman/podman.sock',
-        readonly: true,
+      const args = sidecarArgs();
+      expect(args.env).toMatchObject({
+        CONTAINER_RUNTIME: 'podman',
+        DOCKER_SOCKET: '/run/podman/podman.sock',
       });
+      expect(args.volumes[0]).toMatchObject({ dest: '/run/podman/podman.sock' });
     });
 
     it('leaves SOLANA_RPC unset when the SDK has no connection', async () => {
       solana.connection = undefined;
 
-      await provider.startJobRuntimeSidecar(flow);
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 
-      const args = orchestration.runFlowContainer.mock.calls[0][1];
-      expect(args.env).not.toHaveProperty('SOLANA_RPC');
+      expect(sidecarArgs().env).not.toHaveProperty('SOLANA_RPC');
     });
 
-    it('skips the sidecar without pulling when its image is not local', async () => {
-      orchestration.hasImage.mockResolvedValue(false);
-
-      await provider.startJobRuntimeSidecar(flow);
-
-      expect(orchestration.pullImage).not.toHaveBeenCalled();
-      expect(orchestration.runFlowContainer).not.toHaveBeenCalled();
-    });
-
-    it('requests no GPU for a job without GPU ops', async () => {
-      const cpuFlow = {
-        ...flow,
-        jobDefinition: {
-          ...flow.jobDefinition,
-          ops: [{ type: 'container/run', id: 'run', args: { image: 'ubuntu' } }],
-        },
-      } as unknown as Flow;
-
-      await provider.startJobRuntimeSidecar(cpuFlow);
-
-      const args = orchestration.runFlowContainer.mock.calls[0][1];
-      expect(args).not.toHaveProperty('gpu');
-    });
-
-    it('requests a GPU when the job sets it globally', async () => {
-      const globalFlow = {
-        ...flow,
-        jobDefinition: {
-          ...flow.jobDefinition,
-          global: { gpu: true },
-          ops: [{ type: 'container/run', id: 'run', args: { image: 'ubuntu' } }],
-        },
-      } as unknown as Flow;
-
-      await provider.startJobRuntimeSidecar(globalFlow);
-
-      expect(orchestration.runFlowContainer.mock.calls[0][1].gpu).toBe(true);
-    });
-
-    it('does nothing for a flow the job handler did not register (benchmark, local run)', async () => {
-      TaskManagerRegistry.getInstance().remove(TEST_JOB);
-
-      await provider.startJobRuntimeSidecar(flow);
-
-      expect(orchestration.stopAndDeleteContainer).not.toHaveBeenCalled();
-      expect(orchestration.listVolumes).not.toHaveBeenCalled();
-      expect(orchestration.runFlowContainer).not.toHaveBeenCalled();
-    });
-
-    it('sweeps volumes of jobs that are no longer registered, once', async () => {
-      TaskManagerRegistry.getInstance().register(
-        'job-live',
-        {} as unknown as TaskManager,
-      );
+    it('sweeps the volumes of other jobs once, keeping this job’s', async () => {
       orchestration.listVolumes.mockResolvedValue([
-        { Name: 'job-runtime-job-dead' },
-        { Name: 'job-runtime-job-live' },
-        { Name: 'some-resource' },
+        { Name: 'job-runtime-old' },
+        { Name: `job-runtime-${TEST_JOB}` },
+        { Name: 'unrelated' },
       ]);
-      orchestration.deleteVolume.mockImplementation(async (name: string) => {
-        if (name === 'job-runtime-job-dead') throw new Error('in use');
-      });
 
-      try {
-        await expect(provider.startJobRuntimeSidecar(flow)).resolves.toBeUndefined();
-        await provider.startJobRuntimeSidecar(flow);
-      } finally {
-        TaskManagerRegistry.getInstance().remove('job-live');
-      }
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 
       expect(orchestration.listVolumes).toHaveBeenCalledTimes(1);
-      expect(orchestration.deleteVolume.mock.calls).toEqual([
-        ['job-runtime-job-dead'],
+      expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
+      expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-runtime-old');
+    });
+
+    it('throws when the sidecar cannot be pulled or run', async () => {
+      orchestration.pullImage.mockRejectedValueOnce(new Error('registry down'));
+      await expect(
+        provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain'),
+      ).rejects.toThrow('registry down');
+
+      orchestration.runFlowContainer.mockRejectedValueOnce(new Error('no space'));
+      await expect(
+        provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain'),
+      ).rejects.toThrow('no space');
+    });
+  });
+
+  describe('jobRuntimeUrl', () => {
+    it('answers the sidecar’s address on the gateway network', async () => {
+      expect(await provider.jobRuntimeUrl(TEST_JOB)).toBe('http://192.168.101.7:8080');
+      expect(orchestration.getContainer).toHaveBeenCalledWith(`job-runtime-${TEST_JOB}`);
+    });
+
+    it('answers nothing for a sidecar that is not running', async () => {
+      inspectSidecar.mockResolvedValue({ State: { Running: false } });
+      expect(await provider.jobRuntimeUrl(TEST_JOB)).toBeUndefined();
+
+      inspectSidecar.mockRejectedValue(new Error('no such container'));
+      expect(await provider.jobRuntimeUrl('another-job')).toBeUndefined();
+    });
+
+    it('looks the address up once for a burst of requests, and again once the job is gone', async () => {
+      await provider.jobRuntimeUrl(TEST_JOB);
+      await provider.jobRuntimeUrl(TEST_JOB);
+      expect(inspectSidecar).toHaveBeenCalledTimes(1);
+
+      await provider.stopJobRuntime(TEST_JOB);
+      await provider.jobRuntimeUrl(TEST_JOB);
+      expect(inspectSidecar).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('hasJobRuntime', () => {
+    it('finds the job’s sidecar, running or exited, by its name', async () => {
+      expect(await provider.hasJobRuntime(TEST_JOB)).toBe(true);
+      expect(orchestration.doesContainerExist).toHaveBeenCalledWith(`job-runtime-${TEST_JOB}`);
+
+      orchestration.doesContainerExist.mockResolvedValue(false);
+      expect(await provider.hasJobRuntime(TEST_JOB)).toBe(false);
+    });
+
+    describe('when the runtime fails to answer', () => {
+      beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout'] }));
+      afterEach(() => vi.useRealTimers());
+
+      it('asks again, and answers once it does', async () => {
+        orchestration.doesContainerExist
+          .mockRejectedValueOnce(runtimeError(500, 'server error'))
+          .mockRejectedValueOnce(new Error('connect ENOENT /var/run/docker.sock'))
+          .mockResolvedValue(true);
+
+        const found = provider.hasJobRuntime(TEST_JOB);
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(await found).toBe(true);
+        expect(orchestration.doesContainerExist).toHaveBeenCalledTimes(3);
+      });
+
+      it('throws its last error after about two minutes', async () => {
+        orchestration.doesContainerExist.mockRejectedValue(
+          runtimeError(500, 'server error'),
+        );
+
+        const found = provider.hasJobRuntime(TEST_JOB);
+        const failed = expect(found).rejects.toThrow('server error');
+        await vi.advanceTimersByTimeAsync(110_000);
+        expect(orchestration.doesContainerExist).toHaveBeenCalledTimes(23);
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        await failed;
+        expect(orchestration.doesContainerExist).toHaveBeenCalledTimes(24);
+      });
+    });
+  });
+
+  describe('waitForJobRuntime', () => {
+    it('answers the exit code of a sidecar that has exited, without waiting', async () => {
+      inspectSidecar.mockResolvedValue({ State: { Running: false, ExitCode: 3 } });
+
+      expect(await provider.waitForJobRuntime(TEST_JOB)).toEqual({ exitCode: 3 });
+      expect(sidecar.wait).not.toHaveBeenCalled();
+    });
+
+    it('waits for a running one, again when the runtime drops the wait', async () => {
+      inspectSidecar
+        .mockResolvedValueOnce({ State: { Running: true } })
+        .mockResolvedValueOnce({ State: { Running: true } })
+        .mockResolvedValue({ State: { Running: false, ExitCode: 0 } });
+      sidecar.wait.mockRejectedValueOnce(new Error('socket hang up'));
+
+      expect(await provider.waitForJobRuntime(TEST_JOB)).toEqual({ exitCode: 0 });
+      expect(sidecar.wait).toHaveBeenCalledTimes(2);
+      expect(sidecar.wait).toHaveBeenCalledWith({ condition: 'not-running' });
+    });
+
+    it('answers nothing once the sidecar is gone', async () => {
+      inspectSidecar.mockRejectedValue(runtimeError(404, 'no such container'));
+
+      expect(await provider.waitForJobRuntime(TEST_JOB)).toBeUndefined();
+      expect(inspectSidecar).toHaveBeenCalledTimes(1);
+    });
+
+    describe('when the runtime fails to answer', () => {
+      beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout'] }));
+      afterEach(() => vi.useRealTimers());
+
+      it('keeps asking, and still answers the exit code', async () => {
+        inspectSidecar
+          .mockResolvedValueOnce({ State: { Running: true } })
+          .mockRejectedValueOnce(runtimeError(500, 'server error'))
+          .mockRejectedValueOnce(new Error('socket hang up'))
+          .mockResolvedValue({ State: { Running: false, ExitCode: 7 } });
+        sidecar.wait.mockRejectedValueOnce(new Error('socket hang up'));
+
+        const exit = provider.waitForJobRuntime(TEST_JOB);
+        await vi.advanceTimersByTimeAsync(11_000);
+
+        expect(await exit).toEqual({ exitCode: 7 });
+        expect(inspectSidecar).toHaveBeenCalledTimes(4);
+      });
+
+      it('answers nothing only once the runtime says the sidecar is gone', async () => {
+        inspectSidecar.mockRejectedValue(runtimeError(500, 'server error'));
+        let answered = false;
+
+        const exit = provider.waitForJobRuntime(TEST_JOB).then((result) => {
+          answered = true;
+          return result;
+        });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(answered).toBe(false);
+
+        inspectSidecar.mockRejectedValue(runtimeError(404, 'no such container'));
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(await exit).toBeUndefined();
+      });
+    });
+  });
+
+  it('starts an exited sidecar again', async () => {
+    await provider.restartJobRuntime(TEST_JOB);
+
+    expect(orchestration.getContainer).toHaveBeenCalledWith(`job-runtime-${TEST_JOB}`);
+    expect(sidecar.start).toHaveBeenCalled();
+  });
+
+  describe('removeOrphanedJobContainers', () => {
+    it('removes what this node’s sidecars left, but the live job’s', async () => {
+      orchestration.listContainersByLabels.mockResolvedValue([
+        { Id: 'old-op', Labels: { 'com.nosana.job': 'old' } },
+        { Id: 'live-op', Labels: { 'com.nosana.job': TEST_JOB } },
       ]);
-      expect(orchestration.runFlowContainer).toHaveBeenCalledTimes(4);
-    });
 
-    it('throws on failure, for the task manager to report', async () => {
-      orchestration.runFlowContainer.mockRejectedValue(new Error('no network'));
+      await provider.removeOrphanedJobContainers(TEST_JOB);
 
-      await expect(provider.startJobRuntimeSidecar(flow)).rejects.toThrow(
-        'no network',
+      expect(orchestration.listContainersByLabels).toHaveBeenCalledWith(
+        [`com.nosana.node=${TEST_NODE}`],
+        { all: true },
       );
-    });
-
-    it('throws when the proxy fails to start', async () => {
-      orchestration.runFlowContainer
-        .mockResolvedValueOnce({ id: 'sidecar' })
-        .mockRejectedValueOnce(new Error('frpc failed'));
-
-      await expect(provider.startJobRuntimeSidecar(flow)).rejects.toThrow(
-        'frpc failed',
-      );
+      expect(orchestration.stopAndDeleteContainer.mock.calls).toEqual([['old-op']]);
     });
   });
 
@@ -316,32 +405,34 @@ describe('Provider job runtime sidecar', () => {
     });
   });
 
-  describe('stopJobRuntimeSidecar', () => {
-    it('removes the proxy, the sidecar and its volume', async () => {
-      await provider.stopJobRuntimeSidecar(TEST_JOB);
+  describe('stopJobRuntime', () => {
+    it('removes the sidecar, then whatever of the job is left, then its volume', async () => {
+      orchestration.getContainersByLabels.mockResolvedValue([
+        { id: 'frpc' },
+        { id: 'op' },
+      ]);
+
+      await provider.stopJobRuntime(TEST_JOB);
 
       expect(orchestration.stopAndDeleteContainer.mock.calls).toEqual([
-        [`frpc-job-runtime-${TEST_JOB}`],
         [`job-runtime-${TEST_JOB}`],
+        ['frpc'],
+        ['op'],
       ]);
+      expect(orchestration.getContainersByLabels).toHaveBeenCalledWith(
+        [`com.nosana.job=${TEST_JOB}`],
+        { all: true },
+      );
       expect(orchestration.deleteVolume).toHaveBeenCalledWith(
         `job-runtime-${TEST_JOB}`,
       );
     });
 
-    it('does nothing for an unregistered flow', async () => {
-      await provider.stopJobRuntimeSidecar('benchmark-id');
-
-      expect(orchestration.stopAndDeleteContainer).not.toHaveBeenCalled();
-      expect(orchestration.deleteVolume).not.toHaveBeenCalled();
-    });
-
     it('throws when a container will not go', async () => {
-      orchestration.stopAndDeleteContainer.mockRejectedValue(new Error('busy'));
+      orchestration.stopAndDeleteContainer.mockRejectedValueOnce(new Error('busy'));
 
-      await expect(provider.stopJobRuntimeSidecar(TEST_JOB)).rejects.toThrow(
-        'busy',
-      );
+      await expect(provider.stopJobRuntime(TEST_JOB)).rejects.toThrow('busy');
+      expect(orchestration.deleteVolume).not.toHaveBeenCalled();
     });
   });
 });

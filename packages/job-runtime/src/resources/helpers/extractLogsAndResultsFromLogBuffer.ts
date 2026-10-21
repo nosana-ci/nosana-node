@@ -1,0 +1,28 @@
+import type { OperationResults, Log } from '@nosana/sdk';
+import { parseLogFrames } from '@nosana/container-orchestrator';
+import {
+  createResultsObject,
+  extractResultFromLog,
+} from '@nosana/common';
+
+export function extractLogsAndResultsFromLogBuffer(
+  logBuffer: Buffer,
+  operationResults: OperationResults | undefined,
+): {
+  logs: Log[];
+  results: {} | undefined;
+} {
+  const results: {} | undefined = operationResults
+    ? createResultsObject(operationResults)
+    : undefined;
+
+  const { logs } = parseLogFrames(logBuffer);
+
+  if (results && operationResults) {
+    for (const log of logs) {
+      extractResultFromLog(results, log, operationResults);
+    }
+  }
+
+  return { logs, results };
+}

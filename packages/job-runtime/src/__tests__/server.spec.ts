@@ -16,6 +16,7 @@ describe('JobRuntimeServer', () => {
   const chainLookups = vi.fn(async (id: string) =>
     id === JOB ? { project: PROJECT, timeout: 3600, node: 'n' } : null,
   );
+  const stateStream = { subscribe: vi.fn(), unsubscribe: vi.fn() };
   const ssh = {
     authorize: vi.fn(),
     list: vi.fn(async () => [{ sshPublicKey: 'key' }]),
@@ -47,6 +48,7 @@ describe('JobRuntimeServer', () => {
       },
       events: new EventEmitter(),
       ssh,
+      stateStream,
     } as unknown as JobRuntimeDeps;
 
     server = new JobRuntimeServer(deps, JOB);
@@ -87,11 +89,14 @@ describe('JobRuntimeServer', () => {
     expect((await get(`/job/${JOB}/stats`, 'forged')).status).toBe(401);
   });
 
-  it('does not serve the engine routes', async () => {
-    for (const path of ['/ops', `/job/${JOB}/ops`, '/info', `/job/${JOB}/stop`]) {
-      expect((await get(path)).status).toBe(404);
+  it('serves the engine routes flat and under /job/<jobAddress>', async () => {
+    for (const base of ['', `/job/${JOB}`]) {
+      const ops = await get(`${base}/ops`);
+      expect(ops.status).toBe(200);
+      expect(await ops.json()).toEqual({ op: 'running' });
     }
-    expect(task.getOperationsStatus).not.toHaveBeenCalled();
+    expect(task.getOperationsStatus).toHaveBeenCalledTimes(2);
+    expect((await get('/ops', 'forged')).status).toBe(401);
   });
 
   it('answers an unknown flat path 404 without checking the signature', async () => {
@@ -111,7 +116,7 @@ describe('JobRuntimeServer', () => {
     expect(task.queryStats).not.toHaveBeenCalled();
   });
 
-  it('speaks the WS protocol on the same server, runtime paths only', async () => {
+  it('speaks the WS protocol on the same server, engine paths included', async () => {
     const wsOrigin = origin.replace('http', 'ws');
 
     const flog = new WebSocket(wsOrigin);
@@ -133,9 +138,6 @@ describe('JobRuntimeServer', () => {
 
     const status = new WebSocket(`${wsOrigin}/job/${JOB}`);
     await new Promise((resolve) => status.once('open', resolve));
-    const closed = new Promise<number>((resolve) =>
-      status.once('close', (code) => resolve(code)),
-    );
     status.send(
       JSON.stringify({
         path: '/status',
@@ -143,6 +145,9 @@ describe('JobRuntimeServer', () => {
         body: { jobAddress: JOB },
       }),
     );
-    expect(await closed).toBe(3003);
+    await vi.waitFor(() =>
+      expect(stateStream.subscribe).toHaveBeenCalledWith(expect.anything(), JOB),
+    );
+    status.close();
   });
 });

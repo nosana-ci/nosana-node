@@ -76,6 +76,18 @@ describe('resyncContainersDB', () => {
     expect(mocks.containers['stuck']).toBeDefined();
   });
 
+  it('leaves the sidecar of a job still running in it', async () => {
+    const job = 'Job1111111111111111111111111111111111111111';
+    mocks.containers['sidecar'] = { name: `job-runtime-${job}`, createdAt: new Date() };
+    mocks.containers['other'] = { name: 'job-runtime-Job2222', createdAt: new Date() };
+    mocks.containers['download'] = { createdAt: new Date() };
+
+    await manager.resyncContainersDB(job);
+
+    expect(Object.keys(mocks.containers)).toEqual(['sidecar']);
+    expect(mocks.containerOrchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(2);
+  });
+
   it('works through every tracked container even when one is stuck', async () => {
     mocks.containers['stuck'] = { createdAt: new Date() };
     mocks.containers['ok'] = { createdAt: new Date() };

@@ -1,9 +1,20 @@
-import { FlowState, Job, Run, Client as SDK } from '@nosana/sdk';
+import { Job, Run, Client as SDK } from '@nosana/sdk';
 import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
 import chalk from 'chalk';
-import { NodeRepository } from '../../repository/NodeRepository.js';
-import { JobExternalUtil } from './jobExternalUtil.js';
-import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
+
+/**
+ * Whether a submit failed because the run is already closed onchain: there is
+ * nothing left to submit, and nothing to retry.
+ */
+export function isRunClosedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+
+  return (
+    message.includes('AccountNotInitialized') ||
+    message.includes('The program expected this account to be already initialized') ||
+    message.includes('Account does not exist or has no data')
+  );
+}
 
 export class JobRegistry {
   private static instance: JobRegistry;
@@ -37,6 +48,10 @@ export class JobRegistry {
     return this.registry.has(jobId);
   }
 
+  public size(): number {
+    return this.registry.size;
+  }
+
   private getErrorMessage(error: unknown): string {
     if (error instanceof Error) {
       return error.message;
@@ -45,18 +60,8 @@ export class JobRegistry {
     return String(error);
   }
 
-  private isStaleCleanupError(error: unknown): boolean {
-    const message = this.getErrorMessage(error);
-
-    return (
-      message.includes('AccountNotInitialized') ||
-      message.includes('The program expected this account to be already initialized') ||
-      message.includes('Account does not exist or has no data')
-    );
-  }
-
   private logCleanupError(jobId: string, error: unknown): void {
-    if (this.isStaleCleanupError(error)) {
+    if (isRunClosedError(error)) {
       console.warn(
         chalk.yellow(
           `Skipping cleanup result submission for stale job ${jobId}: run is already closed on-chain.`,
@@ -72,7 +77,14 @@ export class JobRegistry {
     );
   }
 
-  public async stop(sdk: SDK, repository: NodeRepository): Promise<void> {
+  /**
+   * Submits each registered job's result as the node stops. `resultHash`
+   * gives the pinned result of a job.
+   */
+  public async stop(
+    sdk: SDK,
+    resultHash: (jobId: string) => Promise<string>,
+  ): Promise<void> {
     const stopPromises: Promise<{
       jobId: string;
       status: 'submitted' | 'stale' | 'retryable-error';
@@ -82,11 +94,7 @@ export class JobRegistry {
     for (const [jobId, job] of this.registry.entries()) {
       const promise = (async () => {
         try {
-          const jobExternalUtil = new JobExternalUtil(repository);
-          const result = await jobExternalUtil.resolveResult(jobId, job);
-
-          const ipfsResult = await IpfsClientSingleton.pin(result as object);
-          const bytesArray = ipfsHashToSolBytesArray(ipfsResult);
+          const bytesArray = ipfsHashToSolBytesArray(await resultHash(jobId));
 
           await sdk.jobs.submitResult(
             bytesArray,
@@ -96,7 +104,7 @@ export class JobRegistry {
           this.remove(jobId);
           return { jobId, status: 'submitted' as const };
         } catch (error) {
-          if (this.isStaleCleanupError(error)) {
+          if (isRunClosedError(error)) {
             this.remove(jobId);
             return { jobId, status: 'stale' as const, error };
           }

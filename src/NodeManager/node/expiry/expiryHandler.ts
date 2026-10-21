@@ -3,11 +3,9 @@ import EventEmitter from 'events';
 import { Client as SDK, Run, Job } from '@nosana/sdk';
 import { ClientSubscriptionId } from '@solana/web3.js';
 
-import ApiEventEmitter from '../api/ApiEventEmitter.js';
 import { logEmitter } from '@nosana/common';
 
 export class ExpiryHandler {
-  private jobAddress: string | undefined;
   public expiryEndTime: number = 0;
   public expiryTimer: NodeJS.Timeout | null = null;
   public warningTimer: NodeJS.Timeout | null = null;
@@ -16,13 +14,7 @@ export class ExpiryHandler {
 
   private resolving = false;
 
-  constructor(private sdk: SDK) {
-    ApiEventEmitter.getInstance().on('stop-job', (id: string) => {
-      if (this.jobAddress === id) {
-        this.shortenedExpiry();
-      }
-    });
-  }
+  constructor(private sdk: SDK) {}
 
   public stopExtendMonitoring() {
     if (this.extendSubscriptionId !== undefined) {
@@ -36,13 +28,11 @@ export class ExpiryHandler {
   public init<T>(
     run: Run,
     job: Job,
-    jobstring: string,
     accountEmitter: EventEmitter,
     onExpireCallback: () => Promise<T>,
   ): number {
     this.resolving = false;
 
-    this.jobAddress = jobstring;
     this.expiryEndTime = new BN(run.account.time)
       .add(new BN(job.timeout))
       .mul(new BN(1000))
@@ -73,7 +63,6 @@ export class ExpiryHandler {
     if (this.warningTimer) clearTimeout(this.warningTimer);
     this.expiryTimer = null;
     this.warningTimer = null;
-    this.jobAddress = undefined;
     this.stopExtendMonitoring();
   }
 
@@ -127,10 +116,5 @@ export class ExpiryHandler {
       this.stop();
       resolve();
     });
-  }
-
-  private shortenedExpiry() {
-    this.expiryEndTime = Date.now();
-    this.startOrResetTimer(); // Restart timer with updated expiry time
   }
 }

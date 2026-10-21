@@ -60,14 +60,6 @@ function registerEngineRoutes(router: Router) {
   router.post(JOB_RUNTIME_PATHS.stop, postServiceStopRoute);
 }
 
-/** The runtime group's HTTP paths. */
-export const RUNTIME_HTTP_PATHS = [
-  JOB_RUNTIME_PATHS.stats,
-  JOB_RUNTIME_PATHS.statsStream,
-  JOB_RUNTIME_PATHS.sshAuthorize,
-  JOB_RUNTIME_PATHS.sshKeys,
-];
-
 /** Routes served from the container runtime alone. */
 function registerRuntimeRoutes(router: Router) {
   router.get(JOB_RUNTIME_PATHS.stats, getJobStatsRoute);

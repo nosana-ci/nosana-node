@@ -26,7 +26,6 @@ export function applyLoggingProxyToClass(instance: any) {
     'flowHandler',
     'apiHandler',
     'repository',
-    'jobExternalUtil',
     'healthHandler',
     'stakeHandler',
     'expiryHandler',

@@ -36,7 +36,6 @@ export function createExecutionPlan(this: TaskManager): ExecutionContext[] {
   const result: ExecutionContext[] = [];
 
   for (const [group, opIds] of groups.entries()) {
-    const ops = opIds.map((id) => ({ id }));
     result.push({ group, ops: opIds });
   }
 

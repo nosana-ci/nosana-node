@@ -3,16 +3,22 @@ import type { Container, Exec } from 'dockerode';
 
 import type { JobTerminalPort, JobTerminalSession } from '../types.js';
 import {
+  type ContainerOrchestrationInterface,
   JOB_LABEL,
   OP_LABEL,
   isSafeIdentifier,
 } from '@nosana/container-orchestrator';
 
-import type { ContainerRuntime } from './RuntimeTaskView.js';
+/** What the terminal needs from the container runtime: the job's containers
+ * by label, and a handle per container to exec into. */
+export type ContainerRuntime = Pick<
+  ContainerOrchestrationInterface,
+  'listContainersByLabels' | 'getContainer'
+>;
 
 /**
- * COPY of src/NodeManager/provider/webTerminal.ts over the shared orchestrator
- * interface; the node's copy stays until the node API is deprecated.
+ * Over the shared orchestrator interface, so it serves docker and podman
+ * alike.
  */
 
 const DEFAULT_TERMINAL_COLS = 80;

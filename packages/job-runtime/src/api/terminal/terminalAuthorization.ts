@@ -15,7 +15,6 @@ export {
   TERMINAL_AUTHORIZATION_MAX_TTL_MS,
   TERMINAL_AUTHORIZATION_MESSAGE_HEADER,
 };
-export type { ParsedTerminalAuthorizationMessage } from '@nosana/ssh';
 
 export type TerminalAuthorizationRequest = {
   message?: string;

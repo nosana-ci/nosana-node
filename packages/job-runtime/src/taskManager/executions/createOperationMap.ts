@@ -1,7 +1,4 @@
-import TaskManager, {
-  OperationProgressStatuses,
-  TaskManagerOps,
-} from '../TaskManager.js';
+import TaskManager, { TaskManagerOps } from '../TaskManager.js';
 import { Operation, OperationType } from '@nosana/sdk';
 
 /**

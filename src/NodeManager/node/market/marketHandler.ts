@@ -8,7 +8,6 @@ import { NodeNotRegisteredError } from "../../errors/NodeNotRegisteredError.js";
 import { NodeBannedError } from "../../errors/NodeBannedError.js";
 import { NodeNotQualifiedError } from "../../errors/NodeNotQualifiedError.js";
 import { Provider } from "../../provider/Provider.js";
-import { NodeRepository } from "../../repository/NodeRepository.js";
 import { MarketAccessHandler } from "./marketAccess.js";
 import { sleep } from "../../utils/utils.js";
 
@@ -19,6 +18,8 @@ export class MarketHandler {
   private market: Market | undefined;
   private address: PublicKey;
   private checkQueuedInterval?: NodeJS.Timeout; // Interval to check market queue
+  /** Moves on each stop, so a start that was stopped meanwhile knows it. */
+  private queueMonitoring = 0;
   private marketAccessHandler: MarketAccessHandler;
 
   private inMarket = false;
@@ -26,7 +27,8 @@ export class MarketHandler {
   constructor(
     private sdk: SDK,
     private provider: Provider,
-    private repository: NodeRepository,
+    /** The node's data directory, where a benchmark's directory is made. */
+    private dataDir: string,
   ) {
     this.address = this.sdk.solana.provider!.wallet.publicKey;
     this.marketAccessHandler = new MarketAccessHandler(this.sdk);
@@ -68,7 +70,7 @@ export class MarketHandler {
         result.jobDefinition,
         this.sdk,
         this.provider,
-        this.repository,
+        this.dataDir,
       );
       await benchmark.run();
       // Re-poll within the same request-market cycle, echoing the session the
@@ -330,6 +332,7 @@ export class MarketHandler {
   ): Promise<void> {
     // Ensure no multiple intervals
     this.stopMarketQueueMonitoring();
+    const monitoring = this.queueMonitoring;
 
     try {
       // Perform an immediate check
@@ -338,6 +341,10 @@ export class MarketHandler {
     } catch (error) {
       console.warn("\nCould not update queue status", error);
     }
+
+    // Stopped while the first check was out, the callback's own stop
+    // included: an interval set now would never be cleared.
+    if (monitoring !== this.queueMonitoring) return;
 
     // Check market queue status every minute
     this.checkQueuedInterval = setInterval(async () => {
@@ -352,6 +359,7 @@ export class MarketHandler {
 
   // Stop monitoring market queue status
   public stopMarketQueueMonitoring(): void {
+    this.queueMonitoring++;
     if (this.checkQueuedInterval) {
       clearInterval(this.checkQueuedInterval);
       this.checkQueuedInterval = undefined; // Clean up reference

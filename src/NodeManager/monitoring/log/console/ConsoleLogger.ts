@@ -4,7 +4,7 @@ import { MultiBar, Presets, SingleBar } from 'cli-progress';
 
 import { log, LogObserver, NodeLogEntry } from '../NodeLog.js';
 import { convertFromBytes } from '../../../utils/convertFromBytes.js';
-import { formatTime } from '../../../utils/formatTime.js';
+import { formatTime } from '@nosana/common';
 
 export const consoleLogging = (() => {
   let instance: ConsoleLogger | null = null;
@@ -30,7 +30,6 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerLabel: string = '  RUNNING JOB  ';
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
-  private running: boolean = false;
   private shutdownAfterJob = false;
   private renderTaskManagerBar: (() => string) | undefined;
 
@@ -408,7 +407,6 @@ export class ConsoleLogger implements LogObserver {
       this.expecting = undefined;
       this.kill = false;
       this.benchmarking = false;
-      this.running = false;
       this.taskManagerActive = false;
       this.spinner.stop();
     }

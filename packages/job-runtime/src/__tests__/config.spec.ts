@@ -2,14 +2,35 @@ import { describe, expect, it } from 'vitest';
 
 import { readJobRuntimeServerConfig } from '../config.js';
 
+/** What the node always passes. */
+const REQUIRED = {
+  JOB_ADDRESS: 'job',
+  NODE_ADDRESS: 'node',
+  FRP_SERVER_ADDR: 'frp.example',
+  FRP_SERVER_IMAGE: 'nosana/frpc:1',
+  RESOURCE_MANAGER_IMAGE: 'nosana/resource-manager:1',
+};
+
 describe('readJobRuntimeServerConfig', () => {
   it('applies the defaults', () => {
-    expect(readJobRuntimeServerConfig({ JOB_ADDRESS: 'job' })).toEqual({
+    expect(readJobRuntimeServerConfig(REQUIRED)).toEqual({
       jobAddress: 'job',
+      kind: 'onchain',
+      nodeAddress: 'node',
       network: 'mainnet',
       rpcUrl: undefined,
-      nodeAddress: undefined,
+      containerRuntime: 'docker',
       dockerSocket: '/var/run/docker.sock',
+      gpu: 'all',
+      teeRuntime: undefined,
+      frp: {
+        serverAddr: 'frp.example',
+        serverPort: 7000,
+        containerImage: 'nosana/frpc:1',
+      },
+      resourceManagerImage: 'nosana/resource-manager:1',
+      nodeVersion: '0.0.0',
+      hostDir: '/nosana-host',
       port: 8080,
       dataDir: '/nosana-job-runtime',
     });
@@ -18,32 +39,68 @@ describe('readJobRuntimeServerConfig', () => {
   it('reads every setting', () => {
     expect(
       readJobRuntimeServerConfig({
-        JOB_ADDRESS: 'job',
+        ...REQUIRED,
+        JOB_KIND: 'inline',
         NOSANA_NETWORK: 'devnet',
         SOLANA_RPC: 'https://rpc',
-        NODE_ADDRESS: 'node',
-        DOCKER_SOCKET: '/run/docker.sock',
+        CONTAINER_RUNTIME: 'podman',
+        DOCKER_SOCKET: '/run/podman/podman.sock',
+        GPU: '0,1',
+        TEE_RUNTIME: 'SEV-GUEST',
+        FRP_SERVER_PORT: '7001',
+        NOSANA_NODE_VERSION: '1.2.3',
+        JOB_RUNTIME_HOST_DIR: '/host',
         JOB_RUNTIME_PORT: '9000',
         JOB_RUNTIME_DATA_DIR: '/data',
       }),
     ).toEqual({
       jobAddress: 'job',
+      kind: 'inline',
+      nodeAddress: 'node',
       network: 'devnet',
       rpcUrl: 'https://rpc',
-      nodeAddress: 'node',
-      dockerSocket: '/run/docker.sock',
+      containerRuntime: 'podman',
+      dockerSocket: '/run/podman/podman.sock',
+      gpu: '0,1',
+      teeRuntime: 'SEV-GUEST',
+      frp: {
+        serverAddr: 'frp.example',
+        serverPort: 7001,
+        containerImage: 'nosana/frpc:1',
+      },
+      resourceManagerImage: 'nosana/resource-manager:1',
+      nodeVersion: '1.2.3',
+      hostDir: '/host',
       port: 9000,
       dataDir: '/data',
     });
   });
 
-  it('refuses a missing job, an unknown network or port', () => {
+  it('refuses a missing job, node or image setting, an unknown network, runtime or port', () => {
     expect(() => readJobRuntimeServerConfig({})).toThrow('JOB_ADDRESS');
     expect(() =>
-      readJobRuntimeServerConfig({ JOB_ADDRESS: 'job', NOSANA_NETWORK: 'testnet' }),
+      readJobRuntimeServerConfig({ ...REQUIRED, NODE_ADDRESS: '' }),
+    ).toThrow('NODE_ADDRESS');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, RESOURCE_MANAGER_IMAGE: undefined }),
+    ).toThrow('RESOURCE_MANAGER_IMAGE');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, FRP_SERVER_ADDR: '' }),
+    ).toThrow('FRP_SERVER_ADDR');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, FRP_SERVER_IMAGE: undefined }),
+    ).toThrow('FRP_SERVER_IMAGE');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, JOB_KIND: 'local' }),
+    ).toThrow('JOB_KIND');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, NOSANA_NETWORK: 'testnet' }),
     ).toThrow('NOSANA_NETWORK');
     expect(() =>
-      readJobRuntimeServerConfig({ JOB_ADDRESS: 'job', JOB_RUNTIME_PORT: 'http' }),
+      readJobRuntimeServerConfig({ ...REQUIRED, CONTAINER_RUNTIME: 'containerd' }),
+    ).toThrow('CONTAINER_RUNTIME');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, JOB_RUNTIME_PORT: 'http' }),
     ).toThrow('JOB_RUNTIME_PORT');
   });
 });

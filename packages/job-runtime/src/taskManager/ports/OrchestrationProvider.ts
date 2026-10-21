@@ -33,8 +33,4 @@ export interface OrchestrationProvider {
     op: Operation<OperationType>,
     emitter?: EventEmitter,
   ): Promise<void>;
-
-  /** Best effort, per job: a failure is reported and the job runs on. */
-  startJobRuntimeSidecar(flow: Flow): Promise<void>;
-  stopJobRuntimeSidecar(flowId: string): Promise<void>;
 }

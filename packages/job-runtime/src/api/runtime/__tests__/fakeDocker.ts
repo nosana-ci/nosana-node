@@ -1,7 +1,7 @@
 import { PassThrough } from 'stream';
 import { vi } from 'vitest';
 
-import type { ContainerRuntime } from '../RuntimeTaskView.js';
+import type { ContainerRuntime } from '../terminal.js';
 
 export const JOB = 'JobAddr1111111111111111111111111111111111111';
 

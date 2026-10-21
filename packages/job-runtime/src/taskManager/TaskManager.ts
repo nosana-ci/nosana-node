@@ -72,16 +72,9 @@ export type DependencyContext = {
   dependents: string[];
 };
 
-export const StopReasons = {
-  COMPLETED: 'completed',
-  EXPIRED: 'expired',
-  STOPPED: 'stopped',
-  QUIT: 'quit',
-  UNKNOWN: 'unknown',
-  RESTART: 'restart',
-} as const;
+import { StopReasons, type StopReason } from './stopReasons.js';
 
-export type StopReason = (typeof StopReasons)[keyof typeof StopReasons];
+export { StopReasons, type StopReason };
 
 export const Statuses = {
   SUCCESS: 'success',
@@ -131,23 +124,6 @@ export type GlobalStore = {
 };
 
 export type Status = (typeof Statuses)[keyof typeof Statuses];
-
-/**
- * The job runtime sidecar is best effort: its failure is reported off the
- * node (the provider's logging proxy has the entry too) and the job runs on.
- */
-function reportJobRuntimeSidecarFailure(
-  stage: 'start' | 'stop',
-  error: unknown,
-): void {
-  const failure = error instanceof Error ? error : new Error(String(error));
-  jobRuntimeConfig().onError?.({
-    error_type: stage === 'start' ? 'jobRuntimeSidecarStart' : 'jobRuntimeSidecarStop',
-    error_name: failure.name,
-    error_message: failure.message,
-    error_stack: failure.stack ?? '',
-  });
-}
 
 export default class TaskManager {
   /**
@@ -297,11 +273,10 @@ export default class TaskManager {
     protected job: string,
     protected project: string,
     protected context: TaskContext,
-    protected definition?: JobDefinition,
+    /** The job's definition; a flow already in the records is resumed with it. */
+    protected definition: JobDefinition,
   ) {
-    if (definition) {
-      this.operations = definition.ops;
-    }
+    this.operations = definition.ops;
 
     this.runTaskManagerOperation = runTaskManagerOperation.bind(this);
     this.restartTaskManagerOperation = restartTaskManagerOperation.bind(this);
@@ -560,12 +535,6 @@ export default class TaskManager {
           this.operationStatus.set(op, OperationProgressStatuses.PENDING),
         );
 
-        // Best effort. After the ops are pending, so a stop that lands during
-        // it marks them stopped and the loop skips them.
-        await this.provider
-          .startJobRuntimeSidecar(flow)
-          .catch((error) => reportJobRuntimeSidecarFailure('start', error));
-
         // Loop through execution plan, group by group
         for (const p of this.executionPlan) {
           this.currentGroup = p.group;
@@ -696,11 +665,6 @@ export default class TaskManager {
             this.provider.stopTaskManagerOperation(flow, op),
           );
         }
-        closingOperationPromises.push(
-          this.provider
-            .stopJobRuntimeSidecar(this.job)
-            .catch((error) => reportJobRuntimeSidecarFailure('stop', error)),
-        );
 
         await Promise.all(closingOperationPromises);
       }
@@ -742,11 +706,6 @@ export default class TaskManager {
           // We ignore start errors during shutdown — cleanup should proceed regardless
         }
       }
-
-      // start() normally removed it already.
-      await this.provider
-        .stopJobRuntimeSidecar(this.job)
-        .catch((error) => reportJobRuntimeSidecarFailure('stop', error));
     } finally {
       // Cleanup the lock regardless of outcome
       this.lockedOperations.delete(lockKey);
@@ -849,28 +808,21 @@ export default class TaskManager {
     this.dependecyMap = this.createDependencyMap();
   }
 
+  /** Records the flow, unless one being resumed is already there. */
   private init(): void {
-    const flow = this.repository.getFlow(this.job);
-    if (flow && flow.state.status !== 'waiting-for-job-definition') {
-      this.definition = flow.jobDefinition;
-    } else {
-      const now = Date.now();
+    const existing = this.repository.getFlow(this.job);
+    if (existing && existing.state.status !== 'waiting-for-job-definition') return;
 
-      const flow = createInitialFlow(
-        this.job,
-        this.project,
-        this.definition as JobDefinition,
-        this.operations as TaskManagerOps,
-        this.status,
-        now,
-      );
+    const flow = createInitialFlow(
+      this.job,
+      this.project,
+      this.definition,
+      this.operations as TaskManagerOps,
+      this.status,
+      Date.now(),
+    );
 
-      this.repository.setflow(this.job, flow);
-      this.setDefaults(flow.id, this.project, this.definition!);
-    }
-
-    if (!this.definition) {
-      throw new Error('Job Definition Not Specified');
-    }
+    this.repository.setflow(this.job, flow);
+    this.setDefaults(flow.id, this.project, this.definition);
   }
 }

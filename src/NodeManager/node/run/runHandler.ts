@@ -1,14 +1,29 @@
 import { Run, Client as SDK } from '@nosana/sdk';
 import { ClientSubscriptionId, PublicKey } from '@solana/web3.js';
 
+import type { NodeRepository } from '../../repository/NodeRepository.js';
+
 export class RunHandler {
   private run: Run | undefined;
   private address: PublicKey;
   private runSubscriptionId?: ClientSubscriptionId;
   private getRunsInterval?: NodeJS.Timeout;
 
-  constructor(private sdk: SDK) {
+  constructor(
+    private sdk: SDK,
+    /** Holds the last job the node submitted, whose run is not one to take. */
+    private repository: Pick<NodeRepository, 'getFinishedJob'>,
+  ) {
     this.address = this.sdk.solana.provider!.wallet.publicKey;
+  }
+
+  /**
+   * A run for a job the node already submitted a result for: closed onchain,
+   * but an RPC lagging behind can still answer it, and taking it would run
+   * the job again.
+   */
+  private isFinished(run: Run): boolean {
+    return run.account.job.toString() === this.repository.getFinishedJob();
   }
 
   public getRun(): Run | undefined {
@@ -44,12 +59,13 @@ export class RunHandler {
       },
     ]);
 
-    if (!runs?.length) {
+    const run = runs?.find((candidate) => !this.isFinished(candidate));
+    if (!run) {
       this.clearRun();
       return this.getRun();
     }
 
-    this.setRun(runs[0]);
+    this.setRun(run);
     return this.getRun();
   }
 
@@ -101,6 +117,7 @@ export class RunHandler {
                 account: runAccount,
                 publicKey: event.accountId,
               };
+              if (this.isFinished(run)) return;
               this.setRun(run);
               resolve(run);
             },

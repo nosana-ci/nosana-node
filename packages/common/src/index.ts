@@ -7,3 +7,5 @@ export * from './loggingProxy.js';
 export * from './extractResultsFromLogs.js';
 export * from './expose-id.js';
 export * from './OperationError.js';
+export * from './jobPhaseLog.js';
+export * from './formatTime.js';

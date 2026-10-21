@@ -5,7 +5,6 @@ import {
   ContainerCreateOptions,
   ImageInfo,
   Image,
-  MountSettings,
   Volume,
   VolumeCreateResponse,
   VolumeInspectInfo,
@@ -322,6 +321,13 @@ export class DockerContainerOrchestration
     this.hooks.tracker?.trackContainer(id, { name });
   }
 
+  /** The run's labels, over the ones every container started here carries. */
+  protected withHookLabels(args: RunContainerArgs): RunContainerArgs {
+    return this.hooks.labels
+      ? { ...args, labels: { ...this.hooks.labels, ...args.labels } }
+      : args;
+  }
+
   async runContainer(
     args: ContainerCreateOptions,
     controller?: AbortController,
@@ -333,6 +339,9 @@ export class DockerContainerOrchestration
 
       const container = await this.docker.createContainer({
         ...args,
+        ...(this.hooks.labels
+          ? { Labels: { ...this.hooks.labels, ...args.Labels } }
+          : {}),
         abortSignal: liveAbortSignal(controller?.signal),
       });
       this.recordContainer(container.id, args.name);
@@ -352,7 +361,7 @@ export class DockerContainerOrchestration
   ): Promise<Container> {
     try {
       const container = await this.docker.createContainer({
-        ...createDockerRunOptions(image, args, this.gpu),
+        ...createDockerRunOptions(image, this.withHookLabels(args), this.gpu),
       });
 
       this.recordContainer(container.id, args.name, args.track);

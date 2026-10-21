@@ -9,23 +9,16 @@ import {
   Keypair,
   LAMPORTS_PER_SOL,
   TokenAmount,
-  Transaction,
-  VersionedTransaction,
 } from '@solana/web3.js';
 
 import { colors } from '../utils/utils.js';
 import { OptionValues } from 'commander';
 import { OUTPUT_EVENTS } from '../../output-formatter/outputEvents.js';
 import { outputFormatSelector } from '../../output-formatter/outputFormatSelector.js';
-import { configs } from '../configs/configs.js';
 import { HostManager } from '../node/market/hostManager.js';
 
 let nosana: Client;
 let nosBalance: TokenAmount | undefined, solBalance: number;
-
-export function setSDKInstance(instance: Client) {
-  nosana = instance;
-}
 
 export async function setSDK(
   network: 'mainnet' | 'devnet',
@@ -34,7 +27,6 @@ export async function setSDK(
   keyfile: string,
   options: OptionValues,
 ): Promise<Client> {
-  const envConfig = configs();
   const formatter = outputFormatSelector(options.format);
 
   const config: ClientConfig = {
@@ -164,13 +156,3 @@ export function getNosBalance() {
 export function getSolBalance() {
   return solBalance;
 }
-
-export const getRawTransaction = async (
-  encodedTransaction: Uint8Array,
-): Promise<Transaction | VersionedTransaction> => {
-  try {
-    return Transaction.from(encodedTransaction);
-  } catch (error) {
-    return VersionedTransaction.deserialize(encodedTransaction);
-  }
-};

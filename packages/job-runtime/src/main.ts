@@ -1,8 +1,7 @@
 /**
  * Entrypoint of the job runtime sidecar image (see ../Dockerfile).
  *
- * By default it serves the job API's runtime routes for the one job named by
- * `JOB_ADDRESS` (see config.ts for the rest of the environment).
+ * By default it runs the one job named by `JOB_ADDRESS` (see runtime/runJob.ts).
  *
  * With `--probe` it is a readiness probe for the image instead: it checks the
  * two things the GPU stats sampling depends on, that the runtime mounted
@@ -11,24 +10,11 @@
  * the sidecar on this machine.
  */
 import { execFile } from 'child_process';
-import { EventEmitter } from 'events';
 import { readFile } from 'fs/promises';
 import { promisify } from 'util';
-import { DockerContainerOrchestration } from '@nosana/container-orchestrator';
 
-import type { JobRuntimeDeps } from './api/types.js';
-import { createGpuSampler } from './api/runtime/gpuSampler.js';
-import { RuntimeFlowStore } from './api/runtime/RuntimeFlowStore.js';
-import {
-  ContainerRuntime,
-  RuntimeTaskView,
-  runtimeTaskSource,
-} from './api/runtime/RuntimeTaskView.js';
-import { RuntimeSshAccess } from './api/runtime/RuntimeSshAccess.js';
-import { createRuntimeTerminal } from './api/runtime/terminal.js';
-import { createJobRuntimeChain, servesOneJob } from './chain.js';
-import { JobRuntimeServerConfig, readJobRuntimeServerConfig } from './config.js';
-import { JobRuntimeServer } from './server.js';
+import { readJobRuntimeServerConfig } from './config.js';
+import { runJob } from './runtime/runJob.js';
 
 const run = promisify(execFile);
 
@@ -70,75 +56,29 @@ async function probe(): Promise<never> {
 }
 
 /**
- * How often SSH key changes made through the sidecar are applied to SSH
- * sidecars the node created since, on the same beat as container discovery.
+ * Runs the job named by `JOB_ADDRESS` (see config.ts for the rest of the
+ * environment) and exits once it is over: its result written, its job API
+ * closed. The node waits for this container to exit and takes the job from
+ * there.
+ *
+ * SIGTERM is not the job's stop, which comes from the node over its socket:
+ * it is the runtime going away (a daemon restart, a host shutdown). The
+ * sidecar exits without ending the job, and resumes it from its data volume
+ * when it is started again.
  */
-const SSH_RECONCILE_INTERVAL_MS = 2000;
-
-/** Wires the job API's runtime routes to the container runtime socket. */
-export function createJobRuntime(
-  config: JobRuntimeServerConfig,
-  // The sidecar only lists containers and takes handles, which podman's
-  // socket answers over the Docker API too, so one orchestrator serves both.
-  docker: ContainerRuntime = new DockerContainerOrchestration(config.dockerSocket, 'all'),
-) {
-  const view = new RuntimeTaskView(docker, config.jobAddress, {
-    gpu: createGpuSampler(),
-  });
-  const ssh = new RuntimeSshAccess(docker, config.dataDir);
-  let reconcileTimer: NodeJS.Timeout | undefined;
-  let reconciling = false;
-  const reconcile = () => {
-    if (reconciling) return;
-    reconciling = true;
-    ssh
-      .reconcile(config.jobAddress)
-      .catch(() => undefined) // retried on the next beat
-      .finally(() => {
-        reconciling = false;
-      });
-  };
-  const chain = createJobRuntimeChain(config.network, config.rpcUrl);
-  const deps: JobRuntimeDeps = {
-    auth: chain.auth,
-    chainJobs: servesOneJob(config.jobAddress, chain.chainJobs),
-    flows: new RuntimeFlowStore(config.jobAddress, () => view.getStatus()),
-    tasks: runtimeTaskSource(config.jobAddress, view),
-    events: new EventEmitter(),
-    ssh,
-    terminal: createRuntimeTerminal(docker),
-    network: config.network,
-    nodeAddress: config.nodeAddress,
-  };
-  const server = new JobRuntimeServer(deps, config.jobAddress);
-
-  return {
-    async start(): Promise<number> {
-      await view.start();
-      reconcileTimer ??= setInterval(reconcile, SSH_RECONCILE_INTERVAL_MS);
-      return server.listen(config.port);
-    },
-    async stop(): Promise<void> {
-      clearInterval(reconcileTimer);
-      reconcileTimer = undefined;
-      view.stop();
-      await server.close();
-    },
-  };
-}
-
 async function serve(): Promise<void> {
   const config = readJobRuntimeServerConfig(process.env);
-  const runtime = createJobRuntime(config);
-  const port = await runtime.start();
-  console.log(`job runtime sidecar for ${config.jobAddress} listening on ${port}`);
+  const runtime = await runJob(config);
 
   process.once('SIGTERM', () => {
-    runtime
-      .stop()
-      .catch(() => undefined)
-      .finally(() => process.exit(0));
+    console.log(`Interrupted; job ${config.jobAddress} resumes when this runtime starts again`);
+    process.exit(143);
   });
+
+  await runtime.done;
+  await runtime.close();
+  console.log(`Job ${config.jobAddress} is over`);
+  process.exit(0);
 }
 
 if (process.argv.includes('--probe')) {

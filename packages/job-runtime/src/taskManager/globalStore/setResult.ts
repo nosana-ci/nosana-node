@@ -1,4 +1,4 @@
-import TaskManager, { TaskManagerOps } from '../TaskManager.js';
+import TaskManager from '../TaskManager.js';
 
 export function setResult(
   this: TaskManager,

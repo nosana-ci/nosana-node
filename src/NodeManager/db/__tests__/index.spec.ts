@@ -39,7 +39,6 @@ describe('DB', () => {
         volumes: {},
         containers: {},
       },
-      flows: {},
       info: {
         version: '0.0.0_TEST',
         country: '',

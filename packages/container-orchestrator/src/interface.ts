@@ -57,6 +57,8 @@ export type RunContainerArgs = {
 
 export interface ContainerOrchestrationInterface {
   teeRuntime?: string;
+  /** The GPU devices jobs are given (the node's `--gpu`). */
+  gpu: string;
   name: string;
   socketPath: string;
   getConnection(): any;

@@ -1,5 +1,5 @@
 import { Keypair } from '@solana/web3.js';
-import { Client, KeyWallet } from '@nosana/sdk';
+import { Client, KeyWallet, type Job } from '@nosana/sdk';
 
 import type {
   AuthValidator,
@@ -75,11 +75,20 @@ export function cacheJobLookups(
 export function createJobRuntimeChain(
   network: JobRuntimeNetwork,
   rpcUrl?: string,
-): { chainJobs: JobChainResolver; auth: AuthValidator } {
+): {
+  chainJobs: JobChainResolver;
+  auth: AuthValidator;
+  /** The job's full account, uncached: what the runtime resolves it from. */
+  getJob: (jobAddress: string) => Promise<Job>;
+} {
   const sdk = new Client(
     network,
     new KeyWallet(Keypair.generate()),
     rpcUrl ? { solana: { network: rpcUrl } } : undefined,
   );
-  return { chainJobs: cacheJobLookups(sdk.jobs), auth: sdk.authorization };
+  return {
+    chainJobs: cacheJobLookups(sdk.jobs),
+    auth: sdk.authorization,
+    getJob: (jobAddress) => sdk.jobs.get(jobAddress),
+  };
 }

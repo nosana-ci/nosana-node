@@ -19,6 +19,7 @@ describe('JobHandler account polling', () => {
       { jobs: { jobs: { account: { jobAccount: { fetch } } } } } as any,
       {} as any,
       {} as any,
+      '/nonexistent',
     );
     (handler as any).id = PublicKey.unique().toString();
 

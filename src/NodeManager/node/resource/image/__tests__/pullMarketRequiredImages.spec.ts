@@ -111,6 +111,17 @@ describe("pullMarketRequiredImages", () => {
     });
   });
 
+  it("hands the market's images to the cache, which every project may reuse", async () => {
+    const instance = manager();
+
+    await instance.pullMarketRequiredImages([
+      { name: "ghcr.io/org/model:v2", auth: AUTH },
+      { name: "ubuntu:24.04" },
+    ]);
+
+    expect(instance.marketImages).toEqual(["ghcr.io/org/model:v2", "ubuntu:24.04"]);
+  });
+
   it("keeps a required private image while the market still requires it", async () => {
     const instance = manager();
 

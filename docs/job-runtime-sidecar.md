@@ -1,106 +1,289 @@
 # Job Runtime Sidecar
 
-Each onchain job gets its own **job runtime sidecar**: a container that serves the
-job API's *runtime* routes at its own URL, read straight from the container
-runtime. It has no channel to the node. The node keeps serving its full job
-API at `https://<nodeAddress>.<frp server>/job/<jobId>/...` exactly as before;
-the sidecar is an extra, separate way in.
+Each job runs in its own **job runtime sidecar**: a container beside the
+node that resolves the job, pulls its images and downloads its resources, runs
+its operations, serves its job API, pins its result and exits. The node starts
+it with the job's address and nothing else, the way a confidential VM is booted
+with only its job's address: the node never sees the job's definition or its
+result, only the hash it submits onchain.
+
+The node is the onchain harness: it claims the job, watches it onchain, stops it
+(expiry, a stop onchain, the node quitting), waits for the sidecar to exit and
+finishes the job with the result's hash. The two meet in the job's directory:
+the node writes the sidecar's seed there (its copy of the cache records, an
+inline run's definition), the sidecar leaves its status and what it changed in
+the cache there, and the node serves a unix socket there for the only two
+things that need it live: its signature on the job address, and the job's
+stop. Neither needs the other running to get on: the files and the sidecar's
+container outlive either process.
 
 Relevant code:
 
-- `packages/job-runtime/src/api/`: the job API routes and the ports they read through; `api/runtime/` implements those ports straight from the container runtime socket and `api/gpu/` parses `nvidia-smi` for the stats' GPU block.
-- `packages/job-runtime/src/taskManager/`: the task manager, one job's operation lifecycle, behind three ports (`ports/`: flow repository, orchestration provider, task context) and a runtime config set at boot (`runtimeConfig.ts`). The node is one host of it and imports it as `@nosana/job-runtime/taskManager`, which loads none of `api/`; the sidecar image carries it too.
-- `packages/job-runtime/src/main.ts`: the image's entrypoint, which reads `config.ts`, wires `api/` over the socket and serves it with `server.ts`; `chain.ts` is the onchain job lookup the auth needs.
+- `packages/job-runtime/src/runtime/runJob.ts`: the job's lifecycle in the sidecar (resolve, validate, run, deliver, pin, write the status); `runtime/RuntimeLog.ts` and `runtime/streams.ts` are its `/log` and `/status` streams.
+- `packages/job-runtime/src/host/` (`@nosana/job-runtime/host`): how the node and the sidecar meet. `contract.ts` is the job's directory (its files, the seed, the status) and the socket's routes; `HostClient.ts` is the sidecar's end of the socket, `hostPorts.ts` the signing the logistics take from it.
+- `packages/job-runtime/src/resources/` (`@nosana/job-runtime/resources`): the image and resource cache code. The sidecar pulls and downloads with it (`jobResources.ts`, `ImageCache.ts`, `VolumeCache.ts`) on its copy of the node's records (`FileResourceRecords.ts`); the node's `ImageManager` and `VolumeManager` each hold one, and add the market's resources, the resync and the prune around it.
+- `src/NodeManager/node/job/JobRuntimeHost.ts`: the node's end of the socket, one per job.
+- `src/NodeManager/node/job/jobHandler.ts`: the node's side of the job: start the runtime (or take over the one the job has), wait on it, stop it, finish with its hash.
+- `src/NodeManager/node/job/JobRuntimeSession.ts`: one job's runtime from the node's side (its directory, the socket, the sidecar and waiting for it to exit), shared by the job handler, the market benchmark (`node/market/benchmark.ts`) and `nosana node run` (`src/cli/commands/run/action.ts`).
+- `src/NodeManager/node/api/jobRuntimeProxy.ts`: the node's job API forwarding to the sidecar.
+- `src/NodeManager/provider/Provider.ts`: the sidecar container: `startJobRuntime`, `waitForJobRuntime`, `restartJobRuntime`, `stopJobRuntime`, and `removeOrphanedJobContainers`, the sweep by label.
+- `packages/job-runtime/src/taskManager/`: the task manager, one job's operation lifecycle, behind three ports (`ports/`: flow repository, orchestration provider, task context) and a runtime config set at boot (`runtimeConfig.ts`).
+- `packages/job-runtime/src/provider/`: the container provider, which runs a job's operations as containers (exposed ports and their health checks, SSH sidecars, the GPU block of their stats) behind ports for the flow records, the image and resource cache and SSH key seeding (`ports.ts`).
+- `packages/job-runtime/src/store/FlowStore.ts`: the job's records, kept by the sidecar on its data volume. The node keeps none: its database holds its own info and the image, volume and container records it shares across jobs, and drops the job records older node versions left there.
+- `packages/job-runtime/src/logistics/`: how a definition arrives and a result leaves (`logistics` in the job definition).
+- `packages/job-runtime/src/api/`: the job API routes and the ports they read through.
+- `packages/job-runtime/src/main.ts`: the image's entrypoint; `config.ts` its environment.
+- `packages/common/src/jobPhaseLog.ts`: the job-phase log lines, which the node's NodeLog and the sidecar's RuntimeLog both produce.
 - `packages/job-runtime/Dockerfile`: the image.
-- `packages/container-orchestrator`: the Docker/Podman orchestrators and labels, shared with the node (the sidecar lists containers through the Docker one, which podman's socket answers too).
-- `src/NodeManager/provider/Provider.ts`: `startJobRuntimeSidecar` / `stopJobRuntimeSidecar`.
-- `packages/job-runtime/src/taskManager/TaskManager.ts`: where those two are called.
 
-## What it serves
+## A job
 
-Only the runtime route group:
+1. The node claims the job, makes its directory `<data dir>/jobs/<jobId>`
+   (`~/.nosana/jobs/<jobId>` by default), writes the seed there, serves the
+   socket there and starts `job-runtime-<jobId>`.
+2. The sidecar serves the job API and publishes it with its own frpc, then
+   resolves the job onchain with a read-only client (`job.project`, `job.node`,
+   `job.ipfsJob`), fetches the definition from IPFS and applies its send
+   logistics: `api-listen` waits for the poster's `POST /job-definition` on the
+   sidecar's API, `api` fetches it with a header the node signed for the job
+   address. It validates the definition, the node's TEE runtime included.
+3. It runs the operations. It pulls their images and downloads their remote
+   resources itself, into the cache every job on the host shares, on its copy
+   of the node's records: a private image another project owns is pulled
+   again, a writable or auth-gated resource is locked to the project, a
+   download is marked pending until it completes, as the node did. Each record
+   it writes goes to `resources.json` as it happens. It creates the
+   operations' containers, networks and frpc itself, every one labelled with
+   the job and the node.
+4. When the operations end, it applies the receive logistics (pinning only the
+   outcome when the poster collects the result), pins the result, writes it
+   in its last `status.json`, removes its job API's frpc and exits 0. Its
+   status reads `running` until then.
+5. The node, waiting for the sidecar to exit, reads the result, submits the
+   hash (`complete` for a job stopped onchain, `submitResult` otherwise),
+   writes the job's cache changes back to its records, stamped as used then,
+   and removes the sidecar, whatever else of the job is left (any container
+   labelled `com.nosana.job=<jobId>`), its volume and the job's directory.
+   A submit that fails keeps all of that, its result included: the node
+   retries as it stops, and the next start takes the exited sidecar over and
+   submits from what it wrote, so the job is never run again for it. Only a
+   run already closed onchain is cleaned up regardless.
+
+A sidecar that exits before its result (a crash, the runtime restarting it
+away) is started again by the node, up to 5 times 5 s apart, and resumes the
+job from its data volume, keeping what it already pulled. It has no restart
+policy of its own: the node decides.
+
+A stop goes the other way: the node answers the sidecar's `GET /stop` with the
+reason (`expired`, `stopped`, `quit`), the sidecar stops the task manager with
+it and ends as usual; the node waits up to 5 minutes for it to exit.
+
+Expiry is the node's: its `ExpiryHandler` follows the run's start plus the
+job's timeout, extensions included. As a backstop for a node that is down at
+the deadline, an onchain job's sidecar reads the job again 2 minutes after it
+(`timeStart` + `timeout`) and stops it itself: as expired, or as stopped when
+the job is already over onchain. An extension moves its deadline, and a read
+that fails is tried again a minute later, never taken for an expiry. Inline
+runs, and a job not yet running onchain, have no backstop. A poster's
+`POST /stop` on the sidecar's API ends the job there and then, as an expiry
+would, and the node submits once the sidecar exits.
+
+SIGTERM is not a stop: it is the runtime going away (a daemon restart, a host
+shutdown). The sidecar exits at once without ending the job, and resumes it
+when it is started again.
+
+When the node has no hash (the sidecar never started, or could not pin), it
+pins the outcome alone (status, times, errors; no op results or logs) from the
+last status the sidecar wrote.
+
+## The job's directory
+
+`<data dir>/jobs/<jobId>`, bound into the sidecar at `/nosana-host`, mode `0777`:
+the sidecar writes there as root with every capability dropped, which cannot
+override a directory's permissions.
+
+| File | From | What |
+| --- | --- | --- |
+| `seed.json` | node | Written before the sidecar starts: the node's image and volume records and the market's images and volumes (keys only, no credentials), and an inline run's definition. |
+| `status.json` | sidecar | The job's status, at most once a second while it runs. The one carrying `result` (`{ipfsHash}`, `{error}`, or an inline run's `{state}`) is the last. |
+| `resources.json` | sidecar | Every cache record the job wrote, whole, and `null` for each volume record it deleted, written as it happens: the node learns of every volume the job made however the job ends. |
+| `host.sock` | node | The socket. |
+
+Each file is written to a file beside it and renamed over it, so neither side
+reads half of one.
+
+`seed.json` and `resources.json` carry a `version` (`host/contract.ts`). A
+reader takes any version up to its own and refuses a newer one: a node keeps
+reading what an older sidecar wrote, since it may take over a sidecar it
+outlived through an update.
+
+- A sidecar given a seed newer than it reads writes a final status whose
+  `result.error` says so and exits 1; the node does not start it again, and
+  pins an outcome-only result carrying the reason.
+- A node given cache changes newer than it reads skips them whole, logged,
+  never half applied.
+- `status.json` has no version: the node checks the shape of the few fields
+  it reads, and a status it cannot read counts as none (it pins the outcome
+  itself).
+
+## The socket
+
+Served by the node, called only by the sidecar, and about the one job it was
+made for: nothing a request carries can point it at another job.
 
 | Route | What |
 | --- | --- |
-| `GET /stats`, `GET /stats/stream` | Sampled container stats per operation (24 h buffer), plus a `gpu` block on GPU containers. |
-| WS `/flog` | Container stdout/stderr per operation, with history replay (newest 5000 lines, `since`/`limit`). Group filters use the `com.nosana.group` label the node stamps on operation containers; a container without it counts as its own group. |
-| WS `/terminal` | An interactive shell in a job container, authorized by a wallet-signed terminal grant. |
-| `POST /ssh/authorize`, `GET /ssh/keys`, `DELETE /ssh/keys` | SSH key management for the job's SSH sidecars. |
-| `GET /` | The job address (liveness). |
+| `GET /sign-auth` | An authorization header the node wallet signed for the job address (time included), for the logistics: a private definition from the deployment manager, the result back to it. Takes no input. |
+| `GET /stop` | Held open until the node stops the job; answers `{reason}`, at once once it has. |
 
-The routes answer both flat (`/stats`) and under `/job/<jobId>` (`/job/<jobId>/stats`),
-with the same authentication as the node's routes. The engine routes (`/info`,
-`/ops`, `/group/...`, `/results`, `/job-definition`, `/endpoints`, `/stop`) and
-the WS paths `/log` and `/status` exist only on the node; the sidecar returns
-404 for them (or closes the WS with 3003).
+The sidecar retries what cannot reach the node (up to 10 minutes per request,
+for as long as it takes for `/stop`), so it waits out a node restart.
 
-## URL
+## Node restarts
 
-```
-https://<jobId>.<FRP_SERVER_ADDRESS>
-```
+A node process can go while its job runs (an update, a lost API proxy, a
+crash) and the job carries on in its sidecar. The next process:
 
-For example `https://<jobId>.node.k8s.prd.nos.ci/stats`.
+- **requests no market**: it reads the node's run account first, and with a
+  job still running goes straight to it. The host manager could otherwise
+  answer with a benchmark, which would run next to the job on its GPU. A run
+  that can't be read is read again, then fails the start rather than pass for
+  no run. A run for the job the node last submitted (kept in its database) is
+  passed over: an RPC lagging behind can still answer it, and taking it would
+  run the job again.
+- **spares the job's sidecar** in its resync. It expires nothing in the cache
+  and fetches none of the market's resources while the job runs: the sidecar
+  has the cache to itself until its changes come back. Everything else this
+  node's sidecars left (by the `com.nosana.node` label) goes, and so do the
+  directories of other jobs under `jobs/`, their cache changes written back
+  first.
+- **takes over** instead of starting a sidecar: with `job-runtime-<jobId>`
+  still there, running or exited, it serves the socket again and waits for it
+  as it would have; one that finished meanwhile is finished from what it
+  wrote.
+- **trusts only a 404** for a sidecar being gone: any other runtime error (a
+  daemon still coming up, a dropped connection) is retried every 5 s, for
+  about 2 minutes when looking the sidecar up at start, and for as long as it
+  takes while waiting on it, since taking it for gone would remove a running
+  sidecar.
+- **stops a job that expired meanwhile** through its sidecar, which ends it as
+  for any expiry, and submits its result.
+
+Only the node quitting (SIGINT/SIGTERM) quits the job. A benchmark or a
+`nosana node run` is not taken over: its sidecar goes with the next resync.
+
+## What it serves
+
+The whole job API, at `https://<jobId>.<FRP_SERVER_ADDRESS>`, flat (`/ops`) and
+under `/job/<jobId>` (`/job/<jobId>/ops`), with the node's authentication: the
+engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
+`/endpoints`, `/stop`) and the runtime routes (`/stats`, `/stats/stream`,
+`/ssh/*`), and the WS paths `/log`, `/flog`, `/status` and `/terminal`.
+`GET /` answers the job address, unauthenticated.
+
+- `/stats` carries a `gpu` block on GPU containers: one reading per 5 s shared by
+  every container of the job, two `nvidia-smi` runs (`--query-gpu` for the
+  per-device totals, `pmon -c 1 -s um` for each GPU process's sm% and
+  framebuffer MiB), each GPU pid walked up to the container's init pid through
+  `/proc/<pid>/status` (host pids, thanks to `--pid=host`).
+- `/log` streams the job's phases (pulls and their progress, resource downloads,
+  containers, workload stdout, the sidecar's own phases) in the node's frames,
+  and `/status` the flow's status. `/endpoints` reports a service `ONLINE` once
+  an exposed port's startup health check passed.
+- The job's SSH keys live in the sidecar's records and reach its operations'
+  SSH sidecars from there.
+
+## The node's job API
+
+The node keeps serving its job API at `https://<nodeAddress>.<frp server>/job/<jobId>/...`
+and forwards a running job's to its sidecar
+(`src/NodeManager/node/api/jobRuntimeProxy.ts`), reached at its address on
+`NOSANA_GATEWAY`, which a node in its container and one on the host both reach:
+
+- every `/job/<jobId>/*` HTTP route, request and answer streamed as they are (an
+  SSE answer stays open), before the node parses the body or checks the
+  signature: the sidecar checks the job owner's signature itself. Answers carry
+  `Deprecation` and `Link: <https://<jobId>.<frp server>/...>; rel="successor-version"`.
+  A sidecar that does not answer is a 503.
+- the WS paths `/log`, `/flog` and `/terminal` for the job: from the first frame
+  on, the connection is piped to the sidecar's, frames that arrive while that
+  is decided included.
+
+`/status` stays the node's: it streams the node's own progress through the job
+(claimed, started, finishing), which the sidecar does not know, and so does
+`/log` for a job the node is not running. Any other job route answers 404
+(`/flog` and `/terminal` close with 1008): the node runs no job itself.
+
+A WS client that subscribes as soon as the run is onchain may be early: for a
+job this node has claimed, the node waits up to 30 s for its runtime to start
+before refusing.
+
+## Inline runs
+
+The node's market benchmark and `nosana node run` have no job onchain. They run
+in a sidecar too (`JOB_KIND=inline`, through `JobRuntimeSession` like an onchain
+job), with these differences:
+
+- The definition is in the seed (with the project and host to run it as: the
+  node's own address), so a run's secrets stay out of the container's
+  environment. No logistics apply.
+- There is no poster: no job API is served or published, and no chain client
+  is made.
+- Nothing is pinned: the last status carries the whole flow state
+  (`result.state`), which the benchmark sends the host manager and
+  `nosana node run` prints. It is the node's own data, hardware figures
+  included.
+- `nosana node run` shows the sidecar's console as it goes, its pulls and
+  downloads included; the benchmark's progress comes from its `status.json`.
 
 ## What the node starts
 
-When a job handler flow starts (`TaskManager.start()`, after the operations are
-marked pending), the node runs two containers. Both are tracked, so a resync
-reaps them like any job container:
+**`job-runtime-<jobId>`** from `JOB_RUNTIME_IMAGE`, tracked like any job
+container:
 
-1. **`job-runtime-<jobId>`** from `JOB_RUNTIME_IMAGE`
-   - `--pid=host`, plus GPU access when any of the job's `container/run` ops
-     (or `global`) sets `gpu`, to map GPU processes to the job's containers. A
-     job without GPU ops gets a sidecar without GPU stats. GPU stats are one
-     reading per 5 s shared by every container of the job: two `nvidia-smi`
-     runs in parallel (`--query-gpu` for the per-device totals, `pmon -c 1
-     -s um` for each GPU process's sm% and framebuffer MiB), then each GPU
-     pid is walked up to the container's init pid by reading `/proc/<pid>/status`
-     (host pids, thanks to `--pid=host`); the host's process list is never
-     enumerated. A device on which the driver reports no per-process figure
-     falls back to the device-wide figure.
-   - The runtime socket mounted read-only at `/var/run/docker.sock`
-     (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar
-     uses. A read-only mount still allows API calls over the socket.
-   - Named volume `job-runtime-<jobId>` at `/nosana-job-runtime`, which holds the SSH
-     key store. It is kept when a resumed flow recreates the container.
-   - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; restart `on-failure`;
-     `AUDIT_WRITE`, `MKNOD` and `NET_RAW` dropped.
-   - Labels `com.nosana.job=<jobId>`, `com.nosana.service=job-runtime`.
-2. **`frpc-job-runtime-<jobId>`** from `FRP_SERVER_IMAGE`, which publishes
-   `job-runtime-<jobId>:8080` at `<jobId>.<FRP_SERVER_ADDRESS>`. It has labels
-   `com.nosana.job=<jobId>` and `com.nosana.service=job-runtime-frpc`.
+- `--pid=host`, and GPU access on a node with GPUs, for the GPU stats.
+- The runtime socket mounted read-only at `/var/run/docker.sock`
+  (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
+  read-only mount still allows API calls over the socket.
+- Named volume `job-runtime-<jobId>` at `/nosana-job-runtime`: the job's records
+  (`job.json`), so a sidecar that is recreated runs the job again from them.
+- The job's directory bound at `/nosana-host`.
+- On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
+  node starts it again); every capability dropped, `no-new-privileges`, a pid
+  limit of 256.
+- Labels `com.nosana.job=<jobId>`, `com.nosana.node=<nodeAddress>`,
+  `com.nosana.service=job-runtime`.
 
-Both containers are removed, along with the volume, when the flow ends: from
-`start()`'s final cleanup and again from `stop()`. The first sidecar start after
-boot also deletes any `job-runtime-<jobId>` volume whose job is no longer
-registered and that no container uses, which reclaims the volume of a job the
-node died during.
+Everything the sidecar starts carries `com.nosana.job=<jobId>` and
+`com.nosana.node=<nodeAddress>`, its resource downloads included. It starts
+**`frpc-job-runtime-<jobId>`** from `FRP_SERVER_IMAGE` itself, publishing
+`job-runtime-<jobId>:8080` at `<jobId>.<FRP_SERVER_ADDRESS>`, labelled
+`com.nosana.service=job-runtime-frpc` as well.
 
-Starting the sidecar is best effort. A failure is reported to the host manager
-(`jobRuntimeSidecarStart`, `jobRuntimeSidecarStop` for the cleanup) the way the
-node reports its other best-effort failures, the provider's logging proxy keeps
-the error entry, and the job runs on without the sidecar. The node skips it when:
-
-- `JOB_RUNTIME_IMAGE` is not in the local image store. The node pulls it before
-  each job loop, never at sidecar start, so a node whose pull failed starts its
-  ops without waiting on a registry;
-- the flow is not an onchain job. Only the job handler registers flows in the
-  `TaskManagerRegistry`, so market benchmarks and `nosana node run` get no
-  sidecar.
+The first sidecar start after boot deletes the `job-runtime-<jobId>` volumes of
+other jobs no container uses, which reclaims the volume of a job the node died
+during. A sidecar that cannot be started finishes the job as failed.
 
 ### Sidecar environment (set by the node)
 
 | Variable | Value |
 | --- | --- |
 | `JOB_ADDRESS` | The job id. |
+| `JOB_KIND` | `onchain`, or `inline` for the benchmark and `nosana node run`. |
+| `NODE_ADDRESS` | The node's address, for the `com.nosana.node` label. |
 | `NOSANA_NETWORK` | The node's network (`mainnet` / `devnet`). |
-| `SOLANA_RPC` | The node SDK's RPC endpoint (`sdk.solana.connection.rpcEndpoint`). Not set if the SDK has no connection. |
-| `NODE_ADDRESS` | The node wallet address; terminal grants must name it. |
-| `DOCKER_SOCKET` | The socket path inside the container. |
+| `SOLANA_RPC` | The node SDK's RPC endpoint. Not set if the SDK has no connection. |
+| `CONTAINER_RUNTIME` | `docker` or `podman`. |
+| `DOCKER_SOCKET` | The runtime socket's path inside the container. |
+| `GPU` | The GPU devices the node gives its jobs (`--gpu`). |
+| `TEE_RUNTIME` | The node's TEE runtime, if it has one. |
+| `FRP_SERVER_ADDR`, `FRP_SERVER_PORT`, `FRP_SERVER_IMAGE` | Where exposed ports are published, and the frpc image. |
+| `RESOURCE_MANAGER_IMAGE` | The image that downloads remote resources into volumes. |
+| `NOSANA_NODE_VERSION` | The node's version (`%%global.version%%`). |
 | `JOB_RUNTIME_PORT` | `8080`. |
 
-`JOB_RUNTIME_DATA_DIR` keeps its default of `/nosana-job-runtime`.
+`JOB_RUNTIME_DATA_DIR` (`/nosana-job-runtime`) and `JOB_RUNTIME_HOST_DIR`
+(`/nosana-host`) keep their defaults.
 
 ## Build and test
 
@@ -117,52 +300,45 @@ cached image needs no registry call). Like `FRP_SERVER_IMAGE` it is set in
 such version after the highest `vX.Y.Z` on Docker Hub. The matching bump job
 then commits that version to `.env` on the branch it ran for. To run a local
 build instead, set `JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds
-it cached.
-
-Run it by hand against a running job:
-
-```sh
-docker run --rm --gpus all --pid=host \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -e JOB_ADDRESS=<jobId> -e NOSANA_NETWORK=mainnet -p 8080:8080 \
-  nosana/job-runtime:local
-curl http://localhost:8080/          # the job address
-```
+it cached. **A node needs an image built from this change**: an older sidecar
+image serves the API only and never runs the job.
 
 Passing `--probe` (`docker run --rm --gpus all --pid=host nosana/job-runtime:local --probe`)
-prints the GPU and host-pid readiness report instead of starting the server.
+prints the GPU and host-pid readiness report instead of running a job.
 
 Tests:
 
 ```sh
-APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/NodeManager/provider/__tests__/jobRuntimeSidecar.spec.ts
+APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/NodeManager/node/job src/NodeManager/provider
 ```
 
 ## Caveats
 
-- **SSH has two writers.** The node's own `/ssh/*` routes and the sidecar's
-  both write the job's SSH sidecar key files (`/nosana-ssh/authorized_keys`).
-  The sidecar applies its changes on top of what is in the file, so the node's
-  keys survive. The node does not know about the sidecar's changes: any write
-  from the node's routes replaces the files from the node database, which
-  drops every grant made through the sidecar from the SSH sidecars that exist
-  then. Those grants stay dropped. An SSH sidecar the node creates later is
-  seeded from the node database alone; the sidecar re-applies its changes to
-  it on its next discovery pass (every 2 s). Until a later change makes one
-  side the only owner, use one API per job for SSH keys.
+- **Nothing of a job is left on the node once it is over.** The sidecar, and
+  its job API with it, goes when the job ends; the node removes its records
+  when it submits the result. The result is on IPFS.
+- **A node restart can meet an older sidecar.** A job started before an
+  update runs in the sidecar image of the version that started it, and the
+  updated node takes it over, so the job's directory (its files carry a
+  `version`) and the socket's routes have to stay compatible across versions.
+- **A sidecar that dies while the node is down stays down** until the node is
+  back: it has no restart policy, the node starts it again.
+- **An update still waits for the job to end.** The node checks its version
+  between jobs only; nothing yet restarts it into an update mid-job.
+- **The socket path must fit a unix socket** (103 bytes): `<data dir>/jobs/<jobId>/host.sock`,
+  73 bytes under `/root/.nosana`. A longer `--config` directory fails the job's
+  start with a message saying so.
 - **The sidecar holds the runtime socket.** The `ro` on the bind protects the
-  socket file, not the API behind it, which is the full runtime API (the
-  terminal is an exec, SSH key writes are archive puts), so a compromised
-  sidecar is root on the host, the same as the node itself. What limits that:
-  every route checks the owner's signature first; the only onchain lookup an
-  unauthenticated client can trigger is the sidecar's own job (cached 30 s;
-  any other address is refused without a lookup); WS frames are capped at
-  1 MiB; the container runs with every capability dropped,
-  `no-new-privileges` and a pid limit. It also shares the host pid namespace
-  (to map GPU processes to containers) and the GPU. Not done, and worth a
-  look before the sidecar reaches production: a socket proxy that allows only
-  the calls the sidecar makes, a non-root user in the image, and a way to
-  attribute GPU processes without the host pid namespace.
-- **No end-of-job signal from the node.** The sidecar's flow status is `init`
-  until it sees a job container and `running` from then on. It never reports
-  a final status, because the node removes the sidecar when the job ends.
+  socket file, not the API behind it, which is the full runtime API, so a
+  compromised sidecar is root on the host, the same as the node itself. What
+  limits that: every route checks the owner's signature first; the only onchain
+  lookup an unauthenticated client can trigger is the sidecar's own job (cached
+  30 s); WS frames are capped at 1 MiB; the container runs with every capability
+  dropped, `no-new-privileges` and a pid limit. It also shares the host pid
+  namespace (to map GPU processes to containers) and the GPU. Not done: a socket
+  proxy that allows only the calls the sidecar makes, a non-root user in the
+  image, and a way to attribute GPU processes without the host pid namespace.
+- **The job's socket and directory are reachable by anyone who can reach the
+  node's data directory**: the socket is mode `0666` and the directory `0777`,
+  so a sidecar running as another user than the node can use them. Under
+  `/root` (the node's container) that is root alone.

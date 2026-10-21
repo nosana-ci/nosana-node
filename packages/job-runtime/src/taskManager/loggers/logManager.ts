@@ -1,4 +1,4 @@
-import TaskManager, { LogType, TaskLog } from '../TaskManager.js';
+import TaskManager, { TaskLog } from '../TaskManager.js';
 import WebSocket from 'ws';
 
 /**

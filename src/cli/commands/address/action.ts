@@ -1,5 +1,4 @@
 import { Command } from 'commander';
-import { type Client } from '@nosana/sdk';
 
 import { getSDK } from '../../../NodeManager/sdk/index.js';
 
@@ -9,5 +8,6 @@ export async function getAddress(
   },
   cmd: Command,
 ) {
-  const nosana: Client = getSDK();
+  // The SDK has to be set up for this command; its setup prints the address.
+  getSDK();
 }

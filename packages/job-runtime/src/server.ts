@@ -4,11 +4,10 @@ import WebSocket from 'ws';
 import { createServer, Server } from 'http';
 import type { Socket } from 'net';
 
-import type { JobRuntimeDeps, JobRuntimeGroupOptions } from './api/types.js';
-import { createJobRuntimeHandler, RUNTIME_HTTP_PATHS } from './api/router.js';
+import type { JobRuntimeDeps } from './api/types.js';
+import { createJobRuntimeHandler } from './api/router.js';
+import { JOB_RUNTIME_PATHS } from './api/paths.js';
 import { createJobRuntimeWsConnectionHandler } from './api/wsHandler.js';
-
-const RUNTIME_ONLY: JobRuntimeGroupOptions = { groups: ['runtime'] };
 
 /**
  * The largest WS frame accepted, before any auth. Subscribe messages are a
@@ -18,12 +17,12 @@ const RUNTIME_ONLY: JobRuntimeGroupOptions = { groups: ['runtime'] };
 const WS_MAX_PAYLOAD = 1024 * 1024;
 
 /**
- * The sidecar's HTTP + WS server for its one job, serving the runtime route
- * group only. The same paths are served twice so a client can use either
+ * The sidecar's HTTP + WS server for its one job: the whole job API, since the
+ * job runs here. The same paths are served twice so a client can use either
  * base: flat at `/` and under `/job/<jobAddress>` like the node. A
  * `/job/<other id>` request falls through to a 404. `GET /` answers the job
  * address, unauthenticated, as liveness (the node answers its own address).
- * The flat mount answers only the runtime paths, so any other path is a 404
+ * The flat mount answers only the job API's paths, so any other path is a 404
  * before the owner's signature is checked or the job looked up onchain; under
  * `/job/<jobAddress>` the signature is checked first, as on the node.
  */
@@ -46,16 +45,13 @@ export class JobRuntimeServer {
     });
     this.app.use(
       '/job/:jobId',
-      createJobRuntimeHandler(
-        deps,
-        (req) =>
-          req.params.jobId === this.jobAddress ? this.jobAddress : undefined,
-        RUNTIME_ONLY,
+      createJobRuntimeHandler(deps, (req) =>
+        req.params.jobId === this.jobAddress ? this.jobAddress : undefined,
       ),
     );
     this.app.all(
-      RUNTIME_HTTP_PATHS,
-      createJobRuntimeHandler(deps, () => this.jobAddress, RUNTIME_ONLY),
+      Object.values(JOB_RUNTIME_PATHS),
+      createJobRuntimeHandler(deps, () => this.jobAddress),
     );
 
     this.server = createServer(this.app);
@@ -69,7 +65,7 @@ export class JobRuntimeServer {
     });
     this.wss.on(
       'connection',
-      createJobRuntimeWsConnectionHandler(this.deps, RUNTIME_ONLY),
+      createJobRuntimeWsConnectionHandler(this.deps),
     );
   }
 

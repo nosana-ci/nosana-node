@@ -1,0 +1,32 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { DB } from '../index.js';
+
+const h = vi.hoisted(() => ({
+  data: {} as Record<string, unknown>,
+}));
+
+vi.mock('fs');
+vi.mock('../../../static/index.js', () => ({ pkg: { version: '0.0.0_TEST' } }));
+vi.mock('lowdb/node', () => ({
+  JSONFileSyncPreset: () => ({ data: h.data, write: vi.fn() }),
+}));
+
+describe('DB written by a node version that ran jobs itself', () => {
+  it('drops the job records it kept, which are the job runtimes’ now', () => {
+    const images = { 'ubuntu:24.04': { lastUsed: new Date(0), usage: 1, required: false } };
+    h.data = {
+      flows: { job: { id: 'job' } },
+      sshKeyGrants: { job: [] },
+      sshHostKeys: { job: 'pem' },
+      resources: { images, volumes: {}, containers: {} },
+    };
+
+    const { data } = new DB('test').db;
+
+    expect(data).not.toHaveProperty('flows');
+    expect(data).not.toHaveProperty('sshKeyGrants');
+    expect(data).not.toHaveProperty('sshHostKeys');
+    expect(data.resources.images).toBe(images);
+  });
+});

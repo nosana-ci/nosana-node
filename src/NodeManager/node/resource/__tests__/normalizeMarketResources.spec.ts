@@ -4,7 +4,7 @@ import { HFResource } from '@nosana/sdk/dist/types/resources.js';
 import { RequiredResource } from '@nosana/sdk';
 
 import { normalizeMarketResources } from '../resourceManager.js';
-import { createResourceName } from '../helpers/createResourceName.js';
+import { createResourceName } from '@nosana/job-runtime/resources';
 
 /**
  * The market endpoint reports an HF resource's model in `url`, the field it
