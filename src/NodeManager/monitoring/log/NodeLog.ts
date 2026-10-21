@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
-import { Job } from '@nosana/sdk';
+import { Job, Run } from '@nosana/sdk';
 
 export interface LogObserver {
   isNodeObserver(): boolean;
@@ -40,6 +40,12 @@ class NodeLog {
   private shared: { [key: string]: string | boolean | number } = {};
   private job: string | undefined;
   private expiry: number | undefined;
+  /**
+   * When the job's run started onchain (ms), which the running-job bar counts
+   * from: a node that took a job over after a restart shows how long it has
+   * really run.
+   */
+  private startedAt: number | undefined;
 
   constructor() {
     logEmitter.on('log', (data) => this.process(data));
@@ -818,6 +824,9 @@ class NodeLog {
       if (data.type === 'call') {
         const timeout = (data.arguments[2] as Job).timeout;
         this.expiry = typeof timeout === 'number' ? timeout : Number(timeout);
+        // The run account's time, in seconds; a BN, whatever its type says.
+        const time = Number((data.arguments[1] as Run | undefined)?.account?.time);
+        this.startedAt = Number.isFinite(time) && time > 0 ? time * 1000 : undefined;
       }
     }
 
@@ -963,6 +972,7 @@ class NodeLog {
           type: 'process',
           payload: {
             expiry: this.expiry,
+            startedAt: this.startedAt,
           },
         });
       }

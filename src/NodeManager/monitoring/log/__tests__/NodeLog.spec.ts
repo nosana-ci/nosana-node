@@ -41,6 +41,21 @@ describe('NodeLog', () => {
     ]);
   });
 
+  it('gives the running job its onchain start, for a node that took it over', () => {
+    const BN = (value: number) => ({ toString: () => String(value), toNumber: () => value });
+    emit({
+      class: 'JobHandler',
+      method: 'register',
+      arguments: ['job', { account: { time: BN(1_700_000_000) } }, { timeout: BN(300) }],
+    });
+    emit({ class: 'JobHandler', method: 'runWithErrorHandling', type: 'call' });
+
+    expect(entries.find(({ method }) => method === 'TaskManager.start')?.payload).toEqual({
+      expiry: 300,
+      startedAt: 1_700_000_000_000,
+    });
+  });
+
   it('shows a job’s phases as the job runtime sidecar does', () => {
     emit({
       class: 'DockerContainerOrchestration',

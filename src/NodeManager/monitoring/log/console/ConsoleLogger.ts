@@ -125,7 +125,9 @@ export class ConsoleLogger implements LogObserver {
         this.taskManagerActive = true;
         this.pending = true;
         this.expiry = log.payload?.expiry;
-        const startTime = Date.now();
+        // From the run's start onchain when known, so a job taken over after
+        // a restart shows its whole duration.
+        const startTime: number = log.payload?.startedAt ?? Date.now();
 
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
@@ -138,7 +140,7 @@ export class ConsoleLogger implements LogObserver {
           : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;
         this.renderTaskManagerBar = () => renderBar((Date.now() - startTime) / 1000);
 
-        this.spinner = ora({ text: renderBar(0), discardStdin: false }).start();
+        this.spinner = ora({ text: this.renderTaskManagerBar(), discardStdin: false }).start();
 
         this.taskManagerRunInterval = setInterval(() => {
           if (this.taskManagerActive) {
