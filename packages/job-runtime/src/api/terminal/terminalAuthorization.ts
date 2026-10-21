@@ -1,4 +1,4 @@
-import { PublicKey } from '@solana/web3.js';
+import { address, getAddressEncoder } from '@solana/kit';
 import nacl from 'tweetnacl';
 import {
   isSafeTerminalOperation,
@@ -70,11 +70,11 @@ export function validateTerminalAuthorizationRequest({
   }
 
   const signature = decodeSignature(body.signature);
-  const signer = new PublicKey(expectedSigner);
+  const signer = getAddressEncoder().encode(address(expectedSigner));
   const verified = nacl.sign.detached.verify(
     Buffer.from(body.message, 'utf8'),
     signature,
-    signer.toBytes(),
+    new Uint8Array(signer),
   );
 
   if (!verified) {

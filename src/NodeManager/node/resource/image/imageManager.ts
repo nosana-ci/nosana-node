@@ -1,4 +1,4 @@
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
 import { applyLoggingProxyToClass } from '@nosana/common';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';

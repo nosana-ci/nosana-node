@@ -4,7 +4,7 @@ import {
   isOperator,
   isSpreadMarker,
   ExposedPort,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 
 import TaskManager from '../TaskManager.js';
 import { jobRuntimeConfig } from '../runtimeConfig.js';

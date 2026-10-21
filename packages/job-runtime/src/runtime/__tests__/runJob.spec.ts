@@ -3,9 +3,9 @@ import os from 'os';
 import path from 'path';
 import type EventEmitter from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PublicKey } from '@solana/web3.js';
-import BN from 'bn.js';
-import type { Flow, JobDefinition } from '@nosana/sdk';
+import { randomBytes } from 'crypto';
+import { getAddressDecoder } from '@solana/kit';
+import { JobState, type Flow, type JobDefinition } from '@nosana/kit';
 
 import { JOB_LABEL, NODE_LABEL } from '@nosana/container-orchestrator';
 
@@ -33,7 +33,10 @@ const h = vi.hoisted(() => ({
   statuses: [] as unknown[],
 }));
 
-vi.mock('@nosana/ipfs', () => ({ createIpfsClient: () => h.ipfs }));
+vi.mock('@nosana/kit', async (original) => ({
+  ...(await original<object>()),
+  createIpfsClient: () => h.ipfs,
+}));
 
 vi.mock('../../chain.js', () => ({
   createJobRuntimeChain: () => ({
@@ -46,7 +49,7 @@ vi.mock('../../chain.js', () => ({
     },
     auth: {
       validate: () => true,
-      validateHeader: (headers: Record<string, unknown>) =>
+      validateHeaders: (headers: Record<string, unknown>) =>
         headers.authorization === 'owner',
     },
   }),
@@ -93,8 +96,9 @@ vi.mock('../../host/HostClient.js', () => ({
   },
 }));
 
-const NODE = new PublicKey(Buffer.alloc(32, 7)).toString();
-const PROJECT = new PublicKey(Buffer.alloc(32, 9)).toString();
+const addressOf = (bytes: Uint8Array) => getAddressDecoder().decode(bytes);
+const NODE = addressOf(new Uint8Array(32).fill(7));
+const PROJECT = addressOf(new Uint8Array(32).fill(9));
 
 const definition = (extra: Partial<JobDefinition> = {}): JobDefinition =>
   ({
@@ -169,7 +173,7 @@ describe('runJob', () => {
   const last = () => readJson<JobRuntimeStatus>(path.join(hostDir, 'status.json'))!;
 
   beforeEach(() => {
-    job = PublicKey.unique().toString();
+    job = addressOf(randomBytes(32));
     kind = 'onchain';
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-job-'));
     hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-job-host-'));
@@ -190,9 +194,10 @@ describe('runJob', () => {
       getContainersByLabels: vi.fn(async () => []),
     };
     h.getJob.mockResolvedValue({
-      project: new PublicKey(PROJECT),
-      node: new PublicKey(NODE),
+      project: PROJECT,
+      node: NODE,
       ipfsJob: 'QmDefinition',
+      state: JobState.QUEUED,
       timeout: 3600,
     });
     h.ipfs.retrieve.mockResolvedValue(definition());
@@ -322,6 +327,24 @@ describe('runJob', () => {
       expect.objectContaining({ status: 'validation-error' }),
     );
     expect(last()).toMatchObject({ phase: 'failed', result: { ipfsHash: 'QmResult' } });
+  });
+
+  it('fails a job with no definition onchain', async () => {
+    // The kit reads an unset hash as none.
+    h.getJob.mockResolvedValue({
+      project: PROJECT,
+      node: NODE,
+      ipfsJob: null,
+      state: JobState.QUEUED,
+      timeout: 3600,
+    });
+
+    await (await start()).done;
+
+    expect(h.ipfs.retrieve).not.toHaveBeenCalled();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(last()).toMatchObject({ phase: 'failed', result: { ipfsHash: 'QmResult' } });
+    expect(last().errors.join()).toContain('has no definition onchain');
   });
 
   it('refuses a TEE operation on a node that offers no TEE runtime', async () => {
@@ -498,16 +521,16 @@ describe('runJob', () => {
   describe('the expiry backstop', () => {
     /**
      * The job onchain, running since a time that puts its deadline `inMs`
-     * away. As the SDK answers it: `timeStart` and `timeout` are the
-     * accounts' BNs, whatever their types say.
+     * away. `timeStart` and `timeout` are bigints, as their number | bigint
+     * types allow: a sum that takes them as they are throws.
      */
     const running = (inMs: number, fields: Record<string, unknown> = {}) => ({
-      project: new PublicKey(PROJECT),
-      node: new PublicKey(NODE),
+      project: PROJECT,
+      node: NODE,
       ipfsJob: 'QmDefinition',
-      state: 'RUNNING',
-      timeStart: new BN(Math.floor((Date.now() + inMs) / 1000) - 3600),
-      timeout: new BN(3600),
+      state: JobState.RUNNING,
+      timeStart: BigInt(Math.floor((Date.now() + inMs) / 1000) - 3600),
+      timeout: 3600n,
       ...fields,
     });
     const logged = (text: string) =>
@@ -522,11 +545,13 @@ describe('runJob', () => {
 
     it('stops a job the node did not stop at its expiry, as expired', async () => {
       h.getJob.mockResolvedValue(running(60_000));
+      // The deadline, on the whole second the run started at, and the margin
+      // left the node. Taken from the clock: waiting for the run moves it.
+      const stopsAt = Math.floor((Date.now() + 60_000) / 1000) * 1000 + 120_000;
       const { done } = await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
 
-      // The deadline, and the margin left the node.
-      await vi.advanceTimersByTimeAsync(60_000 + 119_000);
+      await vi.advanceTimersByTimeAsync(stopsAt - Date.now() - 1_000);
       expect(logged('missed the expiry')).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
       await done;
@@ -538,7 +563,7 @@ describe('runJob', () => {
 
     it('follows a timeout extension instead of stopping the job', async () => {
       h.getJob.mockResolvedValueOnce(running(60_000));
-      const extended = running(60_000, { timeout: new BN(7200) });
+      const extended = running(60_000, { timeout: 7200n });
       h.getJob.mockResolvedValue(extended);
       const { done } = await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
@@ -575,7 +600,7 @@ describe('runJob', () => {
 
     it('stops a job that is over onchain by its deadline', async () => {
       h.getJob.mockResolvedValueOnce(running(0));
-      h.getJob.mockResolvedValue(running(0, { state: 'STOPPED' }));
+      h.getJob.mockResolvedValue(running(0, { state: JobState.STOPPED }));
       const { done } = await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
 
@@ -590,7 +615,7 @@ describe('runJob', () => {
     });
 
     it('has none for a job not running onchain yet', async () => {
-      h.getJob.mockResolvedValue(running(0, { timeStart: new BN(0) }));
+      h.getJob.mockResolvedValue(running(0, { timeStart: 0n }));
       await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
 

@@ -7,7 +7,7 @@ import {
   isOperator,
   isSpreadMarker,
   ExposedPort,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 
 import { deploymentExposeId, generateExposeId } from '@nosana/common';
 import { configs } from '../../../NodeManager/configs/configs.js';

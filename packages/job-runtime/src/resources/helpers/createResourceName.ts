@@ -3,8 +3,8 @@ import {
   OllamaResource,
   S3Resource,
   S3WithBuckets,
-} from '@nosana/sdk/dist/types/resources.js';
-import { RequiredResource } from '@nosana/sdk';
+  RequiredResource,
+} from '@nosana/kit';
 import { nosanaBucket } from './nosanaBucket.js';
 
 export function createResourceName(resource: RequiredResource) {

@@ -1,4 +1,4 @@
-import { JobDefinition } from "@nosana/sdk";
+import type { JobDefinition } from "@nosana/kit";
 
 import { hostManagerClientSelector } from "../../clients/hostManager/index.js";
 import type { operations } from "../../clients/hostManager/schema.d.js";

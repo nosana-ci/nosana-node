@@ -1,5 +1,13 @@
-import { KeyWallet, Client as SDK } from '@nosana/sdk';
-import { VersionedTransaction } from '@solana/web3.js';
+import type { NosanaClient } from '@nosana/kit';
+import {
+  assertIsTransactionWithinSizeLimit,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
+  getTransactionDecoder,
+  getTransactionLifetimeConstraintFromCompiledTransactionMessage,
+  isTransactionPartialSigner,
+} from '@solana/kit';
 
 import { HostManager } from './hostManager.js';
 
@@ -8,11 +16,11 @@ import { HostManager } from './hostManager.js';
  * mint authority and submits it. We only sign it as fee payer.
  */
 export class MarketAccessHandler {
-  constructor(private sdk: SDK) {}
+  constructor(private kit: NosanaClient) {}
 
   public async submitAccessKey(accessKeyTx: string): Promise<string> {
     const result = await HostManager.submitAccessKeyTx(
-      this.signAsFeePayer(accessKeyTx),
+      await this.signAsFeePayer(accessKeyTx),
     );
 
     if (result.status !== 'confirmed' || !result.signature) {
@@ -26,14 +34,35 @@ export class MarketAccessHandler {
     return result.signature;
   }
 
-  private signAsFeePayer(txBase64: string): string {
-    const feePayer = (this.sdk.solana.provider?.wallet as KeyWallet).payer;
-    const transaction = VersionedTransaction.deserialize(
-      Buffer.from(txBase64, 'base64'),
+  /**
+   * Adds the node wallet's signature to the base64 wire transaction and hands
+   * it back the same way. The signatures already on it, the mint authority's,
+   * are kept; the wallet's signing throws if it is not one of the
+   * transaction's signers.
+   */
+  private async signAsFeePayer(txBase64: string): Promise<string> {
+    const feePayer = this.kit.wallet;
+    if (!feePayer || !isTransactionPartialSigner(feePayer)) {
+      throw new Error('The node wallet cannot sign the access key transaction');
+    }
+
+    const transaction = getTransactionDecoder().decode(
+      getBase64Encoder().encode(txBase64),
     );
+    assertIsTransactionWithinSizeLimit(transaction);
+    // The signer takes the transaction with its lifetime, which the wire
+    // format keeps only inside the message.
+    const lifetimeConstraint =
+      await getTransactionLifetimeConstraintFromCompiledTransactionMessage(
+        getCompiledTransactionMessageDecoder().decode(transaction.messageBytes),
+      );
+    const [signatures] = await feePayer.signTransactions([
+      { ...transaction, lifetimeConstraint },
+    ]);
 
-    transaction.sign([feePayer]);
-
-    return Buffer.from(transaction.serialize()).toString('base64');
+    return getBase64EncodedWireTransaction({
+      ...transaction,
+      signatures: { ...transaction.signatures, ...signatures },
+    });
   }
 }

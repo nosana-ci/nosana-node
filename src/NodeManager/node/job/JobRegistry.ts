@@ -1,25 +1,75 @@
-import { Job, Run, Client as SDK } from '@nosana/sdk';
-import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
+import { address, type Job, type NosanaClient } from '@nosana/kit';
+import {
+  isSolanaError,
+  SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
+  SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
+} from '@solana/kit';
 import chalk from 'chalk';
 
 /**
+ * Anchor's AccountNotInitialized, as a custom program error: the program was
+ * handed an account that is not there, the run once it is closed.
+ */
+const ACCOUNT_NOT_INITIALIZED = 3012;
+
+/**
+ * What a closed run reads as in an error's message, or in the logs of the
+ * transaction it failed: Anchor's AccountNotInitialized (in its logs, and as
+ * the old SDK put it), the old SDK's fetch of an account that is not there,
+ * the kit's finish finding no run for the job, and @solana/kit's fetch of an
+ * account that is not there (as NODE_ENV=production words it too).
+ */
+const RUN_CLOSED_MESSAGES = [
+  'AccountNotInitialized',
+  'The program expected this account to be already initialized',
+  'Account does not exist or has no data',
+  'No job run account found',
+  'Account not found at address',
+  `Solana error #${SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND};`,
+];
+
+const isRunClosedMessage = (message: string) =>
+  RUN_CLOSED_MESSAGES.some((closed) => message.includes(closed));
+
+/**
  * Whether a submit failed because the run is already closed onchain: there is
- * nothing left to submit, and nothing to retry.
+ * nothing left to submit, and nothing to retry. The kit wraps what
+ * @solana/kit throws (a NosanaError keeps it as `details`), which keeps the
+ * error it was caused by (`cause`): a failed simulation by the instruction
+ * error, with the transaction's logs. Each error down that chain is looked at.
  */
 export function isRunClosedError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const seen = new Set<unknown>();
+  for (let current = error; current != null && !seen.has(current); ) {
+    seen.add(current);
 
-  return (
-    message.includes('AccountNotInitialized') ||
-    message.includes('The program expected this account to be already initialized') ||
-    message.includes('Account does not exist or has no data')
-  );
+    if (
+      isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM) &&
+      current.context.code === ACCOUNT_NOT_INITIALIZED
+    ) {
+      return true;
+    }
+    if (isSolanaError(current, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)) return true;
+    if (
+      isSolanaError(current, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE) &&
+      current.context.logs?.some(isRunClosedMessage)
+    ) {
+      return true;
+    }
+    if (isRunClosedMessage(current instanceof Error ? current.message : String(current))) {
+      return true;
+    }
+
+    const { cause, details } = current as { cause?: unknown; details?: unknown };
+    current = cause ?? details;
+  }
+  return false;
 }
 
 export class JobRegistry {
   private static instance: JobRegistry;
   private registry = new Map<string, Job>();
-  private runs = new Map<string, Run>();
 
   private constructor() {}
 
@@ -30,9 +80,8 @@ export class JobRegistry {
     return JobRegistry.instance;
   }
 
-  public register(jobId: string, run: Run, job: Job) {
+  public register(jobId: string, job: Job) {
     this.registry.set(jobId, job);
-    this.runs.set(jobId, run);
   }
 
   public get(jobId: string): Job | undefined {
@@ -41,7 +90,6 @@ export class JobRegistry {
 
   public remove(jobId: string) {
     this.registry.delete(jobId);
-    this.runs.delete(jobId);
   }
 
   public has(jobId: string): boolean {
@@ -82,7 +130,7 @@ export class JobRegistry {
    * gives the pinned result of a job.
    */
   public async stop(
-    sdk: SDK,
+    kit: NosanaClient,
     resultHash: (jobId: string) => Promise<string>,
   ): Promise<void> {
     const stopPromises: Promise<{
@@ -91,15 +139,15 @@ export class JobRegistry {
       error?: unknown;
     }>[] = [];
 
-    for (const [jobId, job] of this.registry.entries()) {
+    for (const jobId of this.registry.keys()) {
       const promise = (async () => {
         try {
-          const bytesArray = ipfsHashToSolBytesArray(await resultHash(jobId));
+          const ipfsResultsHash = await resultHash(jobId);
 
-          await sdk.jobs.submitResult(
-            bytesArray,
-            this.runs.get(jobId) as Run,
-            job.market,
+          // finish finds the job's run itself, and may come with the
+          // instructions that make the token accounts it pays into
+          await kit.solana.buildSignAndSend(
+            await kit.jobs.finish({ job: address(jobId), ipfsResultsHash }),
           );
           this.remove(jobId);
           return { jobId, status: 'submitted' as const };

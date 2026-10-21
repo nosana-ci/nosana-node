@@ -1,6 +1,6 @@
 import util from 'util';
 import type { Readable } from 'stream';
-import { JobDefinition } from '@nosana/sdk';
+import type { JobDefinition } from '@nosana/kit';
 
 import { Provider } from '../../../NodeManager/provider/Provider.js';
 import { ResourceManager } from '../../../NodeManager/node/resource/resourceManager.js';
@@ -23,7 +23,7 @@ import { loadJobDefinitionFromFile } from '../../../NodeManager/utils/jobDefinit
 import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsTable.js';
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
 import { readJobRuntimeConsole } from './jobRuntimeConsole.js';
-import { getSDK } from '../../../NodeManager/sdk/index.js';
+import { getKit, nodeAddress } from '../../../NodeManager/sdk/index.js';
 import { createLoggingProxy } from '@nosana/common';
 
 /**
@@ -40,17 +40,14 @@ export async function runJob(
   options.provider = process.argv.some(arg => arg === '--docker') ? 'docker' : 'podman';
 
   try {
-    const sdk = getSDK();
+    const node = nodeAddress();
     const jobDefinition = await resolveJobDefinition(
       options,
       jobDefinitionFile,
     );
 
     if (jobDefinition.deployment_id) {
-      generateDeploymentEndpointsTable(
-        jobDefinition,
-        sdk.solana.wallet.publicKey.toString(),
-      );
+      generateDeploymentEndpointsTable(jobDefinition, node);
     }
 
     /**
@@ -85,10 +82,9 @@ export async function runJob(
     logger.addObserver();
 
     const job = generateRandomId(32);
-    const node = sdk.solana.wallet.publicKey.toString();
 
     const session = new JobRuntimeSession({
-      sdk,
+      sdk: getKit(),
       provider,
       dataDir: store.dir,
       jobAddress: job,

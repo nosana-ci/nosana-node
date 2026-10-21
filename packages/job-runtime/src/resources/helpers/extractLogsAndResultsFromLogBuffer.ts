@@ -1,4 +1,4 @@
-import type { OperationResults, Log } from '@nosana/sdk';
+import type { OperationResults, Log } from '@nosana/kit';
 import { parseLogFrames } from '@nosana/container-orchestrator';
 import {
   createResultsObject,

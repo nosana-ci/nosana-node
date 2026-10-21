@@ -1,4 +1,4 @@
-import { OperationResults, Log, OperationResult } from '@nosana/sdk';
+import { OperationResults, Log, OperationResult } from '@nosana/kit';
 
 /**
  * Initiates results object to retain order from job definition

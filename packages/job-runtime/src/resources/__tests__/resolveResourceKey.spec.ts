@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-import { Resource } from '@nosana/sdk/dist/types/resources.js';
+import { Resource } from '@nosana/kit';
 
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 

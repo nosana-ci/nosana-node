@@ -19,7 +19,7 @@ describe('BasicNode.liveJob', () => {
   });
 
   it('answers the job of the run the node holds, and nothing without one', async () => {
-    const run = { account: { job: { toString: () => 'job-1' } } };
+    const run = { job: 'job-1' };
 
     expect(await nodeWith(async () => run).liveJob()).toBe('job-1');
     expect(await nodeWith(async () => undefined).liveJob()).toBeUndefined();
@@ -27,7 +27,7 @@ describe('BasicNode.liveJob', () => {
 
   it('reads the run again after a failed read', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
-    const run = { account: { job: { toString: () => 'job-1' } } };
+    const run = { job: 'job-1' };
     let calls = 0;
     const node = nodeWith(async () => {
       if (++calls === 1) throw new Error('rpc down');

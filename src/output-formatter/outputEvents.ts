@@ -1,5 +1,5 @@
 import { IValidation } from 'typia';
-import { OpState } from '@nosana/sdk';
+import { OpState } from '@nosana/kit';
 
 /**
  * Adding a new Output/Throw Event

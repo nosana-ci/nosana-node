@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'events';
-import { FlowState, ReceiveJobResultLogicstics } from '@nosana/sdk';
+import type { FlowState, Logistic } from '@nosana/kit';
 
 import type { AuthHeaderGenerator } from './ports.js';
 import { ApiResultReturnStrategy } from './result/ApiResultReturnStrategy.js';
@@ -8,7 +8,7 @@ import { ApiListenResultReturnStrategy } from './result/ApiListenResultReturnStr
 export interface ResultReturnStrategy {
   load(
     jobId: string,
-    args: ReceiveJobResultLogicstics['args'],
+    args: Logistic['args'],
     results: FlowState,
     orginalState: string,
   ): Promise<boolean>;

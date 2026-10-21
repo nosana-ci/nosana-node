@@ -1,4 +1,4 @@
-import { Market, Client as SDK } from '@nosana/sdk';
+import type { Market, NosanaClient } from '@nosana/kit';
 import { MarketHandler } from '../market/marketHandler.js';
 import { BalanceHandler } from '../balance/balanceHandler.js';
 import { KeyHandler } from '../key/keyHandler.js';
@@ -11,14 +11,14 @@ export class HealthHandler {
   private stakeHandler: StakeHandler;
 
   constructor(
-    private sdk: SDK,
+    private kit: NosanaClient,
     private containerOrchestration: ContainerOrchestrationInterface,
     private marketHandler: MarketHandler,
     private keyHandler: KeyHandler,
   ) {
 
-    this.balanceHandler = new BalanceHandler(this.sdk);
-    this.stakeHandler = new StakeHandler(this.sdk);
+    this.balanceHandler = new BalanceHandler(this.kit);
+    this.stakeHandler = new StakeHandler(this.kit);
 
     applyLoggingProxyToClass(this);
   }

@@ -9,7 +9,7 @@ import {
   OperationType,
   Ops,
   Resource,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 import EventEmitter from 'events';
 import Dockerode from 'dockerode';
 import {

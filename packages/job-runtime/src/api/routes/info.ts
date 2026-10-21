@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import type { FlowState, OpState } from '@nosana/sdk';
+import type { FlowState, OpState } from '@nosana/kit';
 
 import { createEventSource, EventSource } from '../eventsource.js';
 import { FlowReader, JobRuntimeRequest, TaskSource, TaskView } from '../types.js';

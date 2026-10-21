@@ -43,7 +43,7 @@ describe('JobRuntimeServer', () => {
       chainJobs: { get: chainLookups },
       auth: {
         validate: (header: string) => header === GOOD_AUTH,
-        validateHeader: (headers: Record<string, unknown>) =>
+        validateHeaders: (headers: Record<string, unknown>) =>
           headers.authorization === GOOD_AUTH,
       },
       events: new EventEmitter(),

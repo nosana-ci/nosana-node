@@ -1,4 +1,3 @@
-import 'rpc-websockets/dist/lib/client.js';
-import { PublicKey } from '@solana/web3.js';
+import { address } from '@nosana/kit';
 
-export const EMPTY_ADDRESS = new PublicKey('11111111111111111111111111111111');
+export const EMPTY_ADDRESS = address('11111111111111111111111111111111');

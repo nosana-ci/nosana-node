@@ -16,7 +16,7 @@ describe('WS /flog', () => {
     const deps = {
       tasks: { get },
       chainJobs: { get: async () => ({ project: PROJECT, timeout: 3600 }) },
-      auth: { validate: () => true, validateHeader: () => true },
+      auth: { validate: () => true, validateHeaders: () => true },
     } as unknown as JobRuntimeDeps;
     createJobRuntimeWsConnectionHandler(deps)(ws);
     ws.emit(

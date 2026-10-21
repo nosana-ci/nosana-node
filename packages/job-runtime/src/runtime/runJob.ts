@@ -2,14 +2,15 @@ import path from 'path';
 import { EventEmitter } from 'events';
 import { LowSync } from 'lowdb';
 import { JSONFileSync } from 'lowdb/node';
-import { createIpfsClient } from '@nosana/ipfs';
 import {
+  createIpfsClient,
+  JobState,
+  validateJobDefinition,
   type FlowState,
   type Job,
   type JobDefinition,
   type OperationArgsMap,
-  validateJobDefinition,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 import { createLoggingProxy, describeError } from '@nosana/common';
 import {
   JOB_LABEL,
@@ -365,7 +366,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
             `attempt ${tries}/${RESOLVE_RETRY_ATTEMPTS} failed: ${describeError(error)}`,
           ),
       });
-      return { project: onchain.project.toString(), host: onchain.node.toString(), onchain };
+      return { project: onchain.project, host: onchain.node, onchain };
     } catch (error) {
       if (stopping.signal.aborted) return undefined;
       throw error;
@@ -380,8 +381,8 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
    * stopped too. None for a job that is not running onchain yet.
    */
   function watchExpiry(onchainJob: Job): void {
-    // The run account's time and the job's timeout come as BNs, whatever
-    // their types say; added as they are, they join as strings.
+    // The run account's time and the job's timeout are typed number | bigint
+    // (numbers, as the kit reads them); a bigint does not add to a number.
     const timeStart = Number(onchainJob.timeStart);
     if (!timeStart) return;
 
@@ -391,7 +392,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       expiryTimer = setTimeout(() => void check(), delay);
       expiryTimer.unref();
     };
-    const deadline = (timeout: number) =>
+    const deadline = (timeout: number | bigint) =>
       (timeStart + Number(timeout)) * 1000 + EXPIRY_BACKSTOP_MARGIN_MS;
 
     const check = async () => {
@@ -412,7 +413,10 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       if (expiryWatch.signal.aborted) return;
 
       if (isOverOnchain(current.state)) {
-        runtimeLog.phase('info', `Job ${job} is over onchain (${current.state}); stopping it`);
+        runtimeLog.phase(
+          'info',
+          `Job ${job} is over onchain (${JobState[current.state]}); stopping it`,
+        );
         return stop(StopReasons.STOPPED);
       }
       // The run's start does not move; the timeout does, when extended.
@@ -469,11 +473,12 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   async function resolveEnvelope(onchainJob: Job): Promise<JobDefinition | undefined> {
     runtimeLog.phase('process', 'Resolving job definition');
     const ipfs = createIpfsClient();
+    // The kit reads an unset hash onchain as none.
+    const { ipfsJob } = onchainJob;
     const envelope = await abortable(
-      retrieveJobDefinitionWithRetry(
-        (hash) => ipfs.retrieve<JobDefinition>(hash),
-        onchainJob.ipfsJob,
-      ),
+      ipfsJob
+        ? retrieveJobDefinitionWithRetry((hash) => ipfs.retrieve<JobDefinition>(hash), ipfsJob)
+        : Promise.reject(new Error(`Job ${job} has no definition onchain`)),
       stopping.signal,
     ).catch((error) => {
       if (stopping.signal.aborted) return undefined;
@@ -633,9 +638,9 @@ function refuseSeed(hostDir: string, job: string, version: unknown): never {
   throw new Error(message);
 }
 
-/** A job completed or stopped onchain; the SDK maps its state to a name. */
-function isOverOnchain(state: Job['state']): boolean {
-  return typeof state === 'number' ? state >= 2 : state === 'COMPLETED' || state === 'STOPPED';
+/** A job completed or stopped onchain. */
+function isOverOnchain(state: JobState): boolean {
+  return state === JobState.COMPLETED || state === JobState.STOPPED;
 }
 
 /**

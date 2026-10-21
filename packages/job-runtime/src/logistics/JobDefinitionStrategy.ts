@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'events';
-import { SendJobDefinationLogicstics, JobDefinition } from '@nosana/sdk';
+import type { JobDefinition, Logistic } from '@nosana/kit';
 
 import type { AuthHeaderGenerator } from './ports.js';
 import { ApiListenJobDefinitionStrategy } from './definition/ApiListenJobDefinitionStrategy.js';
@@ -8,7 +8,7 @@ import { ApiJobDefinitionStrategy } from './definition/ApiJobDefinitionStrategy.
 export interface JobDefinitionStrategy {
   load(
     jobId: string,
-    args: SendJobDefinationLogicstics['args'],
+    args: Logistic['args'],
   ): Promise<JobDefinition>;
 }
 

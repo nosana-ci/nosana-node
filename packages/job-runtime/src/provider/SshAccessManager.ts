@@ -1,5 +1,5 @@
 import type { Container } from 'dockerode';
-import type { Flow } from '@nosana/sdk';
+import type { Flow } from '@nosana/kit';
 import type { FlowStore } from '../store/FlowStore.js';
 import {
   getSshKeyIdentity,

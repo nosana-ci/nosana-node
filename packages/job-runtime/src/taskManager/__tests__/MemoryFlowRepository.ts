@@ -1,4 +1,4 @@
-import type { Flow, FlowState, OpState } from '@nosana/sdk';
+import type { Flow, FlowState, OpState, OpStateError } from '@nosana/kit';
 
 import type { FlowRepository } from '../ports/index.js';
 
@@ -53,11 +53,7 @@ export class MemoryFlowRepository implements FlowRepository {
     opState.diagnostics.reason = { ...opState.diagnostics.reason, ...reason };
   }
 
-  updateOpStateError(
-    id: string,
-    opIndex: number,
-    error: { event: string; message: string; code?: number },
-  ): void {
+  updateOpStateError(id: string, opIndex: number, error: OpStateError): void {
     const opState = this.getOpState(id, opIndex);
     if (!opState) return;
     (opState.errors ??= []).push(error);

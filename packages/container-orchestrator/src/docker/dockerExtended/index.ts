@@ -1,5 +1,5 @@
 import Dockerode from 'dockerode';
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
 import { repoTagsContainsImage } from '../utils/repoTagsContainsImage.js';
 import type { PullProgress } from '../../hooks.js';

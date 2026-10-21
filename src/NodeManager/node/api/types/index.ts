@@ -1,5 +1,5 @@
 import { Request } from 'express';
-import { PublicKey } from '@solana/web3.js';
+import type { Address } from '@nosana/kit';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import ApiEventEmitter from '../ApiEventEmitter.js';
 import { Provider } from '../../../provider/Provider.js';
@@ -11,7 +11,7 @@ export type NodeAPIRequest<Params = {}, Body = {}> = Request<
   {},
   Body
 > & {
-  address?: PublicKey;
+  address?: Address;
   eventEmitter?: ApiEventEmitter;
   repository?: NodeRepository;
   provider?: Provider;

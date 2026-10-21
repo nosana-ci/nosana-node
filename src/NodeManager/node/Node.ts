@@ -1,6 +1,6 @@
-import { Client, Market } from '@nosana/sdk';
+import type { Market, NosanaClient } from '@nosana/kit';
 
-import { getSDK } from '../sdk/index.js';
+import { getKit, nodeAddress } from '../sdk/index.js';
 import { MarketHandler } from './market/marketHandler.js';
 import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
@@ -51,9 +51,10 @@ export class BasicNode {
   /** Set by `run()` while a real job executes; the benchmark never sets it. */
   private jobRunning = false;
 
-  private sdk: Client;
+  /** The node's client on @nosana/kit. */
+  private kit: NosanaClient;
   constructor(options: { [key: string]: any }) {
-    this.sdk = getSDK();
+    this.kit = getKit();
 
     const store = new DB(options.config);
     const db = store.db;
@@ -77,23 +78,23 @@ export class BasicNode {
     );
 
     this.apiHandler = new ApiHandler(
-      this.sdk,
+      nodeAddress(),
       this.repository,
       this.provider,
       options.port,
       // Read when a request comes in: the job handler is made below.
       (jobId) => this.jobHandler.jobRuntimeUrl(jobId),
     );
-    this.balanceHandler = new BalanceHandler(this.sdk);
+    this.balanceHandler = new BalanceHandler(this.kit);
 
-    this.jobHandler = new JobHandler(this.sdk, this.provider, this.repository, store.dir);
-    this.marketHandler = new MarketHandler(this.sdk, this.provider, store.dir);
-    this.runHandler = new RunHandler(this.sdk, this.repository);
+    this.jobHandler = new JobHandler(this.kit, this.provider, this.repository, store.dir);
+    this.marketHandler = new MarketHandler(this.kit, this.provider, store.dir);
+    this.runHandler = new RunHandler(this.kit, this.repository);
 
-    this.keyHandler = new KeyHandler(this.sdk);
+    this.keyHandler = new KeyHandler(this.kit);
 
     this.healthHandler = new HealthHandler(
-      this.sdk,
+      this.kit,
       this.containerOrchestration,
       this.marketHandler,
       this.keyHandler,
@@ -101,7 +102,7 @@ export class BasicNode {
 
     this.registerHandler = new RegisterHandler();
 
-    this.expiryHandler = new ExpiryHandler(this.sdk);
+    this.expiryHandler = new ExpiryHandler();
 
     applyLoggingProxyToClass(this);
   }
@@ -139,7 +140,7 @@ export class BasicNode {
   }
 
   public node(): string {
-    return this.sdk.solana.provider!.wallet.publicKey.toString();
+    return nodeAddress();
   }
 
   public getSystemEnvironment(): string {
@@ -202,7 +203,7 @@ export class BasicNode {
     for (let attempt = 1; ; attempt++) {
       try {
         const run = await this.runHandler.checkRun();
-        return run?.account.job.toString();
+        return run?.job;
       } catch (error) {
         if (attempt >= LIVE_JOB_READ_ATTEMPTS) throw error;
         await new Promise((resolve) => setTimeout(resolve, LIVE_JOB_RETRY_MS));
@@ -278,7 +279,7 @@ export class BasicNode {
          */
         this.marketHandler.stopMarketQueueMonitoring();
 
-        const jobAddress = run.account.job.toString();
+        const jobAddress = run.job;
 
         /**
          * Claim the job by polling the job and setting it in the job handler
@@ -371,7 +372,7 @@ export class BasicNode {
           /**
            * Upload the result and end the flow; also clean up flow.
            */
-          await this.jobHandler.finish(run, resolvedStatus);
+          await this.jobHandler.finish(resolvedStatus);
 
           this.jobHandler.deregister(jobAddress);
 
@@ -500,10 +501,8 @@ export class BasicNode {
   }
 
   public async conclude() {
-    const run = this.runHandler.getRun();
-
-    if (run) {
-      await this.jobHandler.finish(run, StopReasons.QUIT);
+    if (this.runHandler.getRun()) {
+      await this.jobHandler.finish(StopReasons.QUIT);
     }
   }
 

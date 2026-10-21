@@ -1,4 +1,4 @@
-import { Operation, OperationArgsMap, OperationType } from '@nosana/sdk';
+import { Operation, OperationArgsMap, OperationType } from '@nosana/kit';
 import TaskManager, { GlobalStore } from '../TaskManager.js';
 
 export function interpolateOperation<T extends OperationType>(

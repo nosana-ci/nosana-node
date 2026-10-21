@@ -1,5 +1,10 @@
-import { Keypair } from '@solana/web3.js';
-import { Client, KeyWallet, type Job } from '@nosana/sdk';
+import {
+  address,
+  createNosanaClient,
+  validate,
+  validateHeaders,
+  type Job,
+} from '@nosana/kit';
 
 import type {
   AuthValidator,
@@ -65,12 +70,11 @@ export function cacheJobLookups(
 
 /**
  * Read-only onchain lookups and signature validation: the sidecar never
- * signs. The client is given a throwaway keypair, which validation never uses
- * (every check names the job owner's key); passing it explicitly keeps the
- * SDK from loading a `SOLANA_WALLET` from the environment instead. `rpcUrl`
- * overrides the network's default RPC, the way the node applies `--rpc`
- * (`solana.network`); without it mainnet uses the SDK's default public RPC,
- * so whoever starts the sidecar should pass the node's resolved RPC.
+ * signs, so its client has no wallet (the kit loads none from the
+ * environment). `rpcUrl` overrides the network's default RPC, the way the
+ * node applies `--rpc`; without it mainnet uses the kit's default public RPC,
+ * so whoever starts the sidecar should pass the node's resolved RPC. A job
+ * address that is not one fails the lookup without an RPC call.
  */
 export function createJobRuntimeChain(
   network: JobRuntimeNetwork,
@@ -78,17 +82,30 @@ export function createJobRuntimeChain(
 ): {
   chainJobs: JobChainResolver;
   auth: AuthValidator;
-  /** The job's full account, uncached: what the runtime resolves it from. */
+  /** The job's full account, uncached: what the runtime resolves it from. A
+   * running job carries its run's node and start. */
   getJob: (jobAddress: string) => Promise<Job>;
 } {
-  const sdk = new Client(
-    network,
-    new KeyWallet(Keypair.generate()),
-    rpcUrl ? { solana: { network: rpcUrl } } : undefined,
-  );
+  // Only the kit's errors reach the job's log (its default on devnet is every
+  // debug line).
+  const kit = createNosanaClient(network, {
+    logLevel: 'error',
+    ...(rpcUrl ? { solana: { rpcEndpoint: rpcUrl } } : {}),
+  });
+  const getJob = async (jobAddress: string) =>
+    kit.jobs.get(address(jobAddress));
   return {
-    chainJobs: cacheJobLookups(sdk.jobs),
-    auth: sdk.authorization,
-    getJob: (jobAddress) => sdk.jobs.get(jobAddress),
+    chainJobs: cacheJobLookups({
+      get: async (jobAddress) => {
+        const job = await getJob(jobAddress);
+        return {
+          project: job.project,
+          timeout: Number(job.timeout),
+          node: job.node,
+        };
+      },
+    }),
+    auth: { validate, validateHeaders },
+    getJob,
   };
 }

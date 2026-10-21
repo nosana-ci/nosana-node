@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 
-import { RequiredResource } from '@nosana/sdk';
+import { RequiredResource } from '@nosana/kit';
 
 import { VolumeManager } from '../volumeManager.js';
 import { NodeRepository } from '../../../../repository/NodeRepository.js';

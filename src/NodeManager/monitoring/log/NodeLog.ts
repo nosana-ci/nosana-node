@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
-import { Job, Run } from '@nosana/sdk';
+import type { Job, Run } from '@nosana/kit';
 
 export interface LogObserver {
   isNodeObserver(): boolean;
@@ -824,8 +824,8 @@ class NodeLog {
       if (data.type === 'call') {
         const timeout = (data.arguments[2] as Job).timeout;
         this.expiry = typeof timeout === 'number' ? timeout : Number(timeout);
-        // The run account's time, in seconds; a BN, whatever its type says.
-        const time = Number((data.arguments[1] as Run | undefined)?.account?.time);
+        // The run account's time, in seconds.
+        const time = Number((data.arguments[1] as Run | undefined)?.time);
         this.startedAt = Number.isFinite(time) && time > 0 ? time * 1000 : undefined;
       }
     }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Readable } from 'stream';
 import { EventEmitter } from 'events';
 import type Dockerode from 'dockerode';
-import type { ExposedPort } from '@nosana/sdk';
+import type { ExposedPort } from '@nosana/kit';
 
 import {
   ExposedPortHealthCheck,

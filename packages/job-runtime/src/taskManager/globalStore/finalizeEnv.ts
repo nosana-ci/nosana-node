@@ -1,4 +1,4 @@
-import { Operation, OperationArgsMap, OperationType } from '@nosana/sdk';
+import { Operation, OperationArgsMap, OperationType } from '@nosana/kit';
 
 export function finalizeEnvOnOperation<T extends OperationType>(
   op: Operation<T>,

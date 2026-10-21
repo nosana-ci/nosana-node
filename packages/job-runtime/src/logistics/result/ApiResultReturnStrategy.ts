@@ -1,8 +1,5 @@
-import {
-  FlowState,
-  ReceiveJobResultLogicstics,
-  sleep,
-} from '@nosana/sdk';
+import type { FlowState, Logistic } from '@nosana/kit';
+import { sleep } from '../../utils/abort.js';
 import type { ResultReturnStrategy } from '../ResultReturnStrategy.js';
 import type { AuthHeaderGenerator } from '../ports.js';
 
@@ -35,14 +32,14 @@ export class ApiResultReturnStrategy implements ResultReturnStrategy {
     } catch { }
 
     if (!this.success) {
-      await sleep(10);
+      await sleep(10_000);
       await this.postJobResults(endpoint, headers, body, orginalStatus);
     }
   }
 
   async load(
     jobId: string,
-    args: ReceiveJobResultLogicstics['args'],
+    args: Logistic['args'],
     results: FlowState,
     orginalStatus: string,
   ): Promise<boolean> {

@@ -42,11 +42,10 @@ describe('NodeLog', () => {
   });
 
   it('gives the running job its onchain start, for a node that took it over', () => {
-    const BN = (value: number) => ({ toString: () => String(value), toNumber: () => value });
     emit({
       class: 'JobHandler',
       method: 'register',
-      arguments: ['job', { account: { time: BN(1_700_000_000) } }, { timeout: BN(300) }],
+      arguments: ['job', { time: 1_700_000_000 }, { timeout: 300 }],
     });
     emit({ class: 'JobHandler', method: 'runWithErrorHandling', type: 'call' });
 

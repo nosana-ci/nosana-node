@@ -16,7 +16,7 @@ import {
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from '@nosana/job-runtime/host';
-import { getSDK } from '../sdk/index.js';
+import { getKit, nodeAddress } from '../sdk/index.js';
 import { pkg } from '../../static/index.js';
 
 /** How long a job runtime's address is used before it is looked up again. */
@@ -238,9 +238,8 @@ export class Provider {
       this.containerOrchestration.name === 'podman'
         ? '/run/podman/podman.sock'
         : '/var/run/docker.sock';
-    const sdk = getSDK();
-    const rpc = sdk.solana.connection?.rpcEndpoint;
-    const node = sdk.solana.wallet.publicKey.toString();
+    const rpc = getKit().config.solana.rpcEndpoint;
+    const node = nodeAddress();
     const { teeRuntime, gpu } = this.containerOrchestration;
 
     await this.containerOrchestration.runFlowContainer(jobRuntime.containerImage, {
@@ -383,7 +382,7 @@ export class Provider {
    * this finds what a sidecar that died never removed, and no other node's.
    */
   public async removeOrphanedJobContainers(liveJob?: string): Promise<void> {
-    const node = getSDK().solana.wallet.publicKey.toString();
+    const node = nodeAddress();
     const containers = await this.containerOrchestration.listContainersByLabels(
       [`${NODE_LABEL}=${node}`],
       { all: true },

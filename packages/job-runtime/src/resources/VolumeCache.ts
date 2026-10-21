@@ -1,15 +1,15 @@
 import { Presets } from 'cli-progress';
 import type { ContainerCreateOptions, ContainerInspectInfo } from 'dockerode';
-import type { RequiredResource } from '@nosana/sdk';
 import type {
   HFResource,
   OllamaResource,
+  RequiredResource,
   Resource,
   S3Base,
   S3Resource,
   S3WithBucket,
   S3WithBuckets,
-} from '@nosana/sdk/dist/types/resources.js';
+} from '@nosana/kit';
 import { formatTime } from '@nosana/common';
 import {
   liveAbortSignal,

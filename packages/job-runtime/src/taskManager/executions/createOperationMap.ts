@@ -1,5 +1,5 @@
 import TaskManager, { TaskManagerOps } from '../TaskManager.js';
-import { Operation, OperationType } from '@nosana/sdk';
+import { Operation, OperationType } from '@nosana/kit';
 
 /**
  * Creates a map from operation ID to operation object.

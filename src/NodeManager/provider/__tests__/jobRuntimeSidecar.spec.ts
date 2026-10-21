@@ -15,8 +15,8 @@ const TEST_NODE = 'node-xyz';
 const runtimeError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
 
-const solana: { connection?: { rpcEndpoint: string }; wallet?: unknown } = {
-  wallet: { publicKey: { toString: () => TEST_NODE } },
+const kit: { config: { solana: { rpcEndpoint?: string } } } = {
+  config: { solana: {} },
 };
 
 vi.mock('../../configs/configs.js', () => ({
@@ -34,7 +34,8 @@ vi.mock('../../configs/configs.js', () => ({
 }));
 
 vi.mock('../../sdk/index.js', () => ({
-  getSDK: () => ({ solana }),
+  getKit: () => kit,
+  nodeAddress: () => TEST_NODE,
 }));
 
 vi.mock('@nosana/common', async () => {
@@ -60,7 +61,7 @@ describe('Provider job runtime sidecar', () => {
     )?.[1];
 
   beforeEach(() => {
-    solana.connection = { rpcEndpoint: TEST_RPC };
+    kit.config.solana.rpcEndpoint = TEST_RPC;
     gpus = [{ index: 0 }];
     orchestration = {
       name: 'docker',
@@ -214,8 +215,8 @@ describe('Provider job runtime sidecar', () => {
       expect(sidecarArgs().env).not.toHaveProperty('FORCE_COLOR');
     });
 
-    it('leaves SOLANA_RPC unset when the SDK has no connection', async () => {
-      solana.connection = undefined;
+    it('leaves SOLANA_RPC unset when the client has no RPC endpoint', async () => {
+      kit.config.solana.rpcEndpoint = undefined;
 
       await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
 

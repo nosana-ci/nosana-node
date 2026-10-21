@@ -1,32 +1,34 @@
 import ora from 'ora';
 import chalk from 'chalk';
-import { Client as SDK } from '@nosana/sdk';
-import { TokenAmount, PublicKey } from '@solana/web3.js';
+import type { Address, NosanaClient, TokenBalanceInfo } from '@nosana/kit';
 
 type Balances = {
+  /** In lamports. */
   sol: number;
-  nos: TokenAmount | undefined;
+  /** Undefined while the node has no NOS token account. */
+  nos: TokenBalanceInfo | undefined;
 };
 
 const MINIMUM_SOL_BALANCE = 0.005;
 const SOLANA_DECIMAL = 1e9;
 
 export class BalanceHandler {
-  private address: PublicKey;
+  private address: Address;
 
   private balances: Balances = {
     sol: 0,
     nos: undefined,
   };
 
-  constructor(private sdk: SDK) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
+  constructor(private kit: NosanaClient) {
+    this.address = this.kit.wallet!.address;
   }
 
   public async balance(): Promise<boolean> {
     try {
-      this.balances.sol = await this.sdk.solana.getSolBalance(this.address);
-      this.balances.nos = await this.sdk.solana.getNosBalance(this.address);
+      this.balances.sol = Number(await this.kit.solana.getBalance(this.address));
+      const nos = await this.kit.nos.getBalanceInfo(this.address);
+      this.balances.nos = nos.tokenAccount ? nos : undefined;
 
       return true;
     } catch (error) {
@@ -67,7 +69,7 @@ export class BalanceHandler {
     }
   }
 
-  public getNosBalance(): TokenAmount | undefined {
+  public getNosBalance(): TokenBalanceInfo | undefined {
     return this.balances.nos;
   }
 }

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import type { JobDefinitionStrategy } from '../JobDefinitionStrategy.js';
-import { JobDefinition } from '@nosana/sdk';
+import { JobDefinition } from '@nosana/kit';
 
 export class ApiListenJobDefinitionStrategy implements JobDefinitionStrategy {
   constructor(private eventEmitter: EventEmitter) {}

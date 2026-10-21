@@ -1,5 +1,4 @@
 import WebSocket from 'ws';
-import { PublicKey } from '@solana/web3.js';
 
 import { JobRuntimeDeps, JobTerminalSession } from '../types.js';
 import { closeWith } from '../wsClose.js';
@@ -61,7 +60,7 @@ export async function wssTerminalRoute(
       body,
       expectedJobId: jobId,
       expectedNodeId: deps.nodeAddress ?? job.node,
-      expectedSigner: new PublicKey(job.project).toString(),
+      expectedSigner: job.project,
       now: new Date(),
       network: deps.network,
     });

@@ -1,4 +1,4 @@
-import type { RestartPolicy } from '@nosana/sdk';
+import type { RestartPolicy } from '@nosana/types';
 
 import { ifStringCastToArray } from '../../utils/ifStringCastToArray.js';
 

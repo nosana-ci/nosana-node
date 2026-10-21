@@ -1,4 +1,5 @@
-import { sleep, type JobDefinition } from '@nosana/sdk';
+import type { JobDefinition } from '@nosana/kit';
+import { sleep } from '../utils/abort.js';
 
 const JOB_DEFINITION_RETRY_DELAYS_SECONDS = [0.5, 1, 18.5];
 
@@ -19,7 +20,7 @@ export async function retrieveJobDefinitionWithRetry(
       throw error;
     }
 
-    await sleep(retryDelay);
+    await sleep(retryDelay * 1000);
     return retrieveJobDefinitionWithRetry(retrieve, ipfsHash, attempts + 1);
   }
 }

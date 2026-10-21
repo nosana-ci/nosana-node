@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 
-import { RequiredResource } from '@nosana/sdk';
+import { RequiredResource } from '@nosana/kit';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import { ResourceDownloadError, VolumeCache } from '../VolumeCache.js';

@@ -1,4 +1,5 @@
-import { SendJobDefinationLogicstics, sleep, JobDefinition } from '@nosana/sdk';
+import type { JobDefinition, Logistic } from '@nosana/kit';
+import { sleep } from '../../utils/abort.js';
 
 import type { AuthHeaderGenerator } from '../ports.js';
 import type { JobDefinitionStrategy } from '../JobDefinitionStrategy.js';
@@ -26,14 +27,14 @@ export class ApiJobDefinitionStrategy implements JobDefinitionStrategy {
     } catch { }
 
     if (!this.jobDefinition) {
-      await sleep(10);
+      await sleep(10_000);
       await this.retrieveJobDefinition(endpoint, headers);
     }
   }
 
   async load(
     jobId: string,
-    args: SendJobDefinationLogicstics['args'],
+    args: Logistic['args'],
   ): Promise<JobDefinition> {
     if (!args.endpoint)
       throw new Error('Api Job definition logistic requires an endpoint.');

@@ -6,7 +6,7 @@ import {
   type FlowSecrets,
   type JobExposeSecrets,
   type EndpointSecret,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 
 /**
  * Publicly exposed method to stop a running operation within the active group.

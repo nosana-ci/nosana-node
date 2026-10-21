@@ -1,4 +1,4 @@
-import type { Flow, FlowState, OpState } from '@nosana/sdk';
+import type { Flow, FlowState, OpState, OpStateError } from '@nosana/kit';
 
 /**
  * The persistence the task manager depends on: flow and operation state,
@@ -28,11 +28,7 @@ export interface FlowRepository {
     opIndex: number,
     reason: Partial<OpState['diagnostics']['reason']>,
   ): void;
-  updateOpStateError(
-    id: string,
-    opIndex: number,
-    error: { event: string; message: string; code?: number },
-  ): void;
+  updateOpStateError(id: string, opIndex: number, error: OpStateError): void;
 
   displayLog(log: string): string;
 }

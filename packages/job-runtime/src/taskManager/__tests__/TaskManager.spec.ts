@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import EventEmitter from 'events';
-import type { Flow, JobDefinition, Operation, OperationType } from '@nosana/sdk';
+import type { Flow, JobDefinition, Operation, OperationType } from '@nosana/kit';
 
 import TaskManager, { StopReasons } from '../TaskManager.js';
 import type { OrchestrationProvider } from '../ports/index.js';

@@ -3,8 +3,7 @@ import type { IncomingHttpHeaders } from 'http';
 import type { Duplex } from 'stream';
 import type WebSocket from 'ws';
 import type { Request } from 'express';
-import type { PublicKey, PublicKeyInitData } from '@solana/web3.js';
-import type { Flow, FlowState } from '@nosana/sdk';
+import type { Address, Flow, FlowState } from '@nosana/kit';
 
 /**
  * The job-facing API surface, extracted behind ports so the same routes,
@@ -17,31 +16,31 @@ import type { Flow, FlowState } from '@nosana/sdk';
 /** The minimal onchain job view auth needs: owner key + timeout for expiry,
  * and the assigned node a terminal grant must name. */
 export interface JobAccountView {
-  project: PublicKeyInitData;
+  project: Address;
   timeout: number;
   node: string;
 }
 
-/** Read-only onchain job lookup (e.g. `sdk.jobs`). Needs no keys. */
+/** Read-only onchain job lookup (e.g. `kit.jobs`). Needs no keys. */
 export interface JobChainResolver {
   get(jobAddress: string): Promise<JobAccountView | null>;
 }
 
-/** Signature validation (e.g. `sdk.authorization`). Validation-only — the
- * server side never generates headers, so no wallet is required. */
+/** Signature validation (the kit's `validate` and `validateHeaders`), against
+ * the signer's public key bytes. Validation-only — the server side never
+ * generates headers, so no wallet is required. Both throw on a header that is
+ * malformed, signed over another message or expired (`expiry` in seconds),
+ * and return whether the signature verifies. */
 export interface AuthValidator {
   validate(
     authHeader: string,
-    options: { publicKey: PublicKey; expected_message?: string },
+    publicKey: Uint8Array,
+    options?: { expected_message?: string },
   ): boolean;
-  validateHeader(
+  validateHeaders(
     headers: IncomingHttpHeaders,
-    options: {
-      key: string;
-      expiry: number;
-      publicKey: PublicKey;
-      expected_message?: string;
-    },
+    publicKey: Uint8Array,
+    options: { key: string; expiry: number; expected_message?: string },
   ): boolean;
 }
 

@@ -1,10 +1,16 @@
-import { Client, ContainerRunArgs, FlowState, JobDefinition } from "@nosana/sdk";
+import type {
+  ContainerRun,
+  FlowState,
+  JobDefinition,
+  NosanaClient,
+} from '@nosana/kit';
 import { logEmitter } from '@nosana/common';
 import type { JobRuntimeStatus } from '@nosana/job-runtime/host';
 
-import { HostManager } from './hostManager.js';
+import { HostManager, type SubmitBenchmarkBody } from './hostManager.js';
 import { Provider } from "../../provider/Provider.js";
 import { JobRuntimeSession } from '../job/JobRuntimeSession.js';
+import { nodeAddress } from '../../sdk/index.js';
 
 /**
  * Set on the container by the start script that launched it. Absent when the
@@ -40,7 +46,7 @@ export class Benchmark {
   constructor(
     private benchmarkId: string,
     private jobDefinition: JobDefinition,
-    private sdk: Client,
+    private sdk: NosanaClient,
     private provider: Provider,
     /** The node's data directory, where the run's directory is made. */
     private dataDir: string,
@@ -51,18 +57,17 @@ export class Benchmark {
   }
 
   private async executeBenchmark(): Promise<FlowState> {
+    const node = nodeAddress();
+
     for (const op of this.jobDefinition.ops) {
       if (op.type === "container/run") {
-        (op.args as ContainerRunArgs).env = {
-          ...((op.args as ContainerRunArgs).env || {}),
-          authorization: await this.sdk.authorization.generate(
-            this.sdk.solana.provider!.wallet.publicKey.toString()
-          ),
+        (op.args as ContainerRun).env = {
+          ...((op.args as ContainerRun).env || {}),
+          authorization: await this.sdk.authorization.generate(node),
         };
       }
     }
 
-    const node = this.sdk.solana.wallet.publicKey.toString();
     const total = this.jobDefinition.ops.length;
 
     const session = new JobRuntimeSession({
@@ -105,6 +110,11 @@ export class Benchmark {
       ];
     }
 
-    await HostManager.submitBenchmarkResults(this.benchmarkId, state);
+    // The kit types a container's health log as possibly null, as Docker
+    // reports it; the host's schema has it as a list. The state goes as is.
+    await HostManager.submitBenchmarkResults(
+      this.benchmarkId,
+      state as SubmitBenchmarkBody,
+    );
   }
 }

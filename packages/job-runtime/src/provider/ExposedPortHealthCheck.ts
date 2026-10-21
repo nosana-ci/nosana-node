@@ -3,14 +3,14 @@ import {
   HealthCheck,
   HttpHealthCheck,
   WebSocketHealthCheck,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 import Dockerode from 'dockerode';
 import EventEmitter from 'events';
 
 /**
- * `restart_on_failure` and `max_restarts` ship in the @nosana/sdk release that
- * accompanies this change; widening the SDK type here keeps the node building
- * against an SDK that predates them.
+ * `restart_on_failure` and `max_restarts` are not in @nosana/types' HealthCheck
+ * yet; widening the type here keeps the node building against a kit that
+ * predates them.
  */
 export type RestartableHealthCheck = HealthCheck & {
   restart_on_failure?: boolean;

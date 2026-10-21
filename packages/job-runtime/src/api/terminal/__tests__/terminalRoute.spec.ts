@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import { Duplex } from 'stream';
 import WebSocket from 'ws';
 import nacl from 'tweetnacl';
-import { Keypair } from '@solana/web3.js';
+import { getAddressDecoder } from '@solana/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createJobRuntimeWsConnectionHandler } from '../../wsHandler.js';
@@ -16,7 +16,7 @@ const JOB = 'job-123';
 const NODE = 'node-abc';
 
 describe('WS /terminal', () => {
-  const owner = Keypair.generate();
+  const owner = nacl.sign.keyPair();
   let ws: any;
   let written: Buffer[];
   let stream: Duplex;
@@ -44,7 +44,7 @@ describe('WS /terminal', () => {
     createJobRuntimeWsConnectionHandler({
       chainJobs: {
         get: async () => ({
-          project: owner.publicKey,
+          project: getAddressDecoder().decode(owner.publicKey),
           timeout: 3600,
           node: NODE,
         }),

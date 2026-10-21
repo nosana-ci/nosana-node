@@ -1,4 +1,4 @@
-import type { FlowState, JobDefinition } from '@nosana/sdk';
+import type { FlowState, JobDefinition } from '@nosana/kit';
 import { describeError } from '@nosana/common';
 
 import type { StopReason } from '../taskManager/stopReasons.js';
