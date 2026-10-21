@@ -228,8 +228,10 @@ export class BasicNode {
   }
 
   /**
-   * Best effort: on failure jobs run without the sidecar, so it is shown to the
-   * operator and reported off the node rather than stopping the node.
+   * Best effort: a registry that is down for a moment should not stop the
+   * node, and each sidecar start (a benchmark's, a job's) pulls the image
+   * again if it is missing, failing that run if it still cannot. So a failure
+   * is shown to the operator and reported off the node, and the node goes on.
    */
   async pullJobRuntimeImage(): Promise<void> {
     try {
@@ -237,7 +239,7 @@ export class BasicNode {
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       console.error(
-        `Failed to pull the job runtime image, jobs will run without it: ${failure.message}`,
+        `Failed to pull the job runtime image, each job will try again: ${failure.message}`,
       );
       void reportError({
         error_type: 'jobRuntimeImagePull',

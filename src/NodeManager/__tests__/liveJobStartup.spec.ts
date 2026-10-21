@@ -93,6 +93,15 @@ describe('NodeManager.start without a live job', () => {
     expect(fake.node.queue).toHaveBeenCalledWith('market-address');
   });
 
+  it('pulls the job runtime image before requesting the market, whose benchmark needs it', async () => {
+    fake.node = makeNode(undefined);
+    await startOnce();
+
+    expect(fake.node.pullJobRuntimeImage.mock.invocationCallOrder[0]).toBeLessThan(
+      fake.node.requestMarket.mock.invocationCallOrder[0],
+    );
+  });
+
   it('skips the market request and setup when a market is passed, as before', async () => {
     fake.node = makeNode(undefined);
     await startOnce('market-arg');

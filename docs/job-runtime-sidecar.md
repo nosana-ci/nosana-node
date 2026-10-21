@@ -297,15 +297,16 @@ Build the image from the repo root:
 docker build --platform linux/amd64 -f packages/job-runtime/Dockerfile -t nosana/job-runtime:local .
 ```
 
-The node pulls whatever `JOB_RUNTIME_IMAGE` names before each job loop (a
-cached image needs no registry call). Like `FRP_SERVER_IMAGE` it is set in
-`.env`. The manual `job runtime patch`, `minor` and
-`major` CI jobs push `nosana/job-runtime:<short sha>` and tag it with the next
-such version after the highest `vX.Y.Z` on Docker Hub. The matching bump job
-then commits that version to `.env` on the branch it ran for. To run a local
-build instead, set `JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds
-it cached. **A node needs an image built from this change**: an older sidecar
-image serves the API only and never runs the job.
+The node pulls whatever `JOB_RUNTIME_IMAGE` names at the start of each job
+loop, before it requests a market and so before any benchmark (a cached image
+needs no registry call). Like `FRP_SERVER_IMAGE` it is set in `.env`. The
+manual `job runtime patch`, `minor` and `major` CI jobs push
+`nosana/job-runtime:<short sha>` and tag it with the next such version after
+the highest `vX.Y.Z` on Docker Hub. The matching bump job then commits that
+version to `.env` on the branch it ran for. To run a local build instead, set
+`JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds it cached. **A
+node needs an image built from this change**: an older sidecar image serves the
+API only and never runs the job.
 
 Passing `--probe` (`docker run --rm --gpus all --pid=host nosana/job-runtime:local --probe`)
 prints the GPU and host-pid readiness report instead of running a job.

@@ -138,6 +138,15 @@ export default class NodeManager {
     const liveJob = await this.node.liveJob();
 
     /**
+     * job runtime image
+     *
+     * pulled first, before the market is requested: the benchmark the host
+     * manager can answer with runs in a sidecar too, and neither it nor a
+     * job's sidecar should wait on a registry
+     */
+    await this.node.pullJobRuntimeImage();
+
+    /**
      * market
      *
      * request a market to join from the host manager,
@@ -176,14 +185,6 @@ export default class NodeManager {
     if (market) {
       await this.node.fetchMarketResources(market);
     }
-
-    /**
-     * job runtime image
-     *
-     * pulled here, with or without a requested market, so a job's sidecar
-     * never waits on a registry
-     */
-    await this.node.pullJobRuntimeImage();
 
     /**
      * this variable was added to know when the node has gone past the setup/checks stages
