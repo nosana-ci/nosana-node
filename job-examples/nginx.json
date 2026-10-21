@@ -26,9 +26,6 @@
             ]
           }
         ]
-      },
-      "execution": {
-        "timeout": 30
       }
     }
   ]

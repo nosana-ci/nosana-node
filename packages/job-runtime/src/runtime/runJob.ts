@@ -380,7 +380,9 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
    * stopped too. None for a job that is not running onchain yet.
    */
   function watchExpiry(onchainJob: Job): void {
-    const timeStart = onchainJob.timeStart;
+    // The run account's time and the job's timeout come as BNs, whatever
+    // their types say; added as they are, they join as strings.
+    const timeStart = Number(onchainJob.timeStart);
     if (!timeStart) return;
 
     const schedule = (at: number) => {
@@ -389,7 +391,6 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       expiryTimer = setTimeout(() => void check(), delay);
       expiryTimer.unref();
     };
-    // The account's timeout is a BN, whatever its type says.
     const deadline = (timeout: number) =>
       (timeStart + Number(timeout)) * 1000 + EXPIRY_BACKSTOP_MARGIN_MS;
 

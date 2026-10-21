@@ -4,6 +4,7 @@ import path from 'path';
 import type EventEmitter from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
+import BN from 'bn.js';
 import type { Flow, JobDefinition } from '@nosana/sdk';
 
 import { JOB_LABEL, NODE_LABEL } from '@nosana/container-orchestrator';
@@ -495,14 +496,18 @@ describe('runJob', () => {
   });
 
   describe('the expiry backstop', () => {
-    /** The job onchain, running since a time that puts its deadline `inMs` away. */
+    /**
+     * The job onchain, running since a time that puts its deadline `inMs`
+     * away. As the SDK answers it: `timeStart` and `timeout` are the
+     * accounts' BNs, whatever their types say.
+     */
     const running = (inMs: number, fields: Record<string, unknown> = {}) => ({
       project: new PublicKey(PROJECT),
       node: new PublicKey(NODE),
       ipfsJob: 'QmDefinition',
       state: 'RUNNING',
-      timeStart: (Date.now() + inMs) / 1000 - 3600,
-      timeout: 3600,
+      timeStart: new BN(Math.floor((Date.now() + inMs) / 1000) - 3600),
+      timeout: new BN(3600),
       ...fields,
     });
     const logged = (text: string) =>
@@ -533,7 +538,7 @@ describe('runJob', () => {
 
     it('follows a timeout extension instead of stopping the job', async () => {
       h.getJob.mockResolvedValueOnce(running(60_000));
-      const extended = running(60_000, { timeout: 7200 });
+      const extended = running(60_000, { timeout: new BN(7200) });
       h.getJob.mockResolvedValue(extended);
       const { done } = await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
@@ -585,7 +590,7 @@ describe('runJob', () => {
     });
 
     it('has none for a job not running onchain yet', async () => {
-      h.getJob.mockResolvedValue(running(0, { timeStart: 0 }));
+      h.getJob.mockResolvedValue(running(0, { timeStart: new BN(0) }));
       await start();
       await vi.waitFor(() => expect(h.run).toHaveBeenCalled());
 
