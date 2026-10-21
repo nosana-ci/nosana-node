@@ -65,6 +65,36 @@ npm publish beta:
   rules:
     - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG != "latest"
 
+# Publishes the MR's build under the `dev` dist-tag, for test nodes to pin with
+# NOSANA_NODE_VERSION=dev. The version is latest's plus a prerelease suffix
+# without `-rc`, so the node checks it against latest and reads it as that
+# version: it asks for no update until the next release.
+npm publish dev:
+  image: node:20.18.1
+  stage: deploy
+  dependencies: []
+  variables:
+    # The check below looks back to the last .env bump.
+    GIT_DEPTH: 0
+  script:
+    # The package starts the sidecar image named in .env, so that image must be
+    # built from this code: run `job runtime patch` (whose bump commits .env to
+    # the branch) after any runtime change, then this job in the new pipeline.
+    - ENV_BUMP=$(git log -1 --format=%H -- .env)
+    - git diff --quiet "$ENV_BUMP" HEAD -- packages package.json npm-shrinkwrap.json
+      || { echo "The job runtime changed since .env was last bumped; run 'job runtime patch' first."; exit 1; }
+    - DEV_VERSION="$(npm view @nosana/node@latest version)-dev.mr${CI_MERGE_REQUEST_IID}.${CI_JOB_ID}"
+    - sed -i "s/0.0.0/${DEV_VERSION}/" package.json
+    - npm ci
+    - npm shrinkwrap
+    - npm config set '//registry.npmjs.org/:_authToken' "${NPM_TOKEN}"
+    - npm run publish:dev
+    - echo "Published @nosana/node@${DEV_VERSION} as dev"
+  rules:
+    - if: $CI_MERGE_REQUEST_ID
+      when: manual
+      allow_failure: true
+
 npm publish prod:
   image: node:20.11.1
   stage: deploy
