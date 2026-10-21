@@ -3,6 +3,7 @@ import {
   JOB_RUNTIME_DATA_DIR,
   JOB_RUNTIME_HOST_DIR,
   JOB_RUNTIME_PORT,
+  type JobRuntimeConsole,
   type JobRuntimeKind,
 } from './host/contract.js';
 
@@ -34,6 +35,8 @@ export type JobRuntimeServerConfig = {
   hostDir: string;
   port: number;
   dataDir: string;
+  /** What the console carries (see JobRuntimeConsole). */
+  console: JobRuntimeConsole;
 };
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -65,6 +68,11 @@ export function readJobRuntimeServerConfig(env: NodeJS.ProcessEnv): JobRuntimeSe
     throw new Error(`NOSANA_NETWORK must be mainnet or devnet, not ${network}`);
   }
 
+  const consoleOutput = env.JOB_RUNTIME_CONSOLE?.trim() || 'text';
+  if (consoleOutput !== 'text' && consoleOutput !== 'entries') {
+    throw new Error(`JOB_RUNTIME_CONSOLE must be text or entries, not ${consoleOutput}`);
+  }
+
   const containerRuntime = env.CONTAINER_RUNTIME?.trim() || 'docker';
   if (containerRuntime !== 'docker' && containerRuntime !== 'podman') {
     throw new Error(`CONTAINER_RUNTIME must be docker or podman, not ${containerRuntime}`);
@@ -90,5 +98,6 @@ export function readJobRuntimeServerConfig(env: NodeJS.ProcessEnv): JobRuntimeSe
     hostDir: env.JOB_RUNTIME_HOST_DIR?.trim() || JOB_RUNTIME_HOST_DIR,
     port: port(env.JOB_RUNTIME_PORT, 'JOB_RUNTIME_PORT', JOB_RUNTIME_PORT),
     dataDir: env.JOB_RUNTIME_DATA_DIR?.trim() || JOB_RUNTIME_DATA_DIR,
+    console: consoleOutput,
   };
 }

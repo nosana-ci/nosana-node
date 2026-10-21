@@ -233,8 +233,11 @@ job), with these differences:
   (`result.state`), which the benchmark sends the host manager and
   `nosana node run` prints. It is the node's own data, hardware figures
   included.
-- `nosana node run` shows the sidecar's console as it goes, its pulls and
-  downloads included; the benchmark's progress comes from its `status.json`.
+- `nosana node run` renders the sidecar's job log with the node's spinners
+  and progress bars: it starts the sidecar with an `entries` console, on
+  which each job-log entry is a JSON line marked with `\u001e`, and hands
+  those to its console logger; other lines it prints as they are. The
+  benchmark's progress comes from its `status.json`.
 
 ## What the node starts
 
@@ -279,6 +282,7 @@ during. A sidecar that cannot be started finishes the job as failed.
 | `TEE_RUNTIME` | The node's TEE runtime, if it has one. |
 | `FRP_SERVER_ADDR`, `FRP_SERVER_PORT`, `FRP_SERVER_IMAGE` | Where exposed ports are published, and the frpc image. |
 | `RESOURCE_MANAGER_IMAGE` | The image that downloads remote resources into volumes. |
+| `JOB_RUNTIME_CONSOLE`, `FORCE_COLOR` | `entries` and `1`, for `nosana node run` only (see Inline runs); unset, the console is text. |
 | `NOSANA_NODE_VERSION` | The node's version (`%%global.version%%`). |
 | `JOB_RUNTIME_PORT` | `8080`. |
 

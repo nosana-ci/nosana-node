@@ -22,6 +22,7 @@ import { JobRuntimeSession } from '../../../NodeManager/node/job/JobRuntimeSessi
 import { loadJobDefinitionFromFile } from '../../../NodeManager/utils/jobDefinitionParser.js';
 import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsTable.js';
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
+import { readJobRuntimeConsole } from './jobRuntimeConsole.js';
 import { getSDK } from '../../../NodeManager/sdk/index.js';
 import { createLoggingProxy } from '@nosana/common';
 
@@ -93,6 +94,8 @@ export async function runJob(
       jobAddress: job,
       project: node,
       inline: jobDefinition,
+      // Its phases as entries, for this console to render as a node would.
+      console: 'entries',
     });
 
     const exitHandler = () => session.stop(StopReasons.STOPPED);
@@ -102,7 +105,14 @@ export async function runJob(
 
     await session.start();
     try {
-      const output = await followJobRuntime(containerOrchestration, job);
+      const output = await followJobRuntime(
+        containerOrchestration,
+        job,
+        readJobRuntimeConsole(
+          (entry) => logger.update(entry, logger.isNodeObserver()),
+          (text, stream) => process[stream].write(text),
+        ),
+      );
       const result = (await session.done)?.result;
       output?.destroy();
 
@@ -136,12 +146,14 @@ export async function runJob(
 }
 
 /**
- * Prints the sidecar's console as it runs: its phases and the summary of the
- * operations. Undefined when its output cannot be followed; the run goes on.
+ * Follows the sidecar's console as it runs (its phases, then the summary of
+ * the operations), handing it to `read`. Undefined when its output cannot be
+ * followed; the run goes on.
  */
 async function followJobRuntime(
   containerOrchestration: ContainerOrchestrationInterface,
   job: string,
+  read: (stream: 'stdout' | 'stderr', text: string) => void,
 ): Promise<Readable | undefined> {
   try {
     const output = (await containerOrchestration
@@ -153,7 +165,7 @@ async function followJobRuntime(
       const parsed = parseLogFrames(Buffer.concat([rest, chunk]));
       rest = parsed.rest;
       for (const { type, log } of parsed.logs) {
-        (type === 'stderr' ? process.stderr : process.stdout).write(log ?? '');
+        read(type === 'stderr' ? 'stderr' : 'stdout', log ?? '');
       }
     });
     output.on('error', () => undefined);

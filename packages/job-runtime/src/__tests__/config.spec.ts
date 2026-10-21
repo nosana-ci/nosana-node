@@ -33,6 +33,7 @@ describe('readJobRuntimeServerConfig', () => {
       hostDir: '/nosana-host',
       port: 8080,
       dataDir: '/nosana-job-runtime',
+      console: 'text',
     });
   });
 
@@ -52,6 +53,7 @@ describe('readJobRuntimeServerConfig', () => {
         JOB_RUNTIME_HOST_DIR: '/host',
         JOB_RUNTIME_PORT: '9000',
         JOB_RUNTIME_DATA_DIR: '/data',
+        JOB_RUNTIME_CONSOLE: 'entries',
       }),
     ).toEqual({
       jobAddress: 'job',
@@ -73,6 +75,7 @@ describe('readJobRuntimeServerConfig', () => {
       hostDir: '/host',
       port: 9000,
       dataDir: '/data',
+      console: 'entries',
     });
   });
 
@@ -102,5 +105,8 @@ describe('readJobRuntimeServerConfig', () => {
     expect(() =>
       readJobRuntimeServerConfig({ ...REQUIRED, JOB_RUNTIME_PORT: 'http' }),
     ).toThrow('JOB_RUNTIME_PORT');
+    expect(() =>
+      readJobRuntimeServerConfig({ ...REQUIRED, JOB_RUNTIME_CONSOLE: 'json' }),
+    ).toThrow('JOB_RUNTIME_CONSOLE');
   });
 });

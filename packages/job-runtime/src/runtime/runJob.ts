@@ -149,7 +149,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   const store = createLoggingProxy(new FlowStore(db));
 
   const logStream = new LogStream(job);
-  const runtimeLog = new RuntimeLog(job, logStream);
+  const runtimeLog = new RuntimeLog(job, logStream, config.console);
 
   // Logged like the node's: network, pull and container lifecycle lines in
   // `/log`. Everything it starts is the job's on this node, by label, which

@@ -86,6 +86,47 @@ describe('RuntimeLog', () => {
 
     expect(pushed).toEqual([]);
   });
+  describe('with an entries console', () => {
+    let written: string[];
+
+    beforeEach(() => {
+      runtimeLog.close();
+      written = [];
+      vi.spyOn(process.stdout, 'write').mockImplementation((text) => {
+        written.push(String(text));
+        return true;
+      });
+      runtimeLog = new RuntimeLog(JOB, stream, 'entries');
+    });
+
+    it('writes each entry whole, marked, and no text line', () => {
+      runtimeLog.phase('process', 'Validating job definition');
+
+      expect(written).toHaveLength(1);
+      expect(written[0].startsWith('\u001e')).toBe(true);
+      expect(JSON.parse(written[0].slice(1))).toMatchObject({
+        job: JOB,
+        type: 'process',
+        log: 'Validating job definition',
+        pending: { isPending: true },
+      });
+      expect(console.log).not.toHaveBeenCalled();
+    });
+
+    it('writes a pull’s progress frames too, which draw its bars', () => {
+      logEmitter.emit('log', {
+        class: 'MultiProgressBarReporter',
+        method: 'update',
+        arguments: [{ status: 'Downloading', id: 'layer' }],
+        timestamp: new Date().toISOString(),
+        type: 'call',
+      } as LogEntry);
+
+      expect(JSON.parse(written[0].slice(1))).toMatchObject({
+        type: 'multi-process-bar-update',
+      });
+    });
+  });
 });
 
 describe('LogStream', () => {
@@ -105,4 +146,5 @@ describe('LogStream', () => {
     expect(other.close).toHaveBeenCalledWith(1008, 'Invalid job address');
     expect(other.send).not.toHaveBeenCalled();
   });
+
 });

@@ -204,6 +204,16 @@ describe('Provider job runtime sidecar', () => {
       expect(args.volumes[0]).toMatchObject({ dest: '/run/podman/podman.sock' });
     });
 
+    it('asks for an entries console, in colour, only when told to', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'inline', 'entries');
+      expect(sidecarArgs().env).toMatchObject({ JOB_RUNTIME_CONSOLE: 'entries', FORCE_COLOR: '1' });
+
+      orchestration.runFlowContainer.mockClear();
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'inline');
+      expect(sidecarArgs().env).not.toHaveProperty('JOB_RUNTIME_CONSOLE');
+      expect(sidecarArgs().env).not.toHaveProperty('FORCE_COLOR');
+    });
+
     it('leaves SOLANA_RPC unset when the SDK has no connection', async () => {
       solana.connection = undefined;
 

@@ -44,6 +44,17 @@ export const JOB_RUNTIME_DATA_DIR = '/nosana-job-runtime';
  */
 export type JobRuntimeKind = 'onchain' | 'inline';
 
+/**
+ * What the sidecar's console (the container's log) carries: its phases as
+ * lines of text, or, for `nosana node run`, which renders them with the
+ * node's spinners and progress bars, each job-log entry as a JSON line
+ * marked with {@link JOB_RUNTIME_LOG_ENTRY_MARK}. Other lines stay text.
+ */
+export type JobRuntimeConsole = 'text' | 'entries';
+
+/** Starts a console line that is a job-log entry (ASCII record separator). */
+export const JOB_RUNTIME_LOG_ENTRY_MARK = '\u001e';
+
 /** The job's directory, as the sidecar has it bind-mounted. */
 export const JOB_RUNTIME_HOST_DIR = '/nosana-host';
 export const JOB_RUNTIME_HOST_SOCKET = 'host.sock';

@@ -10,6 +10,7 @@ import {
   RESOURCE_CHANGES_VERSION,
   readJson,
   writeJsonAtomic,
+  type JobRuntimeConsole,
   type JobRuntimeSeed,
   type JobRuntimeStatus,
   type StopReason,
@@ -45,6 +46,8 @@ export interface JobRuntimeSessionOptions {
   inline?: JobDefinition;
   /** The sidecar's status as it changes, while it runs. */
   onStatus?: (status: JobRuntimeStatus) => void;
+  /** What the sidecar's console carries (see JobRuntimeConsole). */
+  console?: JobRuntimeConsole;
 }
 
 /**
@@ -118,6 +121,7 @@ export class JobRuntimeSession {
         this.options.jobAddress,
         this.dir,
         inline ? 'inline' : 'onchain',
+        this.options.console,
       );
     } catch (error) {
       await this.remove();

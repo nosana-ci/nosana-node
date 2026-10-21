@@ -138,7 +138,8 @@ describe('JobHandler with a job runtime', () => {
   it('starts the runtime with the job address and its seed, and serves it the socket', async () => {
     expect(await handler.start(job)).toBe(true);
 
-    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain');
+    // An onchain job's sidecar keeps the text console.
+    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
     expect(readJson<JobRuntimeSeed>(path.join(jobDir(), 'seed.json'))).toEqual({
       version: 1,
       resources: SNAPSHOT,

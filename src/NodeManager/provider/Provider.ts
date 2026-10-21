@@ -13,6 +13,7 @@ import {
   JOB_RUNTIME_DATA_DIR,
   JOB_RUNTIME_HOST_DIR,
   JOB_RUNTIME_PORT,
+  type JobRuntimeConsole,
   type JobRuntimeKind,
 } from '@nosana/job-runtime/host';
 import { getSDK } from '../sdk/index.js';
@@ -212,6 +213,8 @@ export class Provider {
     jobAddress: string,
     hostDir: string,
     kind: JobRuntimeKind,
+    /** What its console carries; `entries` for `nosana node run` to render. */
+    consoleOutput: JobRuntimeConsole = 'text',
   ): Promise<void> {
     const { jobRuntime, frp, network } = configs();
     const name = JOB_RUNTIME_CONTAINER_PREFIX + jobAddress;
@@ -264,6 +267,10 @@ export class Provider {
         RESOURCE_MANAGER_IMAGE: this.resourceManager.volumes.resourceManagerImage,
         NOSANA_NODE_VERSION: pkg.version,
         JOB_RUNTIME_PORT: JOB_RUNTIME_PORT.toString(),
+        // The entries carry their colours; the container has no terminal.
+        ...(consoleOutput === 'entries'
+          ? { JOB_RUNTIME_CONSOLE: 'entries', FORCE_COLOR: '1' }
+          : {}),
       },
       volumes: [
         {
