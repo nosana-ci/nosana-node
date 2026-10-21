@@ -11,7 +11,7 @@ import {
   ContainerInspectInfo,
   ContainerInfo,
 } from 'dockerode';
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
 import type { OrchestrationHooks } from '../hooks.js';
 import { DockerExtended } from './dockerExtended/index.js';

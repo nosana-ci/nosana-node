@@ -8,6 +8,9 @@ const h = vi.hoisted(() => ({
   sessions: [] as any[],
   done: undefined as unknown as Promise<any>,
   submit: vi.fn(),
+  kit: {
+    authorization: { generate: vi.fn(async (_message: string) => 'node-signed') },
+  } as any,
 }));
 
 vi.mock('../../job/JobRuntimeSession.js', () => ({
@@ -29,6 +32,8 @@ vi.mock('../hostManager.js', () => ({
 
 const NODE = 'NodeAddress11111111111111111111111111111111';
 
+vi.mock('../../../sdk/index.js', () => ({ nodeAddress: () => NODE }));
+
 const definition = () =>
   ({
     version: '0.1',
@@ -38,14 +43,6 @@ const definition = () =>
       { type: 'container/run', id: 'disk', args: { image: 'bench', env: { A: '1' } } },
     ],
   }) as any;
-
-const sdk = {
-  authorization: { generate: vi.fn(async () => 'node-signed') },
-  solana: {
-    wallet: { publicKey: { toString: () => NODE } },
-    provider: { wallet: { publicKey: { toString: () => NODE } } },
-  },
-} as any;
 
 function status(opStatuses: string[], state?: any): JobRuntimeStatus {
   return {
@@ -76,7 +73,7 @@ describe('Benchmark', () => {
   });
 
   const run = () =>
-    new Benchmark('bench-1', definition(), sdk, {} as any, '/data').run();
+    new Benchmark('bench-1', definition(), h.kit, {} as any, '/data').run();
 
   it('runs the benchmark inline in a runtime, signed by the node, and submits its state', async () => {
     const state = { status: 'success', startTime: 1, endTime: 2, opStates: [] };
@@ -90,6 +87,8 @@ describe('Benchmark', () => {
       project: NODE,
       dataDir: '/data',
     });
+    expect(session.options.sdk).toBe(h.kit);
+    expect(h.kit.authorization.generate).toHaveBeenCalledWith(NODE);
     expect(session.options.inline.ops.map((op: any) => op.args.env)).toEqual([
       { authorization: 'node-signed' },
       { A: '1', authorization: 'node-signed' },

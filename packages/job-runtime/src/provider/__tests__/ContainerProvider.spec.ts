@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type { Flow, Operation } from '@nosana/sdk';
-import { isOpExposed, getExposePorts } from '@nosana/sdk';
+import type { Flow, Operation } from '@nosana/kit';
+import { isOpExposed, getExposePorts } from '@nosana/kit';
 import EventEmitter from 'events';
 import { Readable } from 'stream';
 import {
@@ -19,8 +19,8 @@ const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
 
-vi.mock('@nosana/sdk', async () => {
-  const actual = await vi.importActual('@nosana/sdk');
+vi.mock('@nosana/kit', async () => {
+  const actual = await vi.importActual('@nosana/kit');
   return {
     ...actual,
     isOpExposed: vi.fn(),

@@ -9,7 +9,8 @@ import {
   ContainerInspectInfo,
   ContainerInfo,
 } from 'dockerode';
-import { DockerAuth, RestartPolicy } from '@nosana/sdk';
+import type { DockerAuth } from '@nosana/kit';
+import type { RestartPolicy } from '@nosana/types';
 
 import { ReturnedStatus } from './types.js';
 

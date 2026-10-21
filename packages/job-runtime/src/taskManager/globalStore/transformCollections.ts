@@ -1,4 +1,4 @@
-import { Operation, OperationArgsMap, OperationType } from '@nosana/sdk';
+import { Operation, OperationArgsMap, OperationType } from '@nosana/kit';
 import TaskManager from '../TaskManager.js';
 
 type JSONValue =
@@ -212,7 +212,7 @@ export function transformCollections<T extends OperationType>(
 
   const nextArgs = visit(
     op.args as unknown as JSONValue,
-  ) as OperationArgsMap[T];
+  ) as unknown as OperationArgsMap[T];
 
   return { ...op, args: nextArgs };
 }

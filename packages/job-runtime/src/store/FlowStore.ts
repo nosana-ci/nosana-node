@@ -1,4 +1,4 @@
-import type { Flow, OpState, FlowState } from '@nosana/sdk';
+import type { Flow, OpState, OpStateError, FlowState } from '@nosana/kit';
 
 import type { SshKeyGrant } from '../provider/sshSidecar.js';
 
@@ -232,11 +232,7 @@ export class FlowStore<D extends FlowStoreData = FlowStoreData> {
   public updateOpStateError(
     id: string,
     opIndex: number,
-    error: {
-      event: string;
-      message: string;
-      code?: number;
-    },
+    error: OpStateError,
   ): void {
     const opState = this.opStateFor(id, opIndex);
     if (!opState) return;

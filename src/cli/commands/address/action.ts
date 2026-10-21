@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 
-import { getSDK } from '../../../NodeManager/sdk/index.js';
+import { getKit } from '../../../NodeManager/sdk/index.js';
 
 export async function getAddress(
   options: {
@@ -9,5 +9,5 @@ export async function getAddress(
   cmd: Command,
 ) {
   // The SDK has to be set up for this command; its setup prints the address.
-  getSDK();
+  getKit();
 }

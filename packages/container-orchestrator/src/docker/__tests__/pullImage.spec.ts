@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
 import { DockerContainerOrchestration } from '../index.js';
 

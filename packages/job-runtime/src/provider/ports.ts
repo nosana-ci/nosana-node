@@ -1,5 +1,5 @@
 import type { Container } from 'dockerode';
-import type { DockerAuth, OpState, Resource } from '@nosana/sdk';
+import type { DockerAuth, OpState, Resource } from '@nosana/kit';
 
 import type { GpuSampler } from './gpu/gpuSampler.js';
 

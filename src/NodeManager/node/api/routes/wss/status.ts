@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 
-import { getSDK } from '../../../../sdk/index.js';
+import { nodeAddress } from '../../../../sdk/index.js';
 import { stateStreaming } from '../../../../monitoring/streaming/StateStreamer.js';
 
 /**
@@ -12,8 +12,5 @@ export async function wssStatusRoute(
   _: string,
   { jobAddress }: { jobAddress: string },
 ) {
-  const sdk = getSDK();
-  const walletAddress = sdk.solana.wallet.publicKey;
-
-  stateStreaming(walletAddress.toString()).subscribe(ws, jobAddress);
+  stateStreaming(nodeAddress()).subscribe(ws, jobAddress);
 }

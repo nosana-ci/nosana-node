@@ -1,4 +1,4 @@
-import type { Resource } from '@nosana/sdk/dist/types/resources.js';
+import type { Resource } from '@nosana/kit';
 import { createLoggingProxy } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 

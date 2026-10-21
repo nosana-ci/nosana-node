@@ -1,5 +1,4 @@
-import { Market, RequiredResource } from '@nosana/sdk';
-import { HFResource } from '@nosana/sdk/dist/types/resources.js';
+import { HFResource, Market, RequiredResource } from '@nosana/kit';
 import { JOB_RUNTIME_CONTAINER_PREFIX } from '@nosana/job-runtime/host';
 import type {
   ResourceCacheChanges,

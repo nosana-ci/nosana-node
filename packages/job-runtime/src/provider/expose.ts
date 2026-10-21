@@ -2,7 +2,7 @@ import {
   ExposedPort,
   HttpHealthCheck,
   Operation,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 import { generateExposeId } from '@nosana/common';
 
 export function generateProxyConfig(

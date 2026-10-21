@@ -1,6 +1,13 @@
 import chalk from 'chalk';
-import { Market, Client as SDK } from '@nosana/sdk';
-import { PublicKey, TokenAmount } from '@solana/web3.js';
+import {
+  RewardsClient,
+  type Address,
+  type Market,
+  type NosanaClient,
+  type Stake as StakeAccount,
+  type TokenBalanceInfo,
+} from '@nosana/kit';
+import { isSolanaError, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND } from '@solana/kit';
 
 import { SECONDS_PER_DAY, sleep } from '../../utils/utils.js';
 
@@ -11,50 +18,69 @@ type Stake = {
 
 const NO_STAKE_AMOUNT = 0;
 
+function toStake(account: StakeAccount): Stake {
+  return {
+    amount: Number(account.amount),
+    duration: Number(account.duration),
+  };
+}
+
 export class StakeHandler {
-  private address: PublicKey;
+  private address: Address;
   private stake: Stake = {
     amount: 0,
     duration: 0,
   };
 
-  constructor(private sdk: SDK) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
+  constructor(private kit: NosanaClient) {
+    this.address = this.kit.wallet!.address;
   }
 
+  /** Creates the node's NOS token account, when it has none yet. */
   async createAta() {
     try {
-      await this.sdk.solana.createNosAta(this.address);
+      const ata = await this.kit.nos.getATA(this.address);
+      const instruction = await this.kit.solana.getCreateATAInstructionIfNeeded(
+        ata,
+        this.kit.config.programs.nosTokenAddress,
+        this.address,
+      );
+      if (instruction) {
+        await this.kit.solana.buildSignAndSend(instruction);
+      }
     } catch (error) {
       throw new Error(`error creating NOS ATA: ${error}`);
     }
   }
 
+  /**
+   * Only an account the RPC answers as not there is a missing one; any other
+   * failure is thrown, so the node never creates a stake it may already have.
+   */
   async nodeHasStakingAccount(): Promise<boolean> {
     try {
-      const result = await this.sdk.stake.get(this.address);
-      this.stake = {
-        amount: result.amount,
-        duration: result.duration,
-      };
+      this.stake = toStake(await this.kit.stake.getByOwner(this.address));
       return true;
     } catch (error: any) {
-      if (error.message && error.message.includes('Account does not exist')) {
+      if (isSolanaError(error, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)) {
         return false;
       }
       throw new Error(`error getting node staking account: ${error}`);
     }
   }
 
+  /**
+   * An empty stake with a 14 day unstake duration, entered in the staking
+   * rewards in the same transaction, as the node has always created it.
+   */
   async createStakingAccount(): Promise<boolean> {
     try {
-      await this.sdk.stake.create(this.address, 0, 14);
+      await this.kit.solana.buildSignAndSend([
+        await this.kit.stake.stake({ amount: 0, days: 14 }),
+        ...(await this.enterRewardsInstructions()),
+      ]);
       await sleep(4);
-      const result = await this.sdk.stake.get(this.address);
-      this.stake = {
-        amount: result.amount,
-        duration: result.duration,
-      };
+      this.stake = toStake(await this.kit.stake.getByOwner(this.address));
       return true;
     } catch (error) {
       throw new Error(`error creating or retriveing staking account: ${error}`);
@@ -67,13 +93,13 @@ export class StakeHandler {
       const currentStake = Number(this.stake.amount || 0);
       const diff = minStakeForMarket - currentStake;
 
-      await this.sdk.stake.topup(diff);
-      await sleep(4);
-      const result = await this.sdk.stake.get(this.address);
-      this.stake = {
-        amount: result.amount,
-        duration: result.duration,
-      };
+      if (diff > 0) {
+        await this.kit.solana.buildSignAndSend(
+          await this.kit.stake.topup({ amount: diff }),
+        );
+        await sleep(4);
+        this.stake = toStake(await this.kit.stake.getByOwner(this.address));
+      }
 
       if (Number(this.stake.amount || 0) >= minStakeForMarket) {
         return true;
@@ -97,14 +123,14 @@ export class StakeHandler {
 
   canProceedWithoutStake(
     market: Market,
-    nosBalance: TokenAmount | undefined,
+    nosBalance: TokenBalanceInfo | undefined,
   ): boolean {
     const minStakeForMarket = Number(market?.nodeXnosMinimum) || 0;
     const currentStake = Number(this.stake.amount || 0);
 
     if (
       minStakeForMarket > NO_STAKE_AMOUNT &&
-      currentStake < market.nodeXnosMinimum
+      currentStake < minStakeForMarket
     ) {
       const diff = minStakeForMarket - currentStake;
       if (
@@ -132,6 +158,28 @@ export class StakeHandler {
     }
 
     return text;
+  }
+
+  /**
+   * The rewards `enter` for the node's stake, when it has no rewards account
+   * yet: one already there can't be entered again.
+   */
+  private async enterRewardsInstructions() {
+    const rewards = this.kit.config.programs.rewardsAddress;
+    const [stake, reward, reflection] = await Promise.all([
+      this.kit.stake.getAddress(this.address),
+      this.kit.solana.pda(['reward', this.address], rewards),
+      this.kit.solana.pda(['reflection'], rewards),
+    ]);
+    const account = await RewardsClient.fetchMaybeRewardAccount(this.kit.solana.rpc, reward);
+    if (account.exists) return [];
+
+    return [
+      RewardsClient.getEnterInstruction(
+        { reflection, stake, reward, authority: this.kit.wallet! },
+        { programAddress: rewards },
+      ),
+    ];
   }
 
   getStakeActionQuerytext(market: Market): string {

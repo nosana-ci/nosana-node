@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import type { JobDefinition } from '@nosana/sdk';
+import type { JobDefinition } from '@nosana/kit';
 
 import { JobRuntimeRequest } from '../types.js';
 

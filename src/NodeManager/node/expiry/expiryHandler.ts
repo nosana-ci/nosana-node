@@ -1,7 +1,5 @@
-import BN from 'bn.js';
 import EventEmitter from 'events';
-import { Client as SDK, Run, Job } from '@nosana/sdk';
-import { ClientSubscriptionId } from '@solana/web3.js';
+import type { Job, Run } from '@nosana/kit';
 
 import { logEmitter } from '@nosana/common';
 
@@ -10,20 +8,8 @@ export class ExpiryHandler {
   public expiryTimer: NodeJS.Timeout | null = null;
   public warningTimer: NodeJS.Timeout | null = null;
   private onExpireCallback: (() => Promise<unknown>) | null = null;
-  private extendSubscriptionId?: ClientSubscriptionId;
 
   private resolving = false;
-
-  constructor(private sdk: SDK) {}
-
-  public stopExtendMonitoring() {
-    if (this.extendSubscriptionId !== undefined) {
-      this.sdk.jobs.connection!.removeProgramAccountChangeListener(
-        this.extendSubscriptionId,
-      );
-      this.extendSubscriptionId = undefined;
-    }
-  }
 
   public init<T>(
     run: Run,
@@ -33,19 +19,14 @@ export class ExpiryHandler {
   ): number {
     this.resolving = false;
 
-    this.expiryEndTime = new BN(run.account.time)
-      .add(new BN(job.timeout))
-      .mul(new BN(1000))
-      .toNumber();
+    // the run's start and the job's timeout, in seconds
+    this.expiryEndTime = (Number(run.time) + Number(job.timeout)) * 1000;
 
-    accountEmitter.on('changed', ({ timeout }) => {
-      const newExpiryTime = new BN(run.account.time)
-        .add(new BN(timeout))
-        .mul(new BN(1000))
-        .toNumber();
+    accountEmitter.on('changed', ({ timeout }: Job) => {
+      const newExpiryTime = (Number(run.time) + Number(timeout)) * 1000;
 
       if (newExpiryTime != this.expiryEndTime) {
-        this.extendExpiryTime(newExpiryTime - this.expiryEndTime, timeout);
+        this.extendExpiryTime(newExpiryTime - this.expiryEndTime, Number(timeout));
       }
     });
 
@@ -63,7 +44,6 @@ export class ExpiryHandler {
     if (this.warningTimer) clearTimeout(this.warningTimer);
     this.expiryTimer = null;
     this.warningTimer = null;
-    this.stopExtendMonitoring();
   }
 
   private startOrResetTimer() {
@@ -105,9 +85,7 @@ export class ExpiryHandler {
 
   public expired(run: Run, job: Job): boolean {
     const now = Date.now() / 1000;
-    const expirationTime = new BN(run.account.time)
-      .add(new BN(job.timeout))
-      .toNumber();
+    const expirationTime = Number(run.time) + Number(job.timeout);
     return expirationTime < now;
   }
 

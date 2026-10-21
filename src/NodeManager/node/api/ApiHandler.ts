@@ -1,8 +1,7 @@
 import cors from 'cors';
 import WebSocket from 'ws';
 import { Server } from 'http';
-import { Client as SDK } from '@nosana/sdk';
-import { PublicKey } from '@solana/web3.js';
+import type { Address } from '@nosana/kit';
 import express, { Express, NextFunction, Request, Response } from 'express';
 
 import ApiEventEmitter from './ApiEventEmitter.js';
@@ -49,7 +48,6 @@ const API_CHECK_MIN_GAP_MS = 30 * 1000;
 
 export class ApiHandler {
   private api: Express;
-  private address: PublicKey;
   private server: Server | null = null;
   private wss: WebSocket.Server | null = null; // WebSocket server
   private eventEmitter = ApiEventEmitter.getInstance();
@@ -63,14 +61,14 @@ export class ApiHandler {
   public nodeManager?: NodeManager;
 
   constructor(
-    private sdk: SDK,
+    /** The node's address: its API's tunnel name, and what `/` answers. */
+    private address: Address,
     private repository: NodeRepository,
     private provider: Provider,
     private port: number,
     /** Where a running job's runtime serves its job API (see jobRuntimeProxy). */
     private locateJobRuntime: JobRuntimeLocator,
   ) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
     this.api = express();
     this.api.use(cors());
     this.registerRoutes();
@@ -360,7 +358,9 @@ export class ApiHandler {
     // GET Routes
     this.api.get('/node/info', getNodeInfoRoute);
 
-    this.api.get('/', (_: Request, res: Response) => res.send(this.address));
+    // As JSON, the way the address went out as a PublicKey: the API check
+    // reads it back with `response.json()`.
+    this.api.get('/', (_: Request, res: Response) => res.json(this.address));
   }
 
   private async listen(): Promise<number> {

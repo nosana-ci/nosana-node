@@ -1,4 +1,4 @@
-import { Run } from '@nosana/sdk';
+import type { Run } from '@nosana/kit';
 
 export function pollForRun(getRun: () => Run | undefined, interval = 200) {
   let poll: NodeJS.Timeout;

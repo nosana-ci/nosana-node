@@ -1,4 +1,4 @@
-import { Keypair } from '@solana/web3.js';
+import { getAddressDecoder } from '@solana/kit';
 import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
@@ -37,6 +37,17 @@ function buildTerminalAuthorizationMessage({
   return lines.join('\n');
 }
 
+/** A wallet's keys: its secret key, and its address. */
+type Signer = { secretKey: Uint8Array; address: string };
+
+function generateSigner(): Signer {
+  const keys = nacl.sign.keyPair();
+  return {
+    secretKey: keys.secretKey,
+    address: getAddressDecoder().decode(keys.publicKey),
+  };
+}
+
 describe('terminal authorization grants', () => {
   const jobId = 'job-123';
   const nodeId = 'node-abc';
@@ -44,13 +55,13 @@ describe('terminal authorization grants', () => {
   const now = new Date('2026-06-03T22:55:00Z');
   const expiresAt = new Date(now.getTime() + 60_000).toISOString();
 
-  const signMessage = (message: string, signer: Keypair): string =>
+  const signMessage = (message: string, signer: Signer): string =>
     Buffer.from(
       nacl.sign.detached(Buffer.from(message, 'utf8'), signer.secretKey),
     ).toString('base64');
 
   it('verifies a wallet-signed terminal authorization', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -62,7 +73,7 @@ describe('terminal authorization grants', () => {
       body: { message, signature: signMessage(message, signer) },
       expectedJobId: jobId,
       expectedNodeId: nodeId,
-      expectedSigner: signer.publicKey.toString(),
+      expectedSigner: signer.address,
       now,
       network,
     });
@@ -74,7 +85,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('preserves a signed operation selector', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -87,7 +98,7 @@ describe('terminal authorization grants', () => {
       body: { message, signature: signMessage(message, signer) },
       expectedJobId: jobId,
       expectedNodeId: nodeId,
-      expectedSigner: signer.publicKey.toString(),
+      expectedSigner: signer.address,
       now,
       network,
     });
@@ -96,7 +107,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects signatures for tampered messages', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -112,7 +123,7 @@ describe('terminal authorization grants', () => {
         },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),
@@ -120,7 +131,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects a node mismatch', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: 'someone-else',
@@ -133,7 +144,7 @@ describe('terminal authorization grants', () => {
         body: { message, signature: signMessage(message, signer) },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),
@@ -141,7 +152,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects expired authorizations', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -154,7 +165,7 @@ describe('terminal authorization grants', () => {
         body: { message, signature: signMessage(message, signer) },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),
@@ -162,7 +173,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects authorizations beyond the max ttl', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -177,7 +188,7 @@ describe('terminal authorization grants', () => {
         body: { message, signature: signMessage(message, signer) },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),
@@ -185,7 +196,7 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects a network mismatch', () => {
-    const signer = Keypair.generate();
+    const signer = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -198,7 +209,7 @@ describe('terminal authorization grants', () => {
         body: { message, signature: signMessage(message, signer) },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),
@@ -206,8 +217,8 @@ describe('terminal authorization grants', () => {
   });
 
   it('rejects a wrong signer', () => {
-    const signer = Keypair.generate();
-    const otherSigner = Keypair.generate();
+    const signer = generateSigner();
+    const otherSigner = generateSigner();
     const message = buildTerminalAuthorizationMessage({
       job: jobId,
       node: nodeId,
@@ -220,7 +231,7 @@ describe('terminal authorization grants', () => {
         body: { message, signature: signMessage(message, otherSigner) },
         expectedJobId: jobId,
         expectedNodeId: nodeId,
-        expectedSigner: signer.publicKey.toString(),
+        expectedSigner: signer.address,
         now,
         network,
       }),

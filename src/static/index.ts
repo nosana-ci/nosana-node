@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import type { JobDefinition } from '@nosana/sdk';
+import type { JobDefinition } from '@nosana/kit';
 
 const customDirname = path.dirname(fileURLToPath(import.meta.url));
 

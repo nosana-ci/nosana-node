@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { Resource } from '@nosana/sdk/dist/types/resources.js';
+import { Resource } from '@nosana/kit';
 
 import { isAuthGatedResource } from '../isAuthGatedResource.js';
 

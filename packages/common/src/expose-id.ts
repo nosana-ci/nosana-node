@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { createHash, getExposeIdHash } from '@nosana/sdk';
+import { createHash, getExposeIdHash } from '@nosana/kit';
 
 /**
  * The stable id an exposed-port endpoint URL is built from. Shared by the job

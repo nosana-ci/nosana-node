@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PublicKey } from '@solana/web3.js';
 
 import { MarketHandler } from '../marketHandler.js';
+import { randomAddress } from '../../__tests__/kitFakes.js';
 
 /**
  * The market queue monitor checks once, then every minute. A stop that comes
@@ -9,8 +9,8 @@ import { MarketHandler } from '../marketHandler.js';
  * queued) must leave nothing running.
  */
 function makeHandler() {
-  const sdk = { solana: { provider: { wallet: { publicKey: PublicKey.unique() } } } };
-  const handler = new MarketHandler(sdk as any, {} as any, '/data');
+  const kit = { wallet: { address: randomAddress() } };
+  const handler = new MarketHandler(kit as any, {} as any, '/data');
   const check = vi.spyOn(handler, 'checkQueuedInMarket').mockResolvedValue(undefined);
   return { handler, check };
 }

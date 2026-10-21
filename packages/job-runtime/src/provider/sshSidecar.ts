@@ -1,6 +1,6 @@
 import { Readable } from 'stream';
 import { generateKeyPairSync } from 'crypto';
-import type { JobDefinition } from '@nosana/sdk';
+import type { JobDefinition } from '@nosana/kit';
 import type { Container } from 'dockerode';
 import type { RunContainerArgs } from '@nosana/container-orchestrator';
 import {

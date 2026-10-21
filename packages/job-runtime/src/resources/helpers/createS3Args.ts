@@ -1,5 +1,5 @@
 import { ContainerCreateOptions } from 'dockerode';
-import { S3Auth } from '@nosana/sdk/dist/types/resources';
+import { S3Auth } from '@nosana/kit';
 
 import { nosanaBucket } from './nosanaBucket.js';
 

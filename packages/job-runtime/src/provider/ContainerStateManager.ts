@@ -7,7 +7,7 @@ import { liveAbortSignal } from '@nosana/container-orchestrator';
 
 import type EventEmitter from 'events';
 import type Dockerode from 'dockerode';
-import type { RestartPolicy } from '@nosana/sdk';
+import type { RestartPolicy } from '@nosana/types';
 import type { GpuStat } from './gpu/gpuStats.js';
 type ContainerState = 'starting' | 'running' | 'exited' | 'restarting';
 

@@ -31,15 +31,8 @@ export const createNosanaCLI = (version: string) =>
       const opts = actionCommand.optsWithGlobals();
       NodeConfigsSingleton.getInstance(opts);
       IpfsClientSingleton.set();
-      let market = opts.market;
       if (opts.network || opts.wallet) {
-        await setSDK(
-          opts.network,
-          opts.rpc,
-          market,
-          opts.wallet,
-          actionCommand.opts(),
-        );
+        await setSDK(opts.network, opts.rpc, opts.wallet, actionCommand.opts());
       }
 
       configs(opts);

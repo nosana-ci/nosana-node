@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { Operation, OperationType } from '@nosana/sdk';
+import { Operation, OperationType } from '@nosana/kit';
 import {
   Statuses,
   StopReason,
@@ -13,7 +13,7 @@ import {
   type FlowSecrets,
   type JobExposeSecrets,
   type EndpointSecret,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 
 import { finalizeEnvOnOperation } from '../globalStore/finalizeEnv.js';
 import {

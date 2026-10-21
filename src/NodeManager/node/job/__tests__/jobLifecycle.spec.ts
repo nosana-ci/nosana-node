@@ -1,8 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PublicKey } from '@solana/web3.js';
-import { ipfsHashToSolBytesArray, solBytesArrayToIpfsHash } from '@nosana/ipfs';
+import { solBytesArrayToIpfsHash } from '@nosana/kit';
 import {
   HostClient,
   deriveJobRuntimeStatus,
@@ -15,14 +14,15 @@ import {
 import { JobHandler } from '../jobHandler.js';
 import { JobRegistry } from '../JobRegistry.js';
 import { IpfsClientSingleton } from '../../../../ipfs/IpfsClient.js';
+import { fakeSubscription, randomAddress } from '../../__tests__/kitFakes.js';
 
 vi.mock('../../../monitoring/reportError.js', () => ({
   reportError: vi.fn(),
 }));
 
-const JOB = PublicKey.unique().toString();
-const PROJECT = PublicKey.unique().toString();
-const MARKET = PublicKey.unique().toString();
+const JOB = randomAddress();
+const PROJECT = randomAddress();
+const MARKET = randomAddress();
 /** The hash a sidecar pinned, and the one the node pins for an outcome. */
 const RUNTIME_HASH = solBytesArrayToIpfsHash(Array(32).fill(1));
 const NODE_HASH = solBytesArrayToIpfsHash(Array(32).fill(2));
@@ -30,11 +30,16 @@ const NODE_HASH = solBytesArrayToIpfsHash(Array(32).fill(2));
 const SNAPSHOT = { images: {}, volumes: {}, marketImages: ['market:1'], marketVolumes: [] };
 
 const job = {
-  project: new PublicKey(PROJECT),
-  market: new PublicKey(MARKET),
+  address: JOB,
+  project: PROJECT,
+  market: MARKET,
   ipfsJob: 'unused-by-the-node',
 } as any;
-const run = { publicKey: PublicKey.unique() } as any;
+const run = { address: randomAddress(), job: JOB, time: 1_700_000_000 } as any;
+
+/** What the kit's finish and complete build, for buildSignAndSend to send. */
+const FINISH = [{ finish: JOB }];
+const COMPLETE = { complete: JOB };
 
 /** A finished job's status, as its sidecar writes it last. */
 function finished(result: JobRuntimeStatus['result']): JobRuntimeStatus {
@@ -58,7 +63,7 @@ function finished(result: JobRuntimeStatus['result']): JobRuntimeStatus {
  */
 describe('JobHandler with a job runtime', () => {
   let dataDir: string;
-  let sdk: any;
+  let kit: any;
   let provider: any;
   let repository: { setFinishedJob: ReturnType<typeof vi.fn> };
   let handler: JobHandler;
@@ -78,6 +83,12 @@ describe('JobHandler with a job runtime', () => {
   };
 
   /** A sidecar left from before the node restarted: its directory, as it left it. */
+  /** The job was finished onchain with this hash, its instructions sent. */
+  const expectFinished = (ipfsResultsHash: string) => {
+    expect(kit.jobs.finish).toHaveBeenLastCalledWith({ job: JOB, ipfsResultsHash });
+    expect(kit.solana.buildSignAndSend).toHaveBeenLastCalledWith(FINISH);
+  };
+
   const leftBehind = () => {
     fs.mkdirSync(jobDir(), { recursive: true });
     provider.hasJobRuntime.mockResolvedValue(true);
@@ -87,20 +98,20 @@ describe('JobHandler with a job runtime', () => {
     // Not os.tmpdir(): on macOS it alone leaves too little of a unix socket
     // path's 104 bytes for jobs/<job address>/host.sock.
     dataDir = fs.mkdtempSync('/tmp/jl-');
-    sdk = {
+    kit = {
       jobs: {
         get: vi.fn(async () => job),
-        loadNosanaJobs: vi.fn(async () => undefined),
-        connection: {
-          onAccountChange: vi.fn(() => 1),
-          removeProgramAccountChangeListener: vi.fn(),
+        finish: vi.fn(async () => FINISH),
+        complete: vi.fn(async () => COMPLETE),
+      },
+      solana: {
+        buildSignAndSend: vi.fn(async () => 'signature'),
+        rpcSubscriptions: {
+          accountNotifications: vi.fn(() => ({ subscribe: fakeSubscription().subscribe })),
         },
-        jobs: { account: { jobAccount: { fetch: vi.fn(async () => ({ state: 1 })) } } },
-        submitResult: vi.fn(async () => undefined),
-        complete: vi.fn(async () => undefined),
       },
       authorization: {
-        generateHeader: vi.fn(
+        generateHeaders: vi.fn(
           async (message: string) => new Headers({ Authorization: `signed:${message}` }),
         ),
       },
@@ -121,7 +132,7 @@ describe('JobHandler with a job runtime', () => {
     vi.spyOn(IpfsClientSingleton, 'pin').mockResolvedValue(NODE_HASH);
 
     repository = { setFinishedJob: vi.fn() };
-    handler = new JobHandler(sdk, provider, repository, dataDir);
+    handler = new JobHandler(kit, provider, repository, dataDir);
     await handler.claim(JOB);
     sidecar = new HostClient(socketPath(), { retryDelayMs: 10, retryAttempts: 50 });
   });
@@ -161,13 +172,9 @@ describe('JobHandler with a job runtime', () => {
     await running;
     expect(completed).toHaveBeenCalledOnce();
 
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
     expect(IpfsClientSingleton.pin).not.toHaveBeenCalled();
     // Its run, should an RPC still answer it, is not taken again.
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
@@ -185,7 +192,7 @@ describe('JobHandler with a job runtime', () => {
     const running = handler.runWithErrorHandling();
     exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
     expect(provider.resourceManager.applyJobCacheChanges).not.toHaveBeenCalled();
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
@@ -203,16 +210,12 @@ describe('JobHandler with a job runtime', () => {
     await running;
 
     expect((handler as any).runtime.status).toBeUndefined();
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
     expect(IpfsClientSingleton.pin).toHaveBeenCalledWith(
       expect.objectContaining({ opStates: [], errors: [] }),
     );
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(NODE_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(NODE_HASH);
   });
 
   it('starts a runtime that exited before its result again, and finishes from the next', async () => {
@@ -227,13 +230,9 @@ describe('JobHandler with a job runtime', () => {
 
     exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
   });
 
   it('gives up on a runtime that keeps exiting before its result', async () => {
@@ -264,13 +263,9 @@ describe('JobHandler with a job runtime', () => {
     const running = handler.runWithErrorHandling();
     exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
   });
 
@@ -284,13 +279,9 @@ describe('JobHandler with a job runtime', () => {
 
     await handler.start(job);
     await handler.runWithErrorHandling();
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
   });
 
   it('stops a job that expired while the node was down through its runtime', async () => {
@@ -302,14 +293,10 @@ describe('JobHandler with a job runtime', () => {
     exitWith({ ipfsHash: RUNTIME_HASH });
     await stopping;
 
-    await handler.finish(run, StopReasons.EXPIRED);
+    await handler.finish(StopReasons.EXPIRED);
 
     expect(provider.startJobRuntime).not.toHaveBeenCalled();
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
   });
 
   it('has nothing to attach to for an expired job without a runtime', async () => {
@@ -325,22 +312,20 @@ describe('JobHandler with a job runtime', () => {
     exitWith({ ipfsHash: RUNTIME_HASH });
     await stopping;
 
-    await handler.finish(run, StopReasons.STOPPED);
+    await handler.finish(StopReasons.STOPPED);
 
-    expect(sdk.jobs.complete).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      JOB,
-    );
-    expect(sdk.jobs.submitResult).not.toHaveBeenCalled();
+    expect(kit.jobs.complete).toHaveBeenCalledWith({ job: JOB, ipfsResultsHash: RUNTIME_HASH });
+    expect(kit.solana.buildSignAndSend).toHaveBeenCalledWith(COMPLETE);
+    expect(kit.jobs.finish).not.toHaveBeenCalled();
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
   });
 
   it('keeps the runtime of a job whose result could not be submitted', async () => {
     await handler.start(job);
     exitWith({ ipfsHash: RUNTIME_HASH });
-    sdk.jobs.submitResult.mockRejectedValue(new Error('blockhash not found'));
+    kit.solana.buildSignAndSend.mockRejectedValue(new Error('blockhash not found'));
 
-    await expect(handler.finish(run, StopReasons.COMPLETED)).rejects.toThrow('blockhash');
+    await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow('blockhash');
 
     expect(repository.setFinishedJob).not.toHaveBeenCalled();
     expect(provider.stopJobRuntime).not.toHaveBeenCalled();
@@ -352,25 +337,21 @@ describe('JobHandler with a job runtime', () => {
   it('submits a kept job’s result on the next start, without running it again', async () => {
     await handler.start(job);
     exitWith({ ipfsHash: RUNTIME_HASH });
-    sdk.jobs.submitResult.mockRejectedValueOnce(new Error('blockhash not found'));
-    await expect(handler.finish(run, StopReasons.COMPLETED)).rejects.toThrow();
+    kit.solana.buildSignAndSend.mockRejectedValueOnce(new Error('blockhash not found'));
+    await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
     // The next node process: the sidecar is there, exited with its result.
-    const next = new JobHandler(sdk, provider, repository, dataDir);
+    const next = new JobHandler(kit, provider, repository, dataDir);
     await next.claim(JOB);
     provider.hasJobRuntime.mockResolvedValue(true);
     provider.waitForJobRuntime.mockResolvedValue({ exitCode: 0 });
 
     await next.start(job);
     await next.runWithErrorHandling();
-    await next.finish(run, StopReasons.COMPLETED);
+    await next.finish(StopReasons.COMPLETED);
 
     expect(provider.startJobRuntime).toHaveBeenCalledOnce();
-    expect(sdk.jobs.submitResult).toHaveBeenLastCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(RUNTIME_HASH);
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
     (next as any).stopListeningForAccountChanges();
   });
@@ -379,26 +360,25 @@ describe('JobHandler with a job runtime', () => {
     await handler.start(job);
     handler.register(JOB, run, job);
     exitWith({ ipfsHash: RUNTIME_HASH });
-    sdk.jobs.submitResult.mockRejectedValueOnce(new Error('blockhash not found'));
-    await expect(handler.finish(run, StopReasons.COMPLETED)).rejects.toThrow();
+    kit.solana.buildSignAndSend.mockRejectedValueOnce(new Error('blockhash not found'));
+    await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
     await handler.nodeStop();
 
     expect(IpfsClientSingleton.pin).not.toHaveBeenCalled();
-    expect(sdk.jobs.submitResult).toHaveBeenLastCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      job.market,
-    );
+    expectFinished(RUNTIME_HASH);
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
   });
 
   it('removes the runtime of a job whose run is already closed onchain', async () => {
     await handler.start(job);
     exitWith({ ipfsHash: RUNTIME_HASH });
-    sdk.jobs.submitResult.mockRejectedValue(new Error('AccountNotInitialized'));
+    // the kit's finish finds no run for the job
+    kit.jobs.finish.mockRejectedValue(
+      new Error('Failed to create finish instruction: No job run account found for the specified job'),
+    );
 
-    await expect(handler.finish(run, StopReasons.COMPLETED)).rejects.toThrow();
+    await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
@@ -422,7 +402,7 @@ describe('JobHandler with a job runtime', () => {
     await handler.start(job);
     exitWith({ error: 'Failed to publish the job result: gateway down' });
 
-    await handler.finish(run, StopReasons.EXPIRED);
+    await handler.finish(StopReasons.EXPIRED);
 
     expect(IpfsClientSingleton.pin).toHaveBeenCalledWith({
       status: 'success',
@@ -431,11 +411,7 @@ describe('JobHandler with a job runtime', () => {
       opStates: [],
       errors: ['Failed to publish the job result: gateway down'],
     });
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(NODE_HASH),
-      run,
-      MARKET,
-    );
+    expectFinished(NODE_HASH);
   });
 
   it('finishes a job whose runtime never started as failed', async () => {
@@ -445,7 +421,7 @@ describe('JobHandler with a job runtime', () => {
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
 
-    await handler.finish(run, StopReasons.COMPLETED);
+    await handler.finish(StopReasons.COMPLETED);
 
     expect(IpfsClientSingleton.pin).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -454,7 +430,7 @@ describe('JobHandler with a job runtime', () => {
         errors: ['no space left on device'],
       }),
     );
-    expect(sdk.jobs.submitResult).toHaveBeenCalled();
+    expect(kit.solana.buildSignAndSend).toHaveBeenCalledWith(FINISH);
   });
 
   it('quits the job when the node stops, submitting the runtime’s result', async () => {
@@ -466,11 +442,7 @@ describe('JobHandler with a job runtime', () => {
     exitWith({ ipfsHash: RUNTIME_HASH });
     await stopped;
 
-    expect(sdk.jobs.submitResult).toHaveBeenCalledWith(
-      ipfsHashToSolBytesArray(RUNTIME_HASH),
-      run,
-      job.market,
-    );
+    expectFinished(RUNTIME_HASH);
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
   });

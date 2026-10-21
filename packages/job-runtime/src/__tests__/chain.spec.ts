@@ -1,54 +1,76 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const validateHeader = vi.fn(() => true);
+const validate = vi.fn(() => true);
+const validateHeaders = vi.fn(() => true);
 const jobs = { get: vi.fn() };
-const Client = vi.fn(function (this: Record<string, unknown>) {
-  this.jobs = jobs;
-  this.authorization = { validate: vi.fn(), validateHeader };
-});
+const createNosanaClient = vi.fn(() => ({ jobs }));
 
-class KeyWallet {
-  constructor(readonly payer: unknown) {}
-}
-
-vi.mock('@nosana/sdk', () => ({ Client, KeyWallet }));
+vi.mock('@nosana/kit', async (original) => ({
+  ...(await original<object>()),
+  createNosanaClient,
+  validate,
+  validateHeaders,
+}));
 
 const { cacheJobLookups, createJobRuntimeChain, servesOneJob } = await import(
   '../chain.js'
 );
 
+const JOB = 'So11111111111111111111111111111111111111112';
+const OWNER = '11111111111111111111111111111111';
+
 describe('createJobRuntimeChain', () => {
-  it('builds an SDK client with a throwaway wallet on the given RPC', async () => {
+  it('builds a kit client without a wallet on the given RPC', async () => {
     process.env.SOLANA_WALLET = 'the-node-wallet';
-    const { chainJobs, auth } = createJobRuntimeChain(
+    const { chainJobs, auth, getJob } = createJobRuntimeChain(
       'devnet',
       'https://rpc.example',
     );
 
-    expect(Client).toHaveBeenCalledWith('devnet', expect.any(KeyWallet), {
-      solana: { network: 'https://rpc.example' },
+    // No wallet: never the environment's.
+    expect(createNosanaClient).toHaveBeenCalledWith('devnet', {
+      logLevel: 'error',
+      solana: { rpcEndpoint: 'https://rpc.example' },
     });
-    // Never the environment's wallet.
-    expect(Client.mock.calls[0][1]).not.toBe('the-node-wallet');
     delete process.env.SOLANA_WALLET;
-    jobs.get.mockResolvedValue({ project: 'p' });
-    await expect(chainJobs.get('job')).resolves.toEqual({ project: 'p' });
-    expect(jobs.get).toHaveBeenCalledWith('job');
 
-    // Validation is reachable without a wallet.
+    // The auth view of the job, its timeout a number whatever its type says.
+    const onchain = {
+      address: JOB,
+      project: OWNER,
+      node: 'node',
+      timeout: 3600n,
+      ipfsJob: 'QmDefinition',
+    };
+    jobs.get.mockResolvedValue(onchain);
+    await expect(chainJobs.get(JOB)).resolves.toStrictEqual({
+      project: OWNER,
+      timeout: 3600,
+      node: 'node',
+    });
+    expect(jobs.get).toHaveBeenCalledWith(JOB);
+    await expect(getJob(JOB)).resolves.toBe(onchain);
+
+    // A string that is no address is not looked up.
+    jobs.get.mockClear();
+    await expect(getJob('not an address')).rejects.toThrow();
+    await expect(chainJobs.get('not an address')).rejects.toThrow();
+    expect(jobs.get).not.toHaveBeenCalled();
+
+    // Validation is the kit's, reachable without a wallet.
     const headers = { authorization: 'signed' };
-    expect(auth.validateHeader(headers, {} as never)).toBe(true);
-    expect(validateHeader).toHaveBeenCalledWith(headers, {});
+    const key = new Uint8Array(32);
+    expect(auth.validateHeaders(headers, key, { key: 'authorization', expiry: 60 })).toBe(true);
+    expect(validateHeaders).toHaveBeenCalledWith(headers, key, { key: 'authorization', expiry: 60 });
+    expect(auth.validate('signed', key)).toBe(true);
+    expect(validate).toHaveBeenCalledWith('signed', key);
   });
 
   it('keeps the network default RPC when none is given', () => {
     createJobRuntimeChain('mainnet');
 
-    expect(Client).toHaveBeenLastCalledWith(
-      'mainnet',
-      expect.any(KeyWallet),
-      undefined,
-    );
+    // Only the kit's errors are logged, on the network's own RPC.
+    expect(createNosanaClient).toHaveBeenLastCalledWith('mainnet', { logLevel: 'error' });
   });
 });
 

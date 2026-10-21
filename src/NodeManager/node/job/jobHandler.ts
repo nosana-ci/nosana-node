@@ -1,7 +1,14 @@
 import EventEmitter from 'events';
-import { PublicKey } from '@solana/web3.js';
-import { FlowState, Job, Run, Client as SDK } from '@nosana/sdk';
-import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
+import {
+  address,
+  JobsClient,
+  solBytesArrayToIpfsHash,
+  type FlowState,
+  type Job,
+  type NosanaClient,
+  type Run,
+} from '@nosana/kit';
+import { parseBase64RpcAccount, type EncodedAccount } from '@solana/kit';
 import { Provider } from '../../provider/Provider.js';
 import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import { applyLoggingProxyToClass } from '@nosana/common';
@@ -14,12 +21,35 @@ import type { NodeRepository } from '../../repository/NodeRepository.js';
 import { isRunClosedError, JobRegistry } from './JobRegistry.js';
 import { JobRuntimeSession } from './JobRuntimeSession.js';
 import { reportError } from '../../monitoring/reportError.js';
+import { watch } from '../utils/subscription.js';
 
 /**
  * How long a stopped job's sidecar has to wind it down, write its result and
  * exit before the node finishes the job on what the sidecar last wrote.
  */
 const STOP_GRACE_MS = 5 * 60 * 1000;
+
+/** An IPFS hash onchain, or null where none is set yet (all zeros). */
+function ipfsHashOrNull(bytes: ArrayLike<number>): string | null {
+  const array = Array.from(bytes);
+  return array.every((byte) => byte === 0) ? null : solBytesArrayToIpfsHash(array);
+}
+
+/** A job account, as the kit's jobs.get answers it. */
+function toJob(account: EncodedAccount): Job {
+  const { address, data } = JobsClient.decodeJobAccount(account);
+  const { discriminator: _, ...job } = data;
+  return {
+    ...job,
+    address,
+    ipfsJob: ipfsHashOrNull(job.ipfsJob),
+    ipfsResult: ipfsHashOrNull(job.ipfsResult),
+    price: Number(job.price),
+    timeEnd: Number(job.timeEnd),
+    timeStart: Number(job.timeStart),
+    timeout: Number(job.timeout),
+  };
+}
 
 /**
  * The node's side of a job: claiming it, watching it onchain, and finishing
@@ -31,7 +61,7 @@ const STOP_GRACE_MS = 5 * 60 * 1000;
 export class JobHandler {
   private id: string | undefined;
   private job: Job | undefined;
-  private runSubscriptionId: number | undefined;
+  private accountSubscription: AbortController | undefined;
   private accountPollInterval: NodeJS.Timeout | undefined;
 
   private runtime: JobRuntimeSession | undefined;
@@ -45,7 +75,7 @@ export class JobHandler {
   public accountEmitter: EventEmitter;
 
   constructor(
-    private sdk: SDK,
+    private kit: NosanaClient,
     private provider: Provider,
     /** Keeps the last job submitted, whose run the node must not take again. */
     private repository: Pick<NodeRepository, 'setFinishedJob'>,
@@ -83,13 +113,6 @@ export class JobHandler {
     return this.id;
   }
 
-  private getJobOrThrow(): Job {
-    if (!this.job) {
-      throw new Error('Job is not set');
-    }
-    return this.job;
-  }
-
   public clearJob() {
     this.job = undefined;
     this.finishing = false;
@@ -120,7 +143,7 @@ export class JobHandler {
 
   async claim(jobAddress: string): Promise<Job> {
     try {
-      const job: Job = await this.sdk.jobs.get(jobAddress);
+      const job: Job = await this.kit.jobs.get(address(jobAddress));
       this.id = jobAddress;
       this.job = job;
       return job;
@@ -129,8 +152,9 @@ export class JobHandler {
     }
   }
 
+  /** `run` is for the log alone: the job's onchain start (see NodeLog). */
   register(jobAddress: string, run: Run, job: Job) {
-    JobRegistry.getInstance().register(jobAddress, run, job);
+    JobRegistry.getInstance().register(jobAddress, job);
   }
 
   deregister(jobAddress: string) {
@@ -142,7 +166,7 @@ export class JobHandler {
 
     const registry = JobRegistry.getInstance();
     const registered = this.id !== undefined && registry.has(this.id);
-    await registry.stop(this.sdk, () => this.resultHash());
+    await registry.stop(this.kit, () => this.resultHash());
     // Gone from the registry once its result is in (or it was already over);
     // still there, it is owed a submit, and its runtime is kept for it.
     const owed = registered && registry.has(this.id!);
@@ -159,31 +183,28 @@ export class JobHandler {
   }
 
   private listenForAccountChanges() {
-    return new Promise<void>(async (resolve, reject) => {
-      try {
-        await this.sdk.jobs.loadNosanaJobs();
-        this.runSubscriptionId = this.sdk.jobs.connection!.onAccountChange(
-          new PublicKey(this.jobId()),
-          (accountInfo) => {
-            const jobAccount = this.sdk.jobs.jobs!.coder.accounts.decode(
-              this.sdk.jobs.jobs!.account.jobAccount.idlAccount.name,
-              accountInfo.data,
-            ) as Job;
+    const jobAddress = address(this.jobId());
+    const subscription = new AbortController();
+    this.accountSubscription = subscription;
 
-            if ((jobAccount.state as number) >= 2) {
-              this.finishing = true;
-              this.accountEmitter.emit('stopped', jobAccount);
-              resolve();
-              return;
-            }
+    void watch(
+      (abortSignal) =>
+        this.kit.solana.rpcSubscriptions
+          .accountNotifications(jobAddress, { encoding: 'base64', commitment: 'confirmed' })
+          .subscribe({ abortSignal }),
+      ({ value }) => {
+        const job = toJob(parseBase64RpcAccount(jobAddress, value));
 
-            this.accountEmitter.emit('changed', jobAccount);
-          },
-        );
-      } catch (error) {
-        reject(error);
-      }
-    });
+        if (job.state >= 2) {
+          this.finishing = true;
+          this.accountEmitter.emit('stopped', job);
+          return;
+        }
+
+        this.accountEmitter.emit('changed', job);
+      },
+      subscription.signal,
+    );
   }
 
   /**
@@ -192,12 +213,12 @@ export class JobHandler {
    * working a job that has already ended onchain.
    */
   private pollForAccountChanges() {
-    const jobAddress = new PublicKey(this.jobId());
+    const jobAddress = address(this.jobId());
 
     const interval = setInterval(async () => {
       try {
-        const jobAccount =
-          await this.sdk.jobs.jobs!.account.jobAccount.fetch(jobAddress);
+        // the job as it is onchain: a queued job is not looked up as running
+        const jobAccount = await this.kit.jobs.get(jobAddress, false);
 
         // stopped or replaced by the next job while the request was out
         if (this.accountPollInterval !== interval) return;
@@ -227,12 +248,8 @@ export class JobHandler {
 
   private stopListeningForAccountChanges() {
     this.stopPollingForAccountChanges();
-    if (this.runSubscriptionId !== undefined) {
-      this.sdk.jobs.connection!.removeProgramAccountChangeListener(
-        this.runSubscriptionId,
-      );
-      this.runSubscriptionId = undefined;
-    }
+    this.accountSubscription?.abort();
+    this.accountSubscription = undefined;
   }
 
   /**
@@ -287,11 +304,11 @@ export class JobHandler {
 
   private session(job: Job): JobRuntimeSession {
     return new JobRuntimeSession({
-      sdk: this.sdk,
+      sdk: this.kit,
       provider: this.provider,
       dataDir: this.dataDir,
       jobAddress: this.jobId(),
-      project: job.project.toString(),
+      project: job.project,
     });
   }
 
@@ -340,22 +357,21 @@ export class JobHandler {
    * fails otherwise keeps the runtime, its result in it, for the next start
    * to take over and submit again, rather than run the job again.
    */
-  async finish(run: Run, reason: StopReason): Promise<void> {
+  async finish(reason: StopReason): Promise<void> {
     let owed = true;
     try {
       const jobId = this.jobId();
+      const job = address(jobId);
 
-      const bytesArray = ipfsHashToSolBytesArray(await this.resultHash());
+      const ipfsResultsHash = await this.resultHash();
 
-      if (reason == StopReasons.STOPPED) {
-        await this.sdk.jobs.complete(bytesArray, jobId);
-      } else {
-        await this.sdk.jobs.submitResult(
-          bytesArray,
-          run,
-          this.getJobOrThrow().market.toString(),
-        );
-      }
+      // finish finds the job's run itself, and may come with the instructions
+      // that make the token accounts it pays into
+      await this.kit.solana.buildSignAndSend(
+        reason == StopReasons.STOPPED
+          ? await this.kit.jobs.complete({ job, ipfsResultsHash })
+          : await this.kit.jobs.finish({ job, ipfsResultsHash }),
+      );
       owed = false;
       this.repository.setFinishedJob(jobId);
     } catch (error) {

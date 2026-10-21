@@ -49,7 +49,7 @@ describe('SSH key routes', () => {
       },
       auth: {
         validate: (header: string) => header === GOOD_AUTH,
-        validateHeader: (headers) => headers.authorization === GOOD_AUTH,
+        validateHeaders: (headers) => headers.authorization === GOOD_AUTH,
       },
       events: new EventEmitter(),
       ssh,

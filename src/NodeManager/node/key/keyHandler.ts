@@ -1,54 +1,62 @@
-import { Market, Client as SDK } from '@nosana/sdk';
-import { PublicKey } from '@solana/web3.js';
+import type { Address, Market, NosanaClient } from '@nosana/kit';
 import { EMPTY_ADDRESS } from '../../jobs/index.js';
 
 export class KeyHandler {
-  private address: PublicKey;
-  private key: PublicKey | undefined;
-  private market: PublicKey | undefined;
+  private address: Address;
+  private key: Address | undefined;
+  private market: Address | undefined;
 
-  constructor(private sdk: SDK) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
+  constructor(private kit: NosanaClient) {
+    this.address = this.kit.wallet!.address;
   }
 
-  getMarket(): PublicKey | undefined {
+  getMarket(): Address | undefined {
     return this.market;
   }
 
-  setMarket(market?: PublicKey) {
+  setMarket(market?: Address) {
     this.market = market;
   }
 
-  getAccessKey(): PublicKey | undefined {
+  getAccessKey(): Address | undefined {
     return this.key;
   }
 
-  setAccessKey(key?: PublicKey) {
+  setAccessKey(key?: Address) {
     this.key = key;
   }
 
   doesMarketNeedAccessKey(market: Market): boolean {
-    if (market!.nodeAccessKey.toString() === EMPTY_ADDRESS.toString()) {
+    if (market!.nodeAccessKey === EMPTY_ADDRESS) {
       return false;
     }
 
     return true;
   }
 
-  async loadAccessKeyFromChain(market: Market): Promise<PublicKey | undefined> {
+  /**
+   * The node's access key for the market: the first NFT it holds from the
+   * market's access key collection. The lookup throws when the RPC fails, which
+   * says nothing of whether the node holds a key, so the key found before is
+   * kept and the check fails, to be run again; only a lookup that answers
+   * finds the node without one.
+   */
+  async loadAccessKeyFromChain(market: Market): Promise<Address | undefined> {
+    let key: Address | undefined;
     try {
-      this.key = await this.sdk.solana.getNftFromCollection(
+      key = await this.kit.solana.getNftFromCollection(
         this.address,
-        market!.nodeAccessKey.toString()
+        market!.nodeAccessKey,
       );
-
-      if (!this.key) {
-        throw new Error("Could not find access key");
-      }
-
-      return this.key;
     } catch (error) {
       throw new Error(`error loading Access Key from chain: ${error}`);
     }
+
+    this.key = key;
+    if (!this.key) {
+      throw new Error('error loading Access Key from chain: Error: Could not find access key');
+    }
+
+    return this.key;
   }
 }

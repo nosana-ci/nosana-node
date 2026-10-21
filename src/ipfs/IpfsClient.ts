@@ -1,8 +1,6 @@
-import {
-  createIpfsClient,
-  type IPFSConfig,
-  type NosanaIpfsClient,
-} from '@nosana/ipfs';
+import { createIpfsClient, type IPFSConfig } from '@nosana/kit';
+
+type NosanaIpfsClient = ReturnType<typeof createIpfsClient>;
 
 let instance: NosanaIpfsClient | null = null;
 

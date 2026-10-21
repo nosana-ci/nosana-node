@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 import { logStreaming } from '../../../../monitoring/streaming/LogStreamer.js';
-import { getSDK } from '../../../../sdk/index.js';
+import { nodeAddress } from '../../../../sdk/index.js';
 
 /**
  * this is for log streaming, this is going to be used by the basic job poster
@@ -11,8 +11,5 @@ export async function wssLogRoute(
   _: string,
   { jobAddress }: { jobAddress: string },
 ) {
-  const sdk = getSDK();
-  const walletAddress = sdk.solana.wallet.toString();
-
-  logStreaming(walletAddress).subscribe(ws, jobAddress);
+  logStreaming(nodeAddress()).subscribe(ws, jobAddress);
 }

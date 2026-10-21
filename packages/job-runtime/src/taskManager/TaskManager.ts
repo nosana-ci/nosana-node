@@ -1,6 +1,6 @@
 import type WebSocket from 'ws';
 import EventEmitter from 'events';
-import { JobDefinition, Operation, OperationType } from '@nosana/sdk';
+import { JobDefinition, Operation, OperationType } from '@nosana/kit';
 
 import type { TaskLog, TaskStat } from './types.js';
 import type {
@@ -57,7 +57,7 @@ import {
   interpolateOperation,
   transformCollections,
 } from './globalStore/index.js';
-import { Flow } from '@nosana/sdk';
+import { Flow } from '@nosana/kit';
 import { StatsBuffer } from './loggers/StatsBuffer.js';
 
 export type TaskManagerOps = Array<Operation<OperationType>>;

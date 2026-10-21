@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { HFResource } from '@nosana/sdk/dist/types/resources.js';
-import { RequiredResource } from '@nosana/sdk';
+import { HFResource, RequiredResource } from '@nosana/kit';
 
 import { normalizeMarketResources } from '../resourceManager.js';
 import { createResourceName } from '@nosana/job-runtime/resources';

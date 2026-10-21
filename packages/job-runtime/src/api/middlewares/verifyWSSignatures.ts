@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
-import { PublicKey } from '@solana/web3.js';
 
 import { JobRuntimeDeps, WSBody } from '../types.js';
+import { ownerKey } from './verifyJobOwnerSignature.js';
 import { closeWith } from '../wsClose.js';
 
 type WSNext = (ws: WebSocket, headers: string, body: WSBody) => void;
@@ -35,8 +35,7 @@ export async function verifyWSJobOwnerSignature(
 
     try {
       if (
-        deps.auth.validate(headers, {
-          publicKey: new PublicKey(job.project),
+        deps.auth.validate(headers, ownerKey(job.project), {
           expected_message: jobId,
         })
       ) {

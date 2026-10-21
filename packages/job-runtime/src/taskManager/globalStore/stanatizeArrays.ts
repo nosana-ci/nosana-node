@@ -1,4 +1,4 @@
-import type { Operation, OperationType } from '@nosana/sdk';
+import type { Operation, OperationType } from '@nosana/kit';
 
 export function stanatizeArrays<T extends OperationType>(
   op: Operation<T>,

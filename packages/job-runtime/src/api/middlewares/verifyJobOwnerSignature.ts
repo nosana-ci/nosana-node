@@ -1,4 +1,4 @@
-import { PublicKey } from '@solana/web3.js';
+import { getAddressEncoder, type Address } from '@solana/kit';
 import { NextFunction, RequestHandler, Response } from 'express';
 
 import { JobRuntimeDeps, JobRuntimeRequest } from '../types.js';
@@ -33,12 +33,15 @@ export function createVerifyJobOwnerSignatureMiddleware(
       }
 
       if (
-        !deps.auth.validateHeader(req.headers, {
-          key: 'authorization',
-          expiry: job.timeout,
-          publicKey: new PublicKey(job.project),
-          expected_message: jobId,
-        })
+        !deps.auth.validateHeaders(
+          req.headers,
+          ownerKey(job.project),
+          {
+            key: 'authorization',
+            expiry: job.timeout,
+            expected_message: jobId,
+          },
+        )
       ) {
         return res.status(401).send('Unauthorized Request');
       }
@@ -48,4 +51,10 @@ export function createVerifyJobOwnerSignatureMiddleware(
       res.status(401).send(`Unauthorized Request: ${(error as Error).message}`);
     }
   } as RequestHandler;
+}
+
+/** The owner's public key bytes, which the validator checks a signature
+ * against. Throws for a string that is not an address. */
+export function ownerKey(project: Address): Uint8Array {
+  return new Uint8Array(getAddressEncoder().encode(project));
 }

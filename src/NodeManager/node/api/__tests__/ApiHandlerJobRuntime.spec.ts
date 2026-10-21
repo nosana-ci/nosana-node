@@ -2,7 +2,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PublicKey } from '@solana/web3.js';
+import { address } from '@nosana/kit';
 
 import { ApiHandler } from '../ApiHandler.js';
 
@@ -11,10 +11,12 @@ vi.mock('../../../configs/configs.js', () => ({
 }));
 
 vi.mock('../../../sdk/index.js', () => ({
-  getSDK: () => ({ jobs: { get: async () => null } }),
+  getKit: () => ({ jobs: { get: async () => null } }),
 }));
 
-const JOB = 'JobAddr1111111111111111111111111111111111111';
+const NODE = address('11111111111111111111111111111111');
+const JOB = 'So11111111111111111111111111111111111111112';
+const OTHER_JOB = 'SysvarC1ock11111111111111111111111111111111';
 
 /**
  * The node's WS dispatch with a job running in its runtime: which frames go
@@ -42,7 +44,7 @@ describe('ApiHandler with a job runtime', () => {
     runtimeUrl = `http://127.0.0.1:${(runtime.address() as AddressInfo).port}`;
 
     handler = new ApiHandler(
-      { solana: { provider: { wallet: { publicKey: PublicKey.unique() } } } } as any,
+      NODE,
       {} as any,
       {} as any,
       0,
@@ -93,7 +95,7 @@ describe('ApiHandler with a job runtime', () => {
   it('keeps the node’s own state stream, and other jobs, to itself', async () => {
     for (const frame of [
       { path: '/status', header: 'h', body: { jobAddress: JOB } },
-      { path: '/flog', header: 'h', body: { jobAddress: 'another job' } },
+      { path: '/flog', header: 'h', body: { jobAddress: OTHER_JOB } },
     ]) {
       const ws = await connect();
       const closed = new Promise<number>((resolve) =>

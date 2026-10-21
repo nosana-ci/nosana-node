@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import type { Client as SDK, JobDefinition } from '@nosana/sdk';
+import type { JobDefinition, NosanaClient } from '@nosana/kit';
 import { describeError } from '@nosana/common';
 import {
   isKnownVersion,
@@ -32,7 +32,8 @@ const RUNTIME_RESTART_DELAY_MS = 5_000;
 const STATUS_POLL_MS = 1_000;
 
 export interface JobRuntimeSessionOptions {
-  sdk: SDK;
+  /** The node's client: it signs what the sidecar asks it to. */
+  sdk: NosanaClient;
   provider: Provider;
   /** The node's data directory; the job's directory is made under it. */
   dataDir: string;
@@ -70,7 +71,7 @@ export class JobRuntimeSession {
       socketPath: path.join(this.dir, JOB_RUNTIME_HOST_SOCKET),
       jobAddress: options.jobAddress,
       sign: async (address) => {
-        const headers = await options.sdk.authorization.generateHeader(address, {
+        const headers = await options.sdk.authorization.generateHeaders(address, {
           includeTime: true,
         });
         return headers.get('Authorization') ?? '';

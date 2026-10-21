@@ -1,4 +1,4 @@
-import { RequiredResource } from '@nosana/sdk';
+import { RequiredResource } from '@nosana/kit';
 import { applyLoggingProxyToClass, createLoggingProxy } from '@nosana/common';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import {

@@ -1,5 +1,5 @@
 import type EventEmitter from 'events';
-import type { Flow, Operation, OperationType } from '@nosana/sdk';
+import type { Flow, Operation, OperationType } from '@nosana/kit';
 import type { OperationError } from '@nosana/common';
 
 /**

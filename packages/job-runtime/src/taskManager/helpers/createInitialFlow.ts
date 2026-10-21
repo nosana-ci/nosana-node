@@ -1,6 +1,6 @@
-import { JobDefinition, Operation, OperationType } from '@nosana/sdk';
+import { JobDefinition, Operation, OperationType } from '@nosana/kit';
 import { createDefaultOpState } from './createDefaultOpState.js';
-import { Flow } from '@nosana/sdk';
+import { Flow } from '@nosana/kit';
 
 /**
  * Creates the initial flow structure for a given job.

@@ -1,4 +1,5 @@
-FROM node:20.11.1 AS base
+# @nosana/kit and @solana/kit need Node 20.18 or newer.
+FROM node:20.18.1 AS base
 
 WORKDIR /nosana
 

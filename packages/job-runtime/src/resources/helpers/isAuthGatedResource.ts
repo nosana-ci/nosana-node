@@ -2,7 +2,7 @@ import {
   HFResource,
   Resource,
   S3Resource,
-} from '@nosana/sdk/dist/types/resources.js';
+} from '@nosana/kit';
 
 /**
  * Whether a resource is fetched from an auth-gated remote — S3 behind IAM
