@@ -96,7 +96,7 @@
     "lowdb": "^7.0.1",
     "openapi-fetch": "^0.10.2",
     "openapi-typescript": "^7.1.2",
-    "ora": "^8.0.1",
+    "ora": "^9.4.1",
     "shell-quote": "^1.8.1",
     "socket.io-client": "^4.7.5",
     "stream": "^0.0.2",
