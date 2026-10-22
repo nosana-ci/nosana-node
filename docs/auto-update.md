@@ -65,4 +65,5 @@ the version after the one on npm, with that version installed first, so the
 update cycle runs end to end without publishing anything; see the comments
 there and in `seed.Dockerfile`. A node seeded that way defers its startup
 check to the job loop, so the update is found and installed there, mid-job
-when a job is running.
+when a job is running. `JOB_RUNTIME_IMAGE` set in the shell is passed
+through, for a sidecar built locally.
