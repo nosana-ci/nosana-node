@@ -19,7 +19,7 @@
 # defers its startup version check while it is the initial version, so it
 # reaches the job loop and asks for the update from there.
 
-FROM node:20.11.1 AS tarballs
+FROM node:20.18.1 AS tarballs
 
 WORKDIR /node
 COPY . .
@@ -44,7 +44,7 @@ RUN mkdir /tarballs \
       && npm pack --ignore-scripts --pack-destination /tarballs || exit 1; \
     done
 
-FROM node:20.11.1
+FROM node:20.18.1
 
 WORKDIR /nosana
 COPY auto-update .

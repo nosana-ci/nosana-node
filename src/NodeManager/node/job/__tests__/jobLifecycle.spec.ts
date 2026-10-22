@@ -223,11 +223,14 @@ describe('JobHandler with a job runtime', () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
+    // The exited container is still there.
+    provider.hasJobRuntime.mockResolvedValue(true);
 
     const running = handler.runWithErrorHandling();
     exitWith(undefined, 137);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(provider.restartJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(provider.startJobRuntime).toHaveBeenCalledOnce();
 
     exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
@@ -236,10 +239,50 @@ describe('JobHandler with a job runtime', () => {
     expectFinished(RUNTIME_HASH);
   });
 
+  it('starts a new runtime on the job’s volume when the one it had is gone before its result', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await handler.start(job);
+    provider.startJobRuntime.mockClear();
+
+    const running = handler.runWithErrorHandling();
+    // Removed from under the node (`docker rm -f`): the wait says gone.
+    exitRuntime(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(provider.restartJobRuntime).not.toHaveBeenCalled();
+    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    // Its seed is still there for it.
+    expect(fs.existsSync(path.join(jobDir(), 'seed.json'))).toBe(true);
+
+    exitWith({ ipfsHash: RUNTIME_HASH });
+    await running;
+    await handler.finish(StopReasons.COMPLETED);
+
+    expectFinished(RUNTIME_HASH);
+  });
+
+  it('starts a new runtime when the exited one is gone by the time it would start it again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await handler.start(job);
+    provider.startJobRuntime.mockClear();
+
+    const running = handler.runWithErrorHandling();
+    // The wait saw the exit of a container being removed; it is gone since.
+    exitWith(undefined, 137);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(provider.restartJobRuntime).not.toHaveBeenCalled();
+    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+
+    exitWith({ ipfsHash: RUNTIME_HASH });
+    await running;
+  });
+
   it('gives up on a runtime that keeps exiting before its result', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
+    provider.hasJobRuntime.mockResolvedValue(true);
 
     const running = handler.runWithErrorHandling();
     for (let i = 0; i <= 5; i++) {

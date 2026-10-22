@@ -1,4 +1,4 @@
-FROM node:20.11.1
+FROM node:20.18.1
 
 ARG CONTAINER_TAG=0.0.0
 

@@ -276,8 +276,9 @@ container:
   (`job.json`), so a sidecar that is recreated takes the job up from them.
 - The job's directory bound at `/nosana-host`.
 - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
-  node starts it again); every capability dropped, `no-new-privileges`, a pid
-  limit of 256.
+  node starts it again, and starts a new one on the same volume when the
+  container is gone, up to 5 times); every capability dropped,
+  `no-new-privileges`, a pid limit of 256.
 - Labels `com.nosana.job=<jobId>`, `com.nosana.node=<nodeAddress>`,
   `com.nosana.service=job-runtime`.
 
