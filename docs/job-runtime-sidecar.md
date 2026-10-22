@@ -70,9 +70,22 @@ Relevant code:
    run already closed onchain is cleaned up regardless.
 
 A sidecar that exits before its result (a crash, the runtime restarting it
-away) is started again by the node, up to 5 times 5 s apart, and resumes the
-job from its data volume, keeping what it already pulled. It has no restart
+away) is started again by the node, up to 5 times 5 s apart, and takes the
+job up from its data volume, keeping what it already pulled. It has no restart
 policy of its own: the node decides.
+
+Taking a job up is from its records (`job.json`) and the operations'
+containers, which outlive the sidecar. The flow keeps its start. An operation
+recorded over (its `endTime` set) is not run again, and its results read for
+the operations after it. Every other operation runs, and the container
+provider, finding the operation's container (`<jobId>-<index>`) started, with
+its frpc beside it (and a SEV-SNP operation's bridge), follows it on instead
+of starting the operation: no pull, no new container, the logs taken up after
+the last line recorded, the operation's start kept and its `timeout` counted
+from the container's start. A container that exited meanwhile is taken as the
+operation's exit. A container created but never started, or with its frpc or
+bridge gone, is removed with whatever else is left under the operation's
+names, and the operation is started again.
 
 A stop goes the other way: the node answers the sidecar's `GET /stop` with the
 reason (`expired`, `stopped`, `quit`), the sidecar stops the task manager with
@@ -161,6 +174,17 @@ crash) and the job carries on in its sidecar. The next process:
   still there, running or exited, it serves the socket again and waits for it
   as it would have; one that finished meanwhile is finished from what it
   wrote.
+- **replaces a sidecar on an older image**: a node updated mid-job (see
+  `docs/auto-update.md`) usually brings a new `JOB_RUNTIME_IMAGE`, pulled
+  before the job loop. A sidecar still running on another image than that one
+  (by image id, so a re-pushed tag counts) is removed and started again from
+  the node's image, on the same data volume and job directory; the new sidecar
+  takes the job up from its records and the operations' containers, which run
+  on untouched (see A job). The socket is served before the swap, so the new
+  sidecar's first requests find it. An image the node could not pull is no reason to swap: the sidecar runs
+  on as it is, as it does when the swap fails. An exited sidecar is finished
+  from what it wrote, and one for a job that expired meanwhile is stopped as
+  it is.
 - **trusts only a 404** for a sidecar being gone: any other runtime error (a
   daemon still coming up, a dropped connection) is retried every 5 s, for
   about 2 minutes when looking the sidecar up at start, and for as long as it
@@ -249,7 +273,7 @@ container:
   (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
   read-only mount still allows API calls over the socket.
 - Named volume `job-runtime-<jobId>` at `/nosana-job-runtime`: the job's records
-  (`job.json`), so a sidecar that is recreated runs the job again from them.
+  (`job.json`), so a sidecar that is recreated takes the job up from them.
 - The job's directory bound at `/nosana-host`.
 - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
   node starts it again); every capability dropped, `no-new-privileges`, a pid
@@ -323,13 +347,19 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   its job API with it, goes when the job ends; the node removes its records
   when it submits the result. The result is on IPFS.
 - **A node restart can meet an older sidecar.** A job started before an
-  update runs in the sidecar image of the version that started it, and the
-  updated node takes it over, so the job's directory (its files carry a
+  update runs in the sidecar image of the version that started it until the
+  updated node takes it over and replaces it (see Node restarts), and an
+  exited one is read as it is, so the job's directory (its files carry a
   `version`) and the socket's routes have to stay compatible across versions.
 - **A sidecar that dies while the node is down stays down** until the node is
   back: it has no restart policy, the node starts it again.
-- **An update still waits for the job to end.** The node checks its version
-  between jobs only; nothing yet restarts it into an update mid-job.
+- **A sidecar started again follows the operations' containers by name.** It
+  follows an operation's container on only with its frpc (and a SEV-SNP
+  operation's bridge) still beside it; with one of them gone, or the container
+  created but never started, the operation is started again, which restarts
+  that workload. The exposed ports' health checks start over as for a new
+  container, and a log line in the same second as the last one recorded may
+  be recorded twice or not at all.
 - **The socket path must fit a unix socket** (103 bytes): `<data dir>/jobs/<jobId>/host.sock`,
   73 bytes under `/root/.nosana`. A longer `--config` directory fails the job's
   start with a message saying so.

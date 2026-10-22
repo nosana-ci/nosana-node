@@ -49,6 +49,22 @@ export class ContainerStateManager {
     return this.state;
   }
 
+  /**
+   * Follows the logs from after `timestamp` (ms since the epoch, or a date
+   * string): the last line an earlier sidecar recorded of a container this
+   * one took over, so the lines before it are not recorded twice. Call it
+   * before `startMonitoring`.
+   */
+  resumeLogsAfter(timestamp: string | number): void {
+    const ms =
+      typeof timestamp === 'number'
+        ? timestamp
+        : Number(timestamp) || Date.parse(timestamp);
+    if (Number.isFinite(ms) && ms > 0) {
+      this.lastLogTimestamp = Math.floor(ms / 1000);
+    }
+  }
+
   async startMonitoring() {
     await Promise.all([this.attachLogStream(), this.attachStatsStream()]);
 

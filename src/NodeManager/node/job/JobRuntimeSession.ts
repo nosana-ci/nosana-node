@@ -136,10 +136,38 @@ export class JobRuntimeSession {
    * exited: serves its socket again, the requests it has been retrying
    * included, and waits for it as start() does. Its seed and what it wrote
    * since are where it left them.
+   *
+   * With `renew`, a sidecar still running on an older job runtime image than
+   * the node's (the node was updated mid-job) is replaced by one on the
+   * node's, which takes the job up from the data volume they share and the
+   * operations' containers, which run on. The replacement failing is logged
+   * and the job followed as it is: a sidecar that runs is not given up on.
    */
-  async attach(): Promise<void> {
+  async attach(options: { renew?: boolean } = {}): Promise<void> {
     await this.host.listen();
+    if (options.renew) await this.renew();
     this.follow();
+  }
+
+  private async renew(): Promise<void> {
+    const { provider, jobAddress, inline } = this.options;
+    if (!(await provider.isJobRuntimeOutdated(jobAddress))) return;
+
+    console.log(
+      `The runtime of job ${jobAddress} is on an older job runtime image; replacing it with the node's`,
+    );
+    try {
+      await provider.startJobRuntime(
+        jobAddress,
+        this.dir,
+        inline ? 'inline' : 'onchain',
+        this.options.console,
+      );
+    } catch (error) {
+      console.error(
+        `Failed to replace the runtime of job ${jobAddress}: ${describeError(error)}`,
+      );
+    }
   }
 
   /** Asks the sidecar to stop the job; it exits once its result is written. */

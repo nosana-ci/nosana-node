@@ -218,6 +218,8 @@ export class Provider {
   ): Promise<void> {
     const { jobRuntime, frp, network } = configs();
     const name = JOB_RUNTIME_CONTAINER_PREFIX + jobAddress;
+    // A sidecar replaced comes back at another address.
+    this.jobRuntimeUrls.delete(jobAddress);
 
     if (!this.jobRuntimeVolumesSwept) {
       await this.removeOrphanedJobRuntimeVolumes(jobAddress);
@@ -324,6 +326,30 @@ export class Provider {
         }
         await sleep(JOB_RUNTIME_RETRY_MS);
       }
+    }
+  }
+
+  /**
+   * Whether the job's sidecar runs on an image other than the configured one
+   * as the node has it locally (pulled by pullJobRuntimeImage before the job
+   * loop): a node updated mid-job meets the sidecar of the version before it.
+   * An exited sidecar is not outdated, nor is one whose image or the
+   * configured one cannot be read: an image the node does not have is no
+   * reason to replace a sidecar that runs.
+   */
+  public async isJobRuntimeOutdated(jobAddress: string): Promise<boolean> {
+    try {
+      const [sidecar, image] = await Promise.all([
+        this.containerOrchestration
+          .getContainer(JOB_RUNTIME_CONTAINER_PREFIX + jobAddress)
+          .inspect(),
+        this.containerOrchestration
+          .getImage(configs().jobRuntime.containerImage)
+          .then((image) => image.inspect()),
+      ]);
+      return sidecar.State.Running && sidecar.Image !== image.Id;
+    } catch {
+      return false;
     }
   }
 

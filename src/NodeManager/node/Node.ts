@@ -26,6 +26,7 @@ import {
 import { pollForRun } from './utils/poll.js';
 import { configs } from '../configs/configs.js';
 import { reportError } from '../monitoring/reportError.js';
+import { updateWatcher } from '../../version/updateWatcher.js';
 import { StopReason, StopReasons } from '@nosana/job-runtime/host';
 
 /** How often, and how far apart, the run is read before startup gives up. */
@@ -264,8 +265,14 @@ export class BasicNode {
           return true;
         };
 
-        const run = await this.runHandler.startRunMonitoring(
-          periodicHealthcheck,
+        /**
+         * The two waits of a cycle, this one and the job's below, are where
+         * the node may leave for an update: queued, its position is onchain,
+         * and running a job, the job's sidecar runs it on and the next node
+         * takes it over. The claim and the finish in between are not.
+         */
+        const run = await updateWatcher.leaveDuring(
+          this.runHandler.startRunMonitoring(periodicHealthcheck),
         );
 
         /**
@@ -349,7 +356,9 @@ export class BasicNode {
              * Run the flow asynchronously and handle errors via a Promise.
              * This lets us run the job in the background (async) and still get an error in this main process.
              */
-            await this.jobHandler.runWithErrorHandling();
+            await updateWatcher.leaveDuring(
+              this.jobHandler.runWithErrorHandling(),
+            );
 
             /**
              * Wait for the job to expire before continuing if the setup was successful.

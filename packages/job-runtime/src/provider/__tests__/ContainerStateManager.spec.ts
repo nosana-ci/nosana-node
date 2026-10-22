@@ -334,6 +334,34 @@ describe('ContainerStateManager', () => {
     }
   });
 
+  it('follows the logs from after the last line recorded when resuming', async () => {
+    const lastRecorded = '2026-10-22T10:05:00.500Z';
+    const sinceSecond = Math.floor(Date.parse(lastRecorded) / 1000) + 1;
+
+    // The timestamp as a log frame carries it, and as a recorded ms string.
+    for (const timestamp of [lastRecorded, String(Date.parse(lastRecorded))]) {
+      const logs = vi.fn(async () => openStream());
+      const container = {
+        logs,
+        stats: async () => openStream(),
+        wait: () => new Promise<void>(() => {}),
+        inspect: async () => ({ State: { Status: 'running' } }),
+      } as unknown as Dockerode.Container;
+      const manager = new ContainerStateManager(
+        container,
+        new AbortController(),
+        new EventEmitter(),
+        undefined,
+      );
+
+      manager.resumeLogsAfter(timestamp);
+      await manager.startMonitoring();
+
+      expect(logs).toHaveBeenCalledWith(expect.objectContaining({ since: sinceSecond }));
+      manager.stopMonitoring();
+    }
+  });
+
   describe('stats', () => {
     /** A container whose stats stream carries the given readings. */
     function statsContainer(...lines: string[]) {

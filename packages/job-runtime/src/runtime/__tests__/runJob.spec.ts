@@ -477,6 +477,9 @@ describe('runJob', () => {
     expect(h.ipfs.retrieve).not.toHaveBeenCalled();
     expect(h.run).toHaveBeenCalledOnce();
     expect(last()).toMatchObject({ phase: 'success', result: { ipfsHash: 'QmResult' } });
+    // Taken up where it was, not started again.
+    const records = readJson<{ flows: Record<string, Flow> }>(path.join(dataDir, 'job.json'))!;
+    expect(records.flows[job].state.startTime).toBe(1);
   });
 
   it('only reports a job that was over before a restart', async () => {

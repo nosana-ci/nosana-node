@@ -6,9 +6,11 @@ import type { GpuSampler } from './gpu/gpuSampler.js';
 /**
  * The flow records the container provider writes on top of the task
  * manager's: exposed URLs (kept in the flow's secrets) and how an operation's
- * container ended.
+ * container ended. It reads an operation's state for the logs an earlier
+ * sidecar recorded, when it follows on a container that one started.
  */
 export interface ProviderFlowStore {
+  getOpState(id: string, opIndex: number): OpState | undefined;
   getFlowSecret(id: string, key: string): any | undefined;
   updateflowStateSecret(id: string, updatedFields: { [key: string]: any }): void;
   updateOpStateExitCode(id: string, opIndex: number, exitCode: number): void;

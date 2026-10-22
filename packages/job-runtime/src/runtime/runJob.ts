@@ -301,7 +301,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         envelope = resolved.onchain && existing.jobDefinition;
         // Over before this sidecar restarted: only its result is left.
         if (existing.state.endTime) return;
-        // A sidecar restarted mid-job runs it again from its records.
+        // A sidecar restarted mid-job takes the job up from its records.
         definition = existing.jobDefinition;
       } else {
         if (resolved.onchain) {

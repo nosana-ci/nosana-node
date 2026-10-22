@@ -118,6 +118,7 @@ describe('JobHandler with a job runtime', () => {
     };
     provider = {
       hasJobRuntime: vi.fn(async () => false),
+      isJobRuntimeOutdated: vi.fn(async () => false),
       startJobRuntime: vi.fn(async () => undefined),
       stopJobRuntime: vi.fn(async () => undefined),
       waitForJobRuntime: vi.fn(
@@ -269,6 +270,48 @@ describe('JobHandler with a job runtime', () => {
     expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
   });
 
+  it('replaces a taken-over runtime on an older image with one on the node’s, and follows that', async () => {
+    leftBehind();
+    provider.isJobRuntimeOutdated.mockResolvedValue(true);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    // The old sidecar's requests must find the socket before it is replaced.
+    provider.startJobRuntime.mockImplementation(async () => {
+      expect(fs.existsSync(socketPath())).toBe(true);
+    });
+
+    expect(await handler.start(job)).toBe(true);
+
+    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    // The seed is the old one: the new sidecar resumes from the volume.
+    expect(fs.existsSync(path.join(jobDir(), 'seed.json'))).toBe(false);
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('older job runtime image'));
+
+    const running = handler.runWithErrorHandling();
+    exitWith({ ipfsHash: RUNTIME_HASH });
+    await running;
+    await handler.finish(StopReasons.COMPLETED);
+
+    expectFinished(RUNTIME_HASH);
+  });
+
+  it('keeps following a taken-over runtime it could not replace', async () => {
+    leftBehind();
+    provider.isJobRuntimeOutdated.mockResolvedValue(true);
+    provider.startJobRuntime.mockRejectedValue(new Error('no space left on device'));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(await handler.start(job)).toBe(true);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no space left'));
+
+    const running = handler.runWithErrorHandling();
+    exitWith({ ipfsHash: RUNTIME_HASH });
+    await running;
+    await handler.finish(StopReasons.COMPLETED);
+
+    expectFinished(RUNTIME_HASH);
+  });
+
   it('takes over a runtime that finished while the node was down', async () => {
     leftBehind();
     fs.writeFileSync(
@@ -296,6 +339,8 @@ describe('JobHandler with a job runtime', () => {
     await handler.finish(StopReasons.EXPIRED);
 
     expect(provider.startJobRuntime).not.toHaveBeenCalled();
+    // Stopped as it is, whatever image it is on.
+    expect(provider.isJobRuntimeOutdated).not.toHaveBeenCalled();
     expectFinished(RUNTIME_HASH);
   });
 

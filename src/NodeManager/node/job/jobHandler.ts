@@ -255,8 +255,10 @@ export class JobHandler {
   /**
    * Starts the job's runtime, or takes over the one the job already has: a
    * node that restarted (an update, a crash) mid-job finds the job's sidecar
-   * where it left it, still running or exited with its result. False when it
-   * could not start; the job is then finished as failed.
+   * where it left it, still running or exited with its result. One running
+   * on an older job runtime image than this node's is replaced first (see
+   * JobRuntimeSession.attach). False when it could not start; the job is then
+   * finished as failed.
    */
   async start(job: Job): Promise<boolean> {
     const jobId = this.jobId();
@@ -264,7 +266,7 @@ export class JobHandler {
 
     try {
       if (await this.provider.hasJobRuntime(jobId)) {
-        await runtime.attach();
+        await runtime.attach({ renew: true });
         console.log(`Reattached to the runtime of job ${jobId}`);
       } else {
         await runtime.start();
