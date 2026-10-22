@@ -8,6 +8,7 @@ import { log } from './monitoring/log/NodeLog.js';
 import { logStreaming } from './monitoring/streaming/LogStreamer.js';
 import { consoleLogging } from './monitoring/log/console/ConsoleLogger.js';
 import { validateCLIVersion } from '../version/index.js';
+import { updateWatcher } from '../version/updateWatcher.js';
 import { checkForMaintenance } from './checkForMaintenance.js';
 import { ping } from './monitoring/ping/PingHandler.js';
 import { LogMonitoringRegistry } from './monitoring/LogMonitoringRegistry.js';
@@ -193,6 +194,12 @@ export default class NodeManager {
      * these stages else we want to restart the node process on error
      */
     this.inJobLoop = true;
+
+    /**
+     * From here on a release is installed as it comes and switched to at the
+     * next point leaving costs the job nothing (see UpdateWatcher).
+     */
+    updateWatcher.start();
 
     if (!(await this.node.isApiActive())) {
       throw new Error("Node API is detected offline");

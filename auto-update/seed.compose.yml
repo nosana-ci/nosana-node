@@ -24,6 +24,9 @@ services:
     command: start --network devnet --docker /etc/run/docker.sock
     environment:
       NOSANA_NODE_INITIAL_VERSION: ${INITIAL_VERSION:-}
+      # The sidecar image, when set in the shell: a local build in place of
+      # the one the packed .env names.
+      JOB_RUNTIME_IMAGE:
       # How the FRP proxy container reaches this one on the network; the
       # default is the dev container's name.
       FRP_NODE_INTERNAL_HOSTNAME: nosana-node-seed

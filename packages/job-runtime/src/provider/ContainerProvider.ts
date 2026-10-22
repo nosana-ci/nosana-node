@@ -41,6 +41,17 @@ import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
 import { attributeGpuStats, type GpuStat } from './gpu/gpuStats.js';
 
+/** The containers an operation runs as: its own, its frpc, a SEV-SNP bridge. */
+type OperationContainers = {
+  container: Dockerode.Container;
+  frpcContainer: Dockerode.Container;
+  bridgeContainer?: Dockerode.Container;
+  /** The runtime's word for the operation's container, for the log. */
+  status: string;
+  /** When the operation's container started, for one found already started. */
+  startedAt?: number;
+};
+
 /**
  * Runs a job's operations as containers: pulls their images, fetches their
  * remote resources, publishes their exposed ports through frpc (with an SSH
@@ -82,23 +93,85 @@ export class ContainerProvider implements OrchestrationProvider {
     }
 
     try {
-      emitter.emit('start');
-      let frpcContainer;
-
-      // A resumed flow re-runs operations that may already have a container, and
-      // the name below is the only handle on it.
+      // The operation's containers are named after the flow and the
+      // operation's index, which is the only handle a later sidecar has on them.
       const index = getOpStateIndex(flow.jobDefinition.ops, op.id);
       const name = flow.id + '-' + index;
 
-      // An operation runs the same way whether or not the flow it belongs to has
-      // already run, so whatever a previous run left behind under these names is
-      // removed rather than resumed from. The runtime refuses to create a
-      // container whose name is still taken, and all three are recreated below.
-      for (const leftover of [name, `frpc-${name}`, `bridge-${name}`]) {
-        if (await this.containerOrchestration.doesContainerExist(leftover)) {
-          await this.containerOrchestration.stopAndDeleteContainer(leftover);
-        }
+      const gpu = getGpu(op.args, flow);
+      const ports = getExposePorts(op);
+      // A liveness probe restarts the container under the running op, so the
+      // state manager has to know a stop may not be the op finishing.
+      const restartsOnUnhealthy = ports.some((port) =>
+        port.health_checks?.some(
+          (check) => (check as RestartableHealthCheck).restart_on_failure,
+        ),
+      );
+      const exposed = isOpExposed(op as Operation<'container/run'>);
+
+      // The op only declares that it wants a TEE; the node's configured
+      // runtime decides how that is fulfilled.
+      const teeRuntime = op.args.trusted_execution_env
+        ? this.containerOrchestration.teeRuntime
+        : undefined;
+
+      let idMaps: Map<string, ExposedPort> = new Map();
+      const proxies: any[] = [];
+      let isLoadBalanced = false;
+      let deploymentHash: string | undefined;
+
+      if (exposed) {
+        /**
+         * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
+         * deterministic url generation
+         */
+        isLoadBalanced = !!flow.jobDefinition.deployment_id;
+        deploymentHash = isLoadBalanced
+          ? deploymentExposeId(flow.jobDefinition.deployment_id!, flow.project)
+          : undefined;
+
+        const generated = generateProxies(
+          this.config.frp.serverAddr,
+          flow.id,
+          op,
+          index,
+          ports,
+          name,
+          op.id,
+          deploymentHash,
+        );
+        idMaps = generated.idMap;
+        proxies.push(...generated.proxies);
       }
+
+      // A sidecar that restarted mid-job (a crash, the swap to a newer image)
+      // finds the operation's containers where the one before it left them,
+      // and follows them on instead of starting the operation again: the
+      // workload never notices. Its records carry the rest of the operation.
+      let containers = await this.findOperationContainers(
+        name,
+        teeRuntime === 'SEV-SNP',
+      );
+      const resumed = containers !== undefined;
+      emitter.emit('start', { resumed });
+
+      if (containers) {
+        emitter.emit(
+          'log',
+          `Operation resumed on container ${name}, ${containers.status}`,
+          'info',
+        );
+      } else {
+        // Whatever an earlier sidecar left behind under these names and could
+        // not be followed on (a container created but never started, one of
+        // the three missing) is removed rather than resumed from. The runtime
+        // refuses to create a container whose name is still taken, and all
+        // three are recreated below.
+        for (const leftover of [name, `frpc-${name}`, `bridge-${name}`]) {
+          if (await this.containerOrchestration.doesContainerExist(leftover)) {
+            await this.containerOrchestration.stopAndDeleteContainer(leftover);
+          }
+        }
 
         await this.resources.pullImage(op.args.image, {
           auth: op.args.authentication?.docker,
@@ -107,7 +180,6 @@ export class ContainerProvider implements OrchestrationProvider {
         });
 
         const volumes = getVolumes(op.args, flow);
-        const gpu = getGpu(op.args, flow);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -119,50 +191,12 @@ export class ContainerProvider implements OrchestrationProvider {
         const aliases = getAliases(op.args);
 
         const networks: { [key: string]: {} } = {};
-        let idMaps: Map<string, ExposedPort> = new Map();
-        const ports = getExposePorts(op);
-        // A liveness probe restarts the container under the running op, so the
-        // state manager has to know a stop may not be the op finishing.
-        const restartsOnUnhealthy = ports.some((port) =>
-          port.health_checks?.some(
-            (check) => (check as RestartableHealthCheck).restart_on_failure,
-          ),
-        );
         networks[name] = {};
         await this.containerOrchestration.createNetwork(name, controller);
 
-        const exposed = isOpExposed(op as Operation<'container/run'>);
         await this.resources.pullImage(this.config.frp.containerImage, {
           controller,
         });
-
-        const proxies: any[] = [];
-        let isLoadBalanced = false;
-        let deploymentHash: string | undefined;
-
-        if (exposed) {
-          /**
-           * because of the introduction of deployment_id(load balancing key) instead of using flow.id we use deployment_id for more
-           * deterministic url generation
-           */
-          isLoadBalanced = !!flow.jobDefinition.deployment_id;
-          deploymentHash = isLoadBalanced
-            ? deploymentExposeId(flow.jobDefinition.deployment_id!, flow.project)
-            : undefined;
-
-          const generated = generateProxies(
-            this.config.frp.serverAddr,
-            flow.id,
-            op,
-            index,
-            ports,
-            name,
-            op.id,
-            deploymentHash,
-          );
-          idMaps = generated.idMap;
-          proxies.push(...generated.proxies);
-        }
 
         let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
           name,
@@ -183,7 +217,7 @@ export class ContainerProvider implements OrchestrationProvider {
           },
           prepare: (sidecar) => this.seedSshSidecar(flow.id, sidecar),
         });
-        frpcContainer = await this.containerOrchestration.runFlowContainer(
+        const frpcContainer = await this.containerOrchestration.runFlowContainer(
           this.config.frp.containerImage,
           sidecarConfig,
         );
@@ -230,12 +264,6 @@ export class ContainerProvider implements OrchestrationProvider {
           volumes.push(...resourceVolumes);
         }
 
-        // The op only declares that it wants a TEE; the node's configured
-        // runtime decides how that is fulfilled.
-        const teeRuntime = op.args.trusted_execution_env
-          ? this.containerOrchestration.teeRuntime
-          : undefined;
-
         const createContainerOptions: RunContainerArgs = {
           name,
           cmd,
@@ -259,10 +287,11 @@ export class ContainerProvider implements OrchestrationProvider {
           },
         };
 
+        let bridgeContainer: Dockerode.Container | undefined;
         if (teeRuntime === 'SEV-SNP') {
           await this.resources.pullImage("busybox");
 
-          const bridgeContainer = await this.containerOrchestration.runFlowContainer(
+          bridgeContainer = await this.containerOrchestration.runFlowContainer(
             "busybox",
             {
               name: `bridge-${name}`,
@@ -273,12 +302,6 @@ export class ContainerProvider implements OrchestrationProvider {
 
           delete createContainerOptions.aliases;
           createContainerOptions.bind_network_to_container = `container:bridge-${name}`;
-
-          const bridgeInfo = await bridgeContainer.inspect();
-
-          if (bridgeInfo.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
-            emitter.emit('setContainerInternalIp', bridgeInfo.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
-          }
         }
 
         const container = await this.containerOrchestration.runFlowContainer(
@@ -286,18 +309,33 @@ export class ContainerProvider implements OrchestrationProvider {
           createContainerOptions
         );
 
-        // The container is now running (image pull is already done). This is the
-        // point the op-execution timeout clock starts from, so pull time isn't
-        // counted against it.
-        emitter.emit('container:started');
+        containers = { container, frpcContainer, bridgeContainer, status: 'running' };
+      }
 
-        const startedInfo = await container.inspect();
+      const { container, frpcContainer, bridgeContainer } = containers;
 
-        emitter.emit('updateOpState', { providerId: container.id });
+      // The container is running (image pull is already done). This is the
+      // point the op-execution timeout clock starts from, so pull time isn't
+      // counted against it; a container found running has used some of its
+      // time already.
+      emitter.emit(
+        'container:started',
+        containers.startedAt ? { startedAt: containers.startedAt } : undefined,
+      );
 
-        if (teeRuntime !== 'SEV-SNP' && startedInfo.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
-          emitter.emit('setContainerInternalIp', startedInfo.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
+      const startedInfo = await container.inspect();
+
+      emitter.emit('updateOpState', { providerId: container.id });
+
+      if (bridgeContainer) {
+        const bridgeInfo = await bridgeContainer.inspect();
+
+        if (bridgeInfo.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
+          emitter.emit('setContainerInternalIp', bridgeInfo.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
         }
+      } else if (startedInfo.NetworkSettings?.Networks["NOSANA_GATEWAY"].IPAddress) {
+        emitter.emit('setContainerInternalIp', startedInfo.NetworkSettings.Networks["NOSANA_GATEWAY"].IPAddress);
+      }
 
         stateManager = new ContainerStateManager(
           container,
@@ -309,12 +347,18 @@ export class ContainerProvider implements OrchestrationProvider {
             ? containerGpuStat(container, this.config.gpu)
             : undefined,
         );
+        // The logs up to the earlier sidecar's last line are in the records;
+        // the stream picks up after it.
+        if (resumed) {
+          const lastLog = this.flows.getOpState(flow.id, index)?.logs?.at(-1);
+          if (lastLog?.timestamp) stateManager.resumeLogsAfter(lastLog.timestamp);
+        }
         await stateManager.startMonitoring();
 
-        if (isOpExposed(op)) {
+        if (exposed) {
           exposedPortHealthCheck = new ExposedPortHealthCheck(
             flow.id,
-            frpcContainer as Dockerode.Container,
+            frpcContainer,
             emitter,
             name,
             restartsOnUnhealthy
@@ -355,6 +399,41 @@ export class ContainerProvider implements OrchestrationProvider {
     exposedPortHealthCheck = undefined;
 
     emitter.emit('end');
+  }
+
+  /**
+   * An operation's containers as the sidecar before this one left them, when
+   * they can be followed on: the operation's own, started (running, or exited
+   * meanwhile, which is then its exit), with the frpc beside it, and the
+   * bridge of a SEV-SNP operation. Nothing when any is missing or the
+   * operation's was created but never started: it is then run again.
+   */
+  private async findOperationContainers(
+    name: string,
+    bridged: boolean,
+  ): Promise<OperationContainers | undefined> {
+    const [container, frpcContainer, bridgeContainer] = await Promise.all([
+      this.containerOrchestration.getContainerByName(name),
+      this.containerOrchestration.getContainerByName(`frpc-${name}`),
+      bridged
+        ? this.containerOrchestration.getContainerByName(`bridge-${name}`)
+        : undefined,
+    ]);
+    if (!container || !frpcContainer || (bridged && !bridgeContainer)) {
+      return undefined;
+    }
+
+    const { State } = await container.inspect();
+    if (!State.Running && State.Status !== 'exited') return undefined;
+
+    const startedAt = Date.parse(State.StartedAt);
+    return {
+      container,
+      frpcContainer,
+      bridgeContainer,
+      status: State.Status,
+      startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
+    };
   }
 
   public generateFrpcContainerConfig(

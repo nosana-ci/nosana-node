@@ -514,6 +514,12 @@ export default class TaskManager {
       // Fetch existing flow to determine whether execution should continue
       const flow = this.repository.getFlow(this.job);
 
+      // A flow recorded running was interrupted by its sidecar going (a
+      // crash, the swap to a newer image): it is taken up where it was left,
+      // not run again. Its start stands, the operations that were over stay
+      // over, and the rest run (on the containers they left, see the provider).
+      const resumed = flow.state.status === 'running';
+
       try {
         // If job already ended (either success or failure), no need to start again
         // if (flow.state.endTime) return;
@@ -523,7 +529,7 @@ export default class TaskManager {
 
         this.repository.updateflowState(this.job, {
           status: this.status,
-          startTime: Date.now(),
+          startTime: resumed ? flow.state.startTime : Date.now(),
         });
         this.events.emit('flow:updated', {
           jobId: this.job,
@@ -534,6 +540,7 @@ export default class TaskManager {
         [...this.opMap.keys()].forEach((op) =>
           this.operationStatus.set(op, OperationProgressStatuses.PENDING),
         );
+        if (resumed) this.restoreFinishedOperations(flow);
 
         // Loop through execution plan, group by group
         for (const p of this.executionPlan) {
@@ -753,6 +760,28 @@ export default class TaskManager {
     return promise;
   }
 
+  /**
+   * On a resumed flow, the operations that ended before the sidecar went are
+   * not run again: they keep the status they ended in, and their results go
+   * back in the store for the operations that read them.
+   */
+  private restoreFinishedOperations(flow: Flow): void {
+    for (const opState of flow.state.opStates) {
+      const id = opState.operationId;
+      if (!id || !opState.endTime || !this.opMap.has(id)) continue;
+
+      this.operationStatus.set(
+        id,
+        opState.status === Statuses.SUCCESS
+          ? OperationProgressStatuses.FINISHED
+          : opState.status === Statuses.FAILED
+            ? OperationProgressStatuses.FAILED
+            : OperationProgressStatuses.STOPPED,
+      );
+      this.setResults(id, opState.results ?? {});
+    }
+  }
+
   protected getStatus(reason: StopReason, type: 'ops' | 'flow'): Status {
     const map: Record<StopReason, { ops: Status; flow: Status }> = {
       [StopReasons.COMPLETED]: {
@@ -808,21 +837,26 @@ export default class TaskManager {
     this.dependecyMap = this.createDependencyMap();
   }
 
-  /** Records the flow, unless one being resumed is already there. */
+  /**
+   * Records the flow, unless one being resumed is already there. Either way
+   * the store starts from the definition's variables and endpoints.
+   */
   private init(): void {
     const existing = this.repository.getFlow(this.job);
-    if (existing && existing.state.status !== 'waiting-for-job-definition') return;
+    if (!existing || existing.state.status === 'waiting-for-job-definition') {
+      this.repository.setflow(
+        this.job,
+        createInitialFlow(
+          this.job,
+          this.project,
+          this.definition,
+          this.operations as TaskManagerOps,
+          this.status,
+          Date.now(),
+        ),
+      );
+    }
 
-    const flow = createInitialFlow(
-      this.job,
-      this.project,
-      this.definition,
-      this.operations as TaskManagerOps,
-      this.status,
-      Date.now(),
-    );
-
-    this.repository.setflow(this.job, flow);
-    this.setDefaults(flow.id, this.project, this.definition);
+    this.setDefaults(this.job, this.project, this.definition);
   }
 }

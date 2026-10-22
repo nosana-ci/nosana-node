@@ -4,6 +4,7 @@ import type { Flow, JobDefinition, Operation, OperationType } from '@nosana/kit'
 
 import TaskManager, { StopReasons } from '../TaskManager.js';
 import type { OrchestrationProvider } from '../ports/index.js';
+import { createInitialFlow } from '../helpers/createInitialFlow.js';
 import { MemoryFlowRepository } from './MemoryFlowRepository.js';
 import { configureJobRuntime } from '../runtimeConfig.js';
 
@@ -264,6 +265,102 @@ describe('TaskManager', () => {
         'stopped',
       ]);
       expect(state.status).toEqual('failed');
+    });
+  });
+
+  describe('a flow its sidecar left mid-job', () => {
+    const ops = [createRunOp('setup'), createRunOp('serve')];
+
+    /**
+     * The records as the sidecar left them: the flow running since 1000,
+     * `setup` over with a result, `serve` running on its container.
+     */
+    function interruptedFlow(): Flow {
+      const flow = createInitialFlow(
+        TEST_JOB_ID,
+        TEST_PROJECT,
+        createJobDefinition(ops),
+        ops,
+        'running',
+        1000,
+      );
+      Object.assign(flow.state.opStates[0], {
+        status: 'success',
+        startTime: 1000,
+        endTime: 2000,
+        exitCode: 0,
+        results: { token: 'abc' },
+      });
+      Object.assign(flow.state.opStates[1], {
+        status: 'running',
+        startTime: 1500,
+        providerId: 'left-running',
+      });
+      return flow;
+    }
+
+    async function resume(provider: OrchestrationProvider) {
+      const repository = new MemoryFlowRepository();
+      repository.setflow(TEST_JOB_ID, interruptedFlow());
+      const manager = new TaskManager(
+        provider,
+        repository,
+        TEST_JOB_ID,
+        TEST_PROJECT,
+        TEST_CONTEXT,
+        createJobDefinition(ops),
+      );
+      manager.bootstrap();
+      await manager.start();
+      return { repository, manager };
+    }
+
+    it('runs only the operations that were not over, and keeps the start', async () => {
+      const provider = createProvider();
+      const { repository, manager } = await resume(provider);
+
+      const run = vi.mocked(provider.runTaskManagerOperation).mock.calls;
+      expect(run.map(([, op]) => op.id)).toEqual(['serve']);
+
+      const state = repository.getFlowState(TEST_JOB_ID);
+      expect(state.startTime).toBe(1000);
+      expect(state.status).toBe('success');
+      expect(state.opStates[0]).toMatchObject({
+        status: 'success',
+        endTime: 2000,
+        results: { token: 'abc' },
+      });
+      // The results of an operation that was over still read for the others.
+      expect(manager.getByPath('setup', 'results.token')).toBe('abc');
+    });
+
+    it('keeps the start of an operation resumed on its container', async () => {
+      const provider = {
+        runTaskManagerOperation: vi.fn(
+          async (_flow: Flow, _op: unknown, _controller: unknown, emitter: EventEmitter) => {
+            emitter.emit('start', { resumed: true });
+            emitter.emit('exit', { exitCode: 0 });
+            emitter.emit('end');
+          },
+        ),
+        stopTaskManagerOperation: vi.fn(async () => undefined),
+      } as unknown as OrchestrationProvider;
+
+      const { repository } = await resume(provider);
+
+      expect(repository.getFlowState(TEST_JOB_ID).opStates[1]).toMatchObject({
+        status: 'success',
+        startTime: 1500,
+        exitCode: 0,
+      });
+    });
+
+    it('starts an operation afresh, with a new start, when its container was not found', async () => {
+      const { repository } = await resume(createProvider());
+
+      const serve = repository.getFlowState(TEST_JOB_ID).opStates[1];
+      expect(serve.status).toBe('success');
+      expect(serve.startTime).toBeGreaterThan(1500);
     });
   });
 });

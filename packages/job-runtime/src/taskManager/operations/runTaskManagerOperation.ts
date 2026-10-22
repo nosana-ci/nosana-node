@@ -221,22 +221,29 @@ export async function runTaskManagerOperation(
    * execution logic begins (e.g., launching a container or invoking a function).
    *
    * This is crucial for analytics, timeout enforcement, and auditing purposes.
+   *
+   * An operation `resumed` by a sidecar that restarted runs on in the container
+   * the sidecar before it started, and keeps the start recorded then.
    */
-  emitter.on('start', () => {
+  emitter.on('start', (started?: { resumed?: boolean }) => {
     const opName = (op as any).name || op.id;
     this.addlog({
       opId: op.id,
       group: this.currentGroup ?? '',
       type: 'info',
-      message: `Operation Started: ${opName}`,
+      message: `Operation ${started?.resumed ? 'Resumed' : 'Started'}: ${opName}`,
       timestamp: Date.now(),
     });
 
     this.operationStatus.set(op.id, OperationProgressStatuses.RUNNING);
 
+    const recordedStart = started?.resumed
+      ? this.repository.getOpState(this.job, index)?.startTime
+      : undefined;
+
     this.repository.updateOpState(this.job, index, {
       status: 'running',
-      startTime: Date.now(),
+      startTime: recordedStart || Date.now(),
       endTime: null,
       exitCode: null,
     });

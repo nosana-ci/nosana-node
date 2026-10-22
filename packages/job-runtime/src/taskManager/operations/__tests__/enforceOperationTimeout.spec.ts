@@ -106,4 +106,30 @@ describe('enforceOperationTimeout', () => {
     vi.advanceTimersByTime(1);
     expect(onTimeout).toHaveBeenCalledTimes(1);
   });
+
+  it('counts what a container found running has run already', () => {
+    const emitter = new EventEmitter();
+    const onTimeout = vi.fn();
+
+    enforceOperationTimeout(emitter, 10, onTimeout);
+    // A sidecar that restarted found the container 7 s into its 10 s.
+    emitter.emit('container:started', { startedAt: Date.now() - 7_000 });
+
+    vi.advanceTimersByTime(2_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires at once for a container found past its timeout', () => {
+    const emitter = new EventEmitter();
+    const onTimeout = vi.fn();
+
+    enforceOperationTimeout(emitter, 10, onTimeout);
+    emitter.emit('container:started', { startedAt: Date.now() - 20_000 });
+
+    vi.advanceTimersByTime(0);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
 });

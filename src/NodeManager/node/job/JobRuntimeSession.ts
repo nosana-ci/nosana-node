@@ -118,12 +118,7 @@ export class JobRuntimeSession {
       writeJsonAtomic(path.join(this.dir, JOB_RUNTIME_FILES.seed), seed);
 
       await this.host.listen();
-      await provider.startJobRuntime(
-        this.options.jobAddress,
-        this.dir,
-        inline ? 'inline' : 'onchain',
-        this.options.console,
-      );
+      await this.startSidecar();
     } catch (error) {
       await this.remove();
       throw error;
@@ -136,10 +131,62 @@ export class JobRuntimeSession {
    * exited: serves its socket again, the requests it has been retrying
    * included, and waits for it as start() does. Its seed and what it wrote
    * since are where it left them.
+   *
+   * With `renew`, a sidecar still running on an older job runtime image than
+   * the node's (the node was updated mid-job) is replaced by one on the
+   * node's, which takes the job up from the data volume they share and the
+   * operations' containers, which run on. The replacement failing is logged
+   * and the job followed as it is: a sidecar that runs is not given up on.
    */
-  async attach(): Promise<void> {
+  async attach(options: { renew?: boolean } = {}): Promise<void> {
     await this.host.listen();
+    if (options.renew) await this.renew();
     this.follow();
+  }
+
+  private async renew(): Promise<void> {
+    const { provider, jobAddress } = this.options;
+    if (!(await provider.isJobRuntimeOutdated(jobAddress))) return;
+
+    console.log(
+      `The runtime of job ${jobAddress} is on an older job runtime image; replacing it with the node's`,
+    );
+    try {
+      await this.startSidecar();
+    } catch (error) {
+      console.error(
+        `Failed to replace the runtime of job ${jobAddress}: ${describeError(error)}`,
+      );
+    }
+  }
+
+  /**
+   * Starts the job's sidecar on the job's directory and its data volume,
+   * replacing one there is. A sidecar started where one ran before takes
+   * the job up from the records the volume holds.
+   */
+  private startSidecar(): Promise<void> {
+    const { provider, jobAddress, inline } = this.options;
+    return provider.startJobRuntime(
+      jobAddress,
+      this.dir,
+      inline ? 'inline' : 'onchain',
+      this.options.console,
+    );
+  }
+
+  /**
+   * Starts the sidecar again after it went before its result: the exited
+   * container as it was, or, with the container gone (removed by hand, or
+   * by a runtime that auto-removed it), a new one on the same volume.
+   */
+  private async startAgain(): Promise<void> {
+    const { provider, jobAddress } = this.options;
+    if (await provider.hasJobRuntime(jobAddress)) {
+      await provider.restartJobRuntime(jobAddress);
+    } else {
+      await this.startSidecar();
+    }
   }
 
   /** Asks the sidecar to stop the job; it exits once its result is written. */
@@ -215,8 +262,10 @@ export class JobRuntimeSession {
 
   /**
    * Waits for the sidecar to exit with its result. One that exits without
-   * it (a crash, the runtime restarting) is started again, and resumes the
-   * job from its data volume; one that keeps doing so is given up on.
+   * it (a crash, the runtime restarting) is started again, and one that is
+   * gone without it (removed from under the node) is started anew; either
+   * takes the job up from its data volume. One that keeps going is given up
+   * on. Only this session removing the sidecar makes it gone for good.
    */
   private async waitForExit(): Promise<JobRuntimeStatus | undefined> {
     const { provider, jobAddress } = this.options;
@@ -226,20 +275,21 @@ export class JobRuntimeSession {
       const status = this.status;
       if (
         this.removing ||
-        !exit ||
         status?.result ||
-        exit.exitCode === 0 ||
+        exit?.exitCode === 0 ||
         restarts >= MAX_RUNTIME_RESTARTS
       ) {
         return status;
       }
 
       console.error(
-        `The runtime of job ${jobAddress} exited (${exit.exitCode}) before its result; starting it again`,
+        exit
+          ? `The runtime of job ${jobAddress} exited (${exit.exitCode}) before its result; starting it again`
+          : `The runtime of job ${jobAddress} is gone before its result; starting another`,
       );
       await new Promise((resolve) => setTimeout(resolve, RUNTIME_RESTART_DELAY_MS));
       if (this.removing) return this.status;
-      await provider.restartJobRuntime(jobAddress).catch((error) =>
+      await this.startAgain().catch((error) =>
         console.error(`Failed to start the runtime of job ${jobAddress} again: ${describeError(error)}`),
       );
     }

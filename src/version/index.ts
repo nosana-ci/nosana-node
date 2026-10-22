@@ -1,28 +1,85 @@
 import chalk from 'chalk';
 
 import { pkg } from '../static/index.js';
-import { requestExit } from '../exitCodes.js';
+import { requestExit, requestInstall } from '../exitCodes.js';
 import { fetchDistTags } from './registry.js';
 
-function requiresNewVersion(required: string, current: string): boolean {
-  return parseInt(required) > parseInt(current);
+/** Major, then minor, then patch; a `-rc` suffix does not count. */
+function isNewer(candidate: string, current: string): boolean {
+  const parts = (version: string) =>
+    version.split('.').map((part) => parseInt(part));
+  const [major, minor, patch] = parts(candidate);
+  const [currentMajor, currentMinor, currentPatch] = parts(current);
+  if (major !== currentMajor) return major > currentMajor;
+  if (minor !== currentMinor) return minor > currentMinor;
+  return patch > currentPatch;
 }
 
-function exitCleanly(
-  currentVersion: string,
-  latestVersion: string,
+/**
+ * The version on this node's release channel (`next` for a release
+ * candidate, `latest` otherwise) when it is newer than the one running;
+ * undefined otherwise, and for a dev build. A registry that cannot be read
+ * is logged and counts as no newer version.
+ */
+export async function newerVersion(): Promise<string | undefined> {
+  if (pkg.version.startsWith('0.0.0')) {
+    console.warn(chalk.yellow('Running in dev mode, skipping version check'));
+    return undefined;
+  }
+
+  try {
+    const distTags = await fetchDistTags(pkg.name);
+    const distTag = pkg.version.includes('-rc') ? 'next' : 'latest';
+    const registryLatestVersion = distTags?.[distTag];
+
+    if (!registryLatestVersion || typeof registryLatestVersion !== 'string') {
+      throw new Error('Could not retrieve valid package information from npm');
+    }
+
+    return isNewer(registryLatestVersion, pkg.version)
+      ? registryLatestVersion
+      : undefined;
+  } catch (error: any) {
+    console.log(
+      `${chalk.red(
+        "Failed to fetch CLI's minimum required version.",
+      )}\n${error}`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * Leaves for `version`: has the wrapper install it beside this node first,
+ * where the wrapper does that, so the exit costs the node's restart alone.
+ * Resolves, the node running on, only when the wrapper would not install it
+ * (pinned, or the registry failed it); the next check asks again.
+ *
+ * @param inJobLoop the process that replaces this one stays in the job loop.
+ */
+export async function leaveForVersion(
+  version: string,
   inJobLoop: boolean,
-): Promise<never> {
+): Promise<void> {
   console.log(
     chalk.red(
-      `You are currently running Nosana CLI version ${currentVersion}. Version ${latestVersion} has been released, please update your CLI to the latest version using npm install ${pkg.name}.`,
+      `You are currently running Nosana CLI version ${pkg.version}. Version ${version} has been released, please update your CLI to the latest version using npm install ${pkg.name}.`,
     ),
   );
-  return requestExit({
-    type: 'update',
-    inJobLoop,
-    requestedVersion: latestVersion,
-  });
+
+  const installed = await requestInstall(version);
+  if (installed && !installed.ok) {
+    console.log(
+      chalk.yellow(
+        `Version ${version} could not be installed${
+          installed.error ? `: ${installed.error}` : ''
+        }; carrying on with ${pkg.version}.`,
+      ),
+    );
+    return;
+  }
+
+  await requestExit({ type: 'update', inJobLoop, requestedVersion: version });
 }
 
 /** @param inJobLoop the process that replaces this one stays in the job loop. */
@@ -40,49 +97,6 @@ export async function validateCLIVersion(inJobLoop = false) {
     return;
   }
 
-  try {
-    const [current_major, current_minor, current_patch] =
-      pkg.version.split('.');
-    if (
-      parseInt(current_major) === 0 &&
-      parseInt(current_minor) === 0 &&
-      parseInt(current_patch) === 0
-    ) {
-      console.warn(chalk.yellow('Running in dev mode, skipping version check'));
-      return;
-    }
-
-    const distTags = await fetchDistTags(pkg.name);
-    const distTag = pkg.version.includes('-rc') ? 'next' : 'latest';
-    const registryLatestVersion = distTags?.[distTag];
-
-    if (!registryLatestVersion || typeof registryLatestVersion !== 'string') {
-      throw new Error('Could not retrieve valid package information from npm');
-    }
-
-    const [required_major, required_minor, required_patch] =
-      registryLatestVersion.split('.');
-
-    if (parseInt(required_major) === parseInt(current_major)) {
-      if (parseInt(required_minor) === parseInt(current_minor)) {
-        if (requiresNewVersion(required_patch, current_patch)) {
-          await exitCleanly(pkg.version, registryLatestVersion, inJobLoop);
-        }
-      } else {
-        if (requiresNewVersion(required_minor, current_minor)) {
-          await exitCleanly(pkg.version, registryLatestVersion, inJobLoop);
-        }
-      }
-    } else {
-      if (requiresNewVersion(required_major, current_major)) {
-        await exitCleanly(pkg.version, registryLatestVersion, inJobLoop);
-      }
-    }
-  } catch (error: any) {
-    console.log(
-      `${chalk.red(
-        "Failed to fetch CLI's minimum required version.",
-      )}\n${error}`,
-    );
-  }
+  const version = await newerVersion();
+  if (version) await leaveForVersion(version, inJobLoop);
 }

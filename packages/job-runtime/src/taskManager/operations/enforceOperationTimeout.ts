@@ -12,6 +12,10 @@ import type { EventEmitter } from 'events';
  * the operation settles (`exit`/`error`) or is torn down (`end`), so a normally
  * completing op never triggers it.
  *
+ * A container a restarted sidecar found running comes with its `startedAt`,
+ * and what it has run already counts: the clock started with the container,
+ * not with this sidecar.
+ *
  * The unit is seconds, matching the on-chain `job.timeout` convention.
  *
  * A missing, zero, or negative timeout disables enforcement (no-op).
@@ -32,13 +36,19 @@ export function enforceOperationTimeout(
     }
   };
 
-  emitter.on('container:started', () => {
+  emitter.on('container:started', (started?: { startedAt?: number }) => {
     // Defensive: clear first so an unexpected duplicate can't stack timers.
     clear();
-    handle = setTimeout(() => {
-      handle = undefined;
-      onTimeout();
-    }, timeoutSeconds * 1000);
+    const elapsedMs = started?.startedAt
+      ? Math.max(Date.now() - started.startedAt, 0)
+      : 0;
+    handle = setTimeout(
+      () => {
+        handle = undefined;
+        onTimeout();
+      },
+      Math.max(timeoutSeconds * 1000 - elapsedMs, 0),
+    );
   });
 
   emitter.on('exit', clear);

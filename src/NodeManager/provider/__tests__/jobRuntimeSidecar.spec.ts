@@ -80,6 +80,9 @@ describe('Provider job runtime sidecar', () => {
       doesContainerExist: vi.fn().mockResolvedValue(true),
       deleteVolume: vi.fn().mockResolvedValue(undefined),
       getContainer: vi.fn(() => sidecar),
+      getImage: vi.fn(async () => ({
+        inspect: async () => ({ Id: 'sha256:current' }),
+      })),
     };
     sidecar = {
       inspect: (...args: unknown[]) => inspectSidecar(...args),
@@ -95,6 +98,40 @@ describe('Provider job runtime sidecar', () => {
     };
     repository = { getNodeInfo: () => ({ gpus: { devices: gpus } }) };
     provider = new Provider(orchestration, repository, resourceManager);
+  });
+
+  describe('isJobRuntimeOutdated', () => {
+    const sidecarOn = (image: string, running = true) =>
+      inspectSidecar.mockResolvedValue({ State: { Running: running }, Image: image });
+
+    it('is so for a running sidecar on another image than the configured one, as pulled', async () => {
+      sidecarOn('sha256:previous');
+
+      expect(await provider.isJobRuntimeOutdated(TEST_JOB)).toBe(true);
+      expect(orchestration.getImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
+    });
+
+    it('is not for a sidecar on the configured image', async () => {
+      sidecarOn('sha256:current');
+
+      expect(await provider.isJobRuntimeOutdated(TEST_JOB)).toBe(false);
+    });
+
+    it('is not for a sidecar that exited: it is finished from what it wrote', async () => {
+      sidecarOn('sha256:previous', false);
+
+      expect(await provider.isJobRuntimeOutdated(TEST_JOB)).toBe(false);
+    });
+
+    it('is not when the configured image is not there, or the sidecar cannot be read', async () => {
+      sidecarOn('sha256:previous');
+      orchestration.getImage.mockRejectedValue(runtimeError(404, 'no such image'));
+      expect(await provider.isJobRuntimeOutdated(TEST_JOB)).toBe(false);
+
+      orchestration.getImage.mockResolvedValue({ inspect: async () => ({ Id: 'sha256:current' }) });
+      inspectSidecar.mockRejectedValue(runtimeError(500, 'daemon starting'));
+      expect(await provider.isJobRuntimeOutdated(TEST_JOB)).toBe(false);
+    });
   });
 
   describe('startJobRuntime', () => {

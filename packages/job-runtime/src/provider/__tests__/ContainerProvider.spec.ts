@@ -99,6 +99,7 @@ describe('ContainerProvider', () => {
     };
 
     mockFlows = {
+      getOpState: vi.fn().mockReturnValue(undefined),
       updateflowStateSecret: vi.fn(),
       getFlowSecret: vi.fn().mockReturnValue({}),
       updateOpStateExitCode: vi.fn(),
@@ -622,6 +623,176 @@ describe('ContainerProvider', () => {
         ]);
         expect(sidecarCall[1].env.SSH_GATEWAY_ENABLED).toBe('1');
         expect(mockFlows.updateflowStateSecret).toHaveBeenCalled();
+      });
+    });
+
+    describe('when the sidecar before this one left the operation’s containers', () => {
+      const OP_CONTAINER = `${TEST_FLOW_ID}-0`;
+      const STARTED = '2026-10-22T10:00:00.000Z';
+      let opContainer: any;
+      let frpcContainer: any;
+
+      /** What `getContainerByName` finds, by name. */
+      const left = (containers: Record<string, any>) =>
+        mockContainerOrchestration.getContainerByName.mockImplementation(
+          async (name: string) => containers[name],
+        );
+
+      const runOperation = async (
+        emitter = new EventEmitter(),
+        op = baseOp,
+        flow = baseFlow,
+      ) => {
+        await provider.taskManagerContainerRunOperation(
+          flow,
+          op,
+          new AbortController(),
+          emitter,
+        );
+      };
+
+      beforeEach(() => {
+        (isOpExposed as any).mockReturnValue(false);
+        (getExposePorts as any).mockReturnValue([]);
+        opContainer = {
+          id: 'left-running',
+          logs: vi.fn().mockImplementation(async () => Readable.from([])),
+          wait: vi.fn().mockResolvedValue(undefined),
+          inspect: vi.fn().mockResolvedValue({
+            State: { Status: 'running', Running: true, StartedAt: STARTED, ExitCode: 0 },
+            NetworkSettings: { Networks: { NOSANA_GATEWAY: { IPAddress: '10.0.0.9' } } },
+          }),
+        };
+        frpcContainer = { id: 'left-frpc' };
+      });
+
+      it('follows the running container on instead of starting the operation again', async () => {
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+        const emitter = new EventEmitter();
+        const events: unknown[] = [];
+        for (const event of ['start', 'container:started', 'updateOpState', 'setContainerInternalIp', 'exit']) {
+          emitter.on(event, (payload) => events.push([event, payload]));
+        }
+
+        await runOperation(emitter);
+
+        expect(mockContainerOrchestration.runFlowContainer).not.toHaveBeenCalled();
+        expect(mockContainerOrchestration.stopAndDeleteContainer).not.toHaveBeenCalled();
+        expect(mockContainerOrchestration.createNetwork).not.toHaveBeenCalled();
+        expect(mockResources.pullImage).not.toHaveBeenCalled();
+        expect(events).toEqual([
+          ['start', { resumed: true }],
+          ['container:started', { startedAt: Date.parse(STARTED) }],
+          ['updateOpState', { providerId: 'left-running' }],
+          ['setContainerInternalIp', '10.0.0.9'],
+          ['exit', { exitCode: 0 }],
+        ]);
+      });
+
+      it('takes the logs up after the last one recorded', async () => {
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+        const lastRecorded = '2026-10-22T10:05:00.500Z';
+        mockFlows.getOpState.mockReturnValue({
+          logs: [
+            { log: 'first', type: 'stdout', timestamp: STARTED },
+            { log: 'last', type: 'stdout', timestamp: lastRecorded },
+          ],
+        });
+
+        await runOperation();
+
+        expect(mockFlows.getOpState).toHaveBeenCalledWith(TEST_FLOW_ID, 0);
+        expect(opContainer.logs).toHaveBeenCalledWith(
+          expect.objectContaining({
+            since: Math.floor(Date.parse(lastRecorded) / 1000) + 1,
+          }),
+        );
+      });
+
+      it('takes the exit of a container that exited meanwhile', async () => {
+        opContainer.inspect.mockResolvedValue({
+          State: { Status: 'exited', Running: false, StartedAt: STARTED, ExitCode: 3 },
+        });
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+        const emitter = new EventEmitter();
+        const exit = vi.fn();
+        emitter.on('exit', exit);
+
+        await runOperation(emitter);
+
+        expect(mockContainerOrchestration.runFlowContainer).not.toHaveBeenCalled();
+        expect(exit).toHaveBeenCalledWith({ exitCode: 3 });
+      });
+
+      it('runs the operation again when its container was created but never started', async () => {
+        opContainer.inspect.mockResolvedValue({
+          State: { Status: 'created', Running: false, ExitCode: 0 },
+        });
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+        mockContainerOrchestration.doesContainerExist.mockImplementation(
+          async (name: string) => name !== `bridge-${OP_CONTAINER}`,
+        );
+        const emitter = new EventEmitter();
+        const start = vi.fn();
+        emitter.on('start', start);
+
+        await runOperation(emitter);
+
+        expect(start).toHaveBeenCalledWith({ resumed: false });
+        expect(mockContainerOrchestration.stopAndDeleteContainer.mock.calls.map(([name]: [string]) => name))
+          .toEqual([OP_CONTAINER, `frpc-${OP_CONTAINER}`]);
+        expect(mockContainerOrchestration.runFlowContainer).toHaveBeenCalledWith(
+          TEST_OP_CONTAINER_IMAGE,
+          expect.anything(),
+        );
+      });
+
+      it('runs the operation again when the frpc beside its container is gone', async () => {
+        left({ [OP_CONTAINER]: opContainer });
+        mockContainerOrchestration.doesContainerExist.mockImplementation(
+          async (name: string) => name === OP_CONTAINER,
+        );
+
+        await runOperation();
+
+        expect(mockContainerOrchestration.stopAndDeleteContainer).toHaveBeenCalledWith(OP_CONTAINER);
+        expect(mockContainerOrchestration.runFlowContainer).toHaveBeenCalledTimes(2);
+      });
+
+      it('follows a SEV-SNP operation on with its bridge, and runs it again without one', async () => {
+        mockContainerOrchestration.teeRuntime = 'SEV-SNP';
+        const teeOp = {
+          ...baseOp,
+          args: { ...baseOp.args, trusted_execution_env: 'SEV-SNP' },
+        } as Operation<'container/run'>;
+        const teeFlow = {
+          ...baseFlow,
+          jobDefinition: { ...baseFlow.jobDefinition, ops: [teeOp] },
+        } as Flow;
+        const bridge = {
+          id: 'left-bridge',
+          inspect: vi.fn().mockResolvedValue({
+            NetworkSettings: { Networks: { NOSANA_GATEWAY: { IPAddress: '10.0.0.7' } } },
+          }),
+        };
+        left({
+          [OP_CONTAINER]: opContainer,
+          [`frpc-${OP_CONTAINER}`]: frpcContainer,
+          [`bridge-${OP_CONTAINER}`]: bridge,
+        });
+        const emitter = new EventEmitter();
+        const ip = vi.fn();
+        emitter.on('setContainerInternalIp', ip);
+
+        await runOperation(emitter, teeOp, teeFlow);
+
+        expect(mockContainerOrchestration.runFlowContainer).not.toHaveBeenCalled();
+        expect(ip).toHaveBeenCalledWith('10.0.0.7');
+
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+        await runOperation(new EventEmitter(), teeOp, teeFlow);
+
+        expect(mockContainerOrchestration.runFlowContainer).toHaveBeenCalledWith('busybox', expect.anything());
       });
     });
   });
