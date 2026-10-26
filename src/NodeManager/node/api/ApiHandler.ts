@@ -1,8 +1,7 @@
 import cors from 'cors';
 import WebSocket from 'ws';
 import { Server } from 'http';
-import { Client as SDK } from '@nosana/sdk';
-import { PublicKey } from '@solana/web3.js';
+import type { Address } from '@nosana/kit';
 import express, { Express, NextFunction, Request, Response } from 'express';
 
 import ApiEventEmitter from './ApiEventEmitter.js';
@@ -10,46 +9,28 @@ import { configs } from '../../configs/configs.js';
 import { sleep } from '../../utils/utils.js';
 import { NodeAPIRequest } from './types/index.js';
 import { stateStreaming } from '../../monitoring/streaming/StateStreamer.js';
-import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { Provider } from '../../provider/Provider.js';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 
-import {
-  verifyJobOwnerSignatureMiddleware,
-  verifyWSJobOwnerSignatureMiddleware,
-} from './middlewares/index.js';
+import { verifyWSJobOwnerSignatureMiddleware } from './middlewares/index.js';
 
 import {
   getNodeInfoRoute,
-  getJobResultsRoute,
-  getServiceUrlRoute,
-  postJobDefinitionRoute,
-  postServiceStopRoute,
   wssLogRoute,
   wssStatusRoute,
-  wssTerminalRoute,
-  getCurrentGroupStatusHandler,
-  getGroupStatusHandler,
-  getOperationsStatusHandler,
-  getOperationStatusHandler,
-  restartGroupOperationHandler,
-  restartOperationHandler,
-  stopGroupOperationHandler,
-  stopOperationHandler,
-  wssTaskManagerLogRoute,
-  getJobDefinitionRoute,
-  getJobInfoRoute,
-  getJobStatsRoute,
-  getJobStatsStreamRoute,
-  postSshAuthorizeRoute,
-  getSshKeysRoute,
-  deleteSshKeyRoute,
 } from './routes/index.js';
 import { requestExit } from '../../../exitCodes.js';
 import type NodeManager from '../../index.js';
 import { NodeAlreadyActiveError } from '../../errors/NodeAlreadyActiveError.js';
 import { reportError } from '../../monitoring/reportError.js';
-import { TaskManagerRegistry } from '../task/TaskManagerRegistry.js';
+import { JobRegistry } from '../job/JobRegistry.js';
+import {
+  JOB_RUNTIME_WS_PATHS,
+  jobRuntimeHttpProxy,
+  pipeToJobRuntime,
+  type JobRuntimeLocator,
+} from './jobRuntimeProxy.js';
 
 /** Rebuilds to fail before the process is replaced. */
 const MAX_PROXY_RESTART_FAILURES = 3;
@@ -60,11 +41,13 @@ const API_CHECK_TIMEOUT_MS = 10 * 1000;
 const API_TEST_TIMEOUT_MS = 60 * 1000;
 
 const API_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+/** How long a claimed job's streams wait for its runtime to start. */
+const JOB_RUNTIME_STARTUP_WAIT_MS = 30 * 1000;
 const API_CHECK_MIN_GAP_MS = 30 * 1000;
 
 export class ApiHandler {
   private api: Express;
-  private address: PublicKey;
   private server: Server | null = null;
   private wss: WebSocket.Server | null = null; // WebSocket server
   private eventEmitter = ApiEventEmitter.getInstance();
@@ -78,12 +61,14 @@ export class ApiHandler {
   public nodeManager?: NodeManager;
 
   constructor(
-    private sdk: SDK,
+    /** The node's address: its API's tunnel name, and what `/` answers. */
+    private address: Address,
     private repository: NodeRepository,
     private provider: Provider,
     private port: number,
+    /** Where a running job's runtime serves its job API (see jobRuntimeProxy). */
+    private locateJobRuntime: JobRuntimeLocator,
   ) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
     this.api = express();
     this.api.use(cors());
     this.registerRoutes();
@@ -170,12 +155,11 @@ export class ApiHandler {
 
     this.wss.on('connection', (ws) => {
       let keepAliveInterval: NodeJS.Timeout;
-      let terminalActive = false;
+      let handedOver = false;
       ws.on('message', async (message) => {
-        // Once a terminal session has taken over the socket, the terminal
-        // route owns all subsequent frames (stdin/resize), so skip the generic
-        // JSON dispatch for them.
-        if (terminalActive) return;
+        // A job runtime the socket went to owns all its later frames (a
+        // terminal's stdin among them).
+        if (handedOver) return;
 
         try {
           const { path, header, body } = JSON.parse(message.toString());
@@ -183,6 +167,21 @@ export class ApiHandler {
           keepAliveInterval = setInterval(() => {
             ws.ping();
           }, 30000);
+
+          // A running job's streams and terminal are its runtime's.
+          if (JOB_RUNTIME_WS_PATHS.has(path) && typeof body?.jobAddress === 'string') {
+            handedOver = true;
+            const early: WebSocket.Data[] = [message];
+            const hold = (data: WebSocket.Data) => early.push(data);
+            ws.on('message', hold);
+            const target = await this.awaitJobRuntime(ws, body.jobAddress);
+            ws.off('message', hold);
+            if (target) {
+              pipeToJobRuntime(ws, target, body.jobAddress, early);
+              return;
+            }
+            handedOver = false;
+          }
 
           switch (path) {
             case '/log':
@@ -194,12 +193,9 @@ export class ApiHandler {
               );
               break;
             case '/flog':
-              await verifyWSJobOwnerSignatureMiddleware(
-                ws,
-                header,
-                body,
-                wssTaskManagerLogRoute,
-              );
+            case '/terminal':
+              // A job's container logs and terminal are its runtime's.
+              ws.close(1008, 'This node is not running that job');
               break;
             case '/status':
               await verifyWSJobOwnerSignatureMiddleware(
@@ -208,10 +204,6 @@ export class ApiHandler {
                 body,
                 wssStatusRoute,
               );
-              break;
-            case '/terminal':
-              terminalActive = true;
-              await wssTerminalRoute(ws, this.provider, this.address, body);
               break;
             default:
               ws.close(3003, 'Invalid Path');
@@ -230,6 +222,31 @@ export class ApiHandler {
         stateStreaming(this.address.toString()).unsubscribe(ws);
       });
     });
+  }
+
+  /**
+   * Where the job's runtime is, waiting out one that is still starting. A
+   * client may subscribe the moment the run is onchain, before the node has
+   * started the job's runtime; for a job this node has claimed the socket is
+   * kept open that long rather than refused.
+   */
+  private async awaitJobRuntime(
+    ws: WebSocket,
+    jobAddress: string,
+  ): Promise<string | undefined> {
+    const deadline = Date.now() + JOB_RUNTIME_STARTUP_WAIT_MS;
+    for (;;) {
+      const target = await this.locateJobRuntime(jobAddress).catch(() => undefined);
+      if (target) return target;
+      if (
+        !JobRegistry.getInstance().has(jobAddress) ||
+        Date.now() >= deadline ||
+        ws.readyState !== WebSocket.OPEN
+      ) {
+        return undefined;
+      }
+      await sleep(0.25);
+    }
   }
 
   private startApiCheck(server: string) {
@@ -298,9 +315,9 @@ export class ApiHandler {
 
   /**
    * End the process once the proxy counts as lost, so a fresh one can build it:
-   * nothing else in this process rebuilds it. A job in flight outranks that,
-   * since resuming a flow runs its operations again, and an unreachable registry
-   * is not something a new process fixes.
+   * nothing else in this process rebuilds it. A job in flight carries on in its
+   * runtime meanwhile, and the new process reattaches to it. An unreachable
+   * registry is not something a new process fixes.
    */
   private endNodeIfProxyIsLost(error: unknown): void {
     if ((error as { eventType?: string })?.eventType === 'image-pull-error') {
@@ -310,13 +327,6 @@ export class ApiHandler {
     this.failedProxyRestarts++;
 
     if (this.failedProxyRestarts < MAX_PROXY_RESTART_FAILURES) return;
-
-    if (TaskManagerRegistry.getInstance().size() > 0) {
-      console.error(
-        'The API proxy could not be rebuilt, waiting for the running job to finish.',
-      );
-      return;
-    }
 
     console.error('The API proxy could not be rebuilt, restarting the node.');
     void requestExit({
@@ -335,45 +345,22 @@ export class ApiHandler {
       next();
     });
 
+    // Before the body is parsed: it goes to the job's runtime as it came.
+    this.api.use('/job/:jobId', jobRuntimeHttpProxy(this.locateJobRuntime));
+
+    // A job the node is not running in a runtime has no job API here.
+    this.api.use('/job/:jobId', (_: Request, res: Response) => {
+      res.status(404).send('This node is not running that job');
+    });
+
     this.api.use(express.json());
-
-    this.api.use('/job/:jobId/*', verifyJobOwnerSignatureMiddleware);
-
-    this.api.post('/job/:jobId/ssh/authorize', postSshAuthorizeRoute);
-    this.api.get('/job/:jobId/ssh/keys', getSshKeysRoute);
-    this.api.delete('/job/:jobId/ssh/keys', deleteSshKeyRoute);
 
     // GET Routes
     this.api.get('/node/info', getNodeInfoRoute);
 
-    this.api.get('/', (_: Request, res: Response) => res.send(this.address));
-    this.api.get('/job/:jobId/info', getJobInfoRoute);
-    this.api.get('/job/:jobId/results', getJobResultsRoute);
-    this.api.get('/job/:jobId/job-definition', getJobDefinitionRoute);
-    this.api.get('/job/:jobId/ops', getOperationsStatusHandler);
-    this.api.get('/job/:jobId/ops/:opId', getOperationStatusHandler);
-    this.api.get('/job/:jobId/group/current', getCurrentGroupStatusHandler);
-    this.api.get('/job/:jobId/group/:group', getGroupStatusHandler);
-    this.api.get('/job/:jobId/endpoints', getServiceUrlRoute);
-    this.api.get('/job/:jobId/stats', getJobStatsRoute);
-    this.api.get('/job/:jobId/stats/stream', getJobStatsStreamRoute);
-
-    // POST Routes
-    this.api.post('/job/:jobId/job-definition', postJobDefinitionRoute);
-    this.api.post(
-      '/job/:jobId/group/:group/operation/:opId/restart',
-      restartOperationHandler,
-    );
-    this.api.post(
-      '/job/:jobId/group/:group/restart',
-      restartGroupOperationHandler,
-    );
-    this.api.post(
-      '/job/:jobId/group/:group/operation/:opId/stop',
-      stopOperationHandler,
-    );
-    this.api.post('/job/:jobId/group/:group/stop', stopGroupOperationHandler);
-    this.api.post('/job/:jobId/stop', postServiceStopRoute);
+    // As JSON, the way the address went out as a PublicKey: the API check
+    // reads it back with `response.json()`.
+    this.api.get('/', (_: Request, res: Response) => res.json(this.address));
   }
 
   private async listen(): Promise<number> {

@@ -1,7 +1,7 @@
 import createClient from 'openapi-fetch';
 
 import { paths } from './schema.js';
-import { getSDK } from '../../sdk/index.js';
+import { getKit, nodeAddress } from '../../sdk/index.js';
 import { configs } from '../../configs/configs.js';
 import { retryFetch } from '../retryFetch.js';
 import { maintenanceMiddleware } from '../maintenanceMiddleware.js';
@@ -14,8 +14,8 @@ let instance: HostManagerClient | undefined = undefined;
 
 export const hostManagerClientSelector = (): HostManagerClient => {
   if (!instance) {
-    const sdk = getSDK();
-    const address = sdk.solana.provider!.wallet.publicKey.toString();
+    const sdk = getKit();
+    const address = nodeAddress();
 
     instance = createClient<paths>({
       baseUrl: configs().hostManagerBaseUrl,

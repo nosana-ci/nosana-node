@@ -1,10 +1,16 @@
-import { Client, ContainerRunArgs, JobDefinition } from "@nosana/sdk";
+import type {
+  ContainerRun,
+  FlowState,
+  JobDefinition,
+  NosanaClient,
+} from '@nosana/kit';
+import { logEmitter } from '@nosana/common';
+import type { JobRuntimeStatus } from '@nosana/job-runtime/host';
 
-import { HostManager } from './hostManager.js';
-import TaskManager, { OperationProgressStatuses } from "../task/TaskManager.js";
+import { HostManager, type SubmitBenchmarkBody } from './hostManager.js';
 import { Provider } from "../../provider/Provider.js";
-import { NodeRepository } from "../../repository/NodeRepository.js";
-import { createLoggingProxy, logEmitter } from '../../monitoring/proxy/loggingProxy.js';
+import { JobRuntimeSession } from '../job/JobRuntimeSession.js';
+import { nodeAddress } from '../../sdk/index.js';
 
 /**
  * Set on the container by the start script that launched it. Absent when the
@@ -12,90 +18,103 @@ import { createLoggingProxy, logEmitter } from '../../monitoring/proxy/loggingPr
  */
 export const START_SCRIPT_VERSION_ENV = 'NOSANA_START_SCRIPT_VERSION';
 
+/** An op's status once it has run, however it ended. */
+const FINISHED_OP_STATUSES = new Set(['success', 'failed', 'stopped']);
+
+/** The console's benchmark bar (see NodeLog, ConsoleLogger). */
+function emitBenchmark(
+  method: 'start' | 'progress',
+  type: 'call' | 'return',
+  payload?: { completed: number; total: number },
+): void {
+  logEmitter.emit('log', {
+    class: 'BenchmarkTaskManager',
+    method,
+    arguments: [],
+    timestamp: new Date().toISOString(),
+    type,
+    ...(payload ? { payload } : {}),
+  });
+}
+
+/**
+ * The market's admission benchmark: a definition the host manager sends,
+ * run as an inline run in a job runtime sidecar, and its whole flow state
+ * sent back. Nothing of it is published: it is the node's own hardware data.
+ */
 export class Benchmark {
   constructor(
     private benchmarkId: string,
     private jobDefinition: JobDefinition,
-    private sdk: Client,
+    private sdk: NosanaClient,
     private provider: Provider,
-    private repository: NodeRepository,
+    /** The node's data directory, where the run's directory is made. */
+    private dataDir: string,
   ) { }
 
   public async run(): Promise<void> {
-    await this.executeBenchmark();
-    await this.submitResults();
+    await this.submitResults(await this.executeBenchmark());
   }
 
-  private async executeBenchmark(): Promise<void> {
+  private async executeBenchmark(): Promise<FlowState> {
+    const node = nodeAddress();
+
     for (const op of this.jobDefinition.ops) {
       if (op.type === "container/run") {
-        (op.args as ContainerRunArgs).env = {
-          ...((op.args as ContainerRunArgs).env || {}),
-          authorization: await this.sdk.authorization.generate(
-            this.sdk.solana.provider!.wallet.publicKey.toString()
-          ),
+        (op.args as ContainerRun).env = {
+          ...((op.args as ContainerRun).env || {}),
+          authorization: await this.sdk.authorization.generate(node),
         };
       }
     }
 
-    const task = createLoggingProxy(
-      new TaskManager(
-        this.provider,
-        this.repository,
-        this.benchmarkId,
-        this.sdk.solana.wallet.publicKey.toString(),
-        this.jobDefinition,
-      ),
-      'BenchmarkTaskManager',
-    );
-
     const total = this.jobDefinition.ops.length;
-    const events = task.getEventsEmitter();
 
-    const onUpdate = () => {
-      // Defer so we read status after the FINISHED setter (which runs
-      // after the relay listener that fires this event).
-      queueMicrotask(() => {
-        const statuses = task.getOperationsStatus();
-        const completed = Object.values(statuses).filter(
-          (s) => s === OperationProgressStatuses.FINISHED,
-        ).length;
-        logEmitter.emit('log', {
-          class: 'BenchmarkTaskManager',
-          method: 'progress',
-          arguments: [],
-          timestamp: new Date().toISOString(),
-          type: 'call',
-          payload: { completed, total },
-        });
-      });
-    };
+    const session = new JobRuntimeSession({
+      sdk: this.sdk,
+      provider: this.provider,
+      dataDir: this.dataDir,
+      jobAddress: this.benchmarkId,
+      project: node,
+      inline: this.jobDefinition,
+      onStatus: (status: JobRuntimeStatus) =>
+        emitBenchmark('progress', 'call', {
+          completed: status.opStates.filter((op) =>
+            FINISHED_OP_STATUSES.has(op.status ?? ''),
+          ).length,
+          total,
+        }),
+    });
 
-    events.on('flow:updated', onUpdate);
-
+    emitBenchmark('start', 'call');
     try {
-      task.bootstrap();
-      await task.start();
-    } catch (error) {
-      console.error('Error executing benchmark:', error);
+      await session.start();
+      const result = (await session.done)?.result;
+      if (!result?.state) {
+        throw new Error(
+          `Benchmark ${this.benchmarkId} ended without results${result?.error ? `: ${result.error}` : ''}`,
+        );
+      }
+      return result.state;
     } finally {
-      events.off('flow:updated', onUpdate);
+      emitBenchmark('start', 'return');
+      await session.remove();
     }
   }
 
-  private async submitResults(): Promise<void> {
-    const flowResults = this.repository.getFlow(this.benchmarkId);
-    if (!flowResults) throw new Error(`Cannot find results for flow with id ${this.benchmarkId}`);
-
+  private async submitResults(state: FlowState): Promise<void> {
     if (process.env[START_SCRIPT_VERSION_ENV]) {
-      flowResults.state.errors = [
-        ...(flowResults.state.errors ?? []),
+      state.errors = [
+        ...(state.errors ?? []),
         `${START_SCRIPT_VERSION_ENV}=${process.env[START_SCRIPT_VERSION_ENV]}`,
       ];
     }
 
-    await HostManager.submitBenchmarkResults(this.benchmarkId, flowResults.state);
-
-    this.repository.deleteflow(this.benchmarkId);
+    // The kit types a container's health log as possibly null, as Docker
+    // reports it; the host's schema has it as a list. The state goes as is.
+    await HostManager.submitBenchmarkResults(
+      this.benchmarkId,
+      state as SubmitBenchmarkBody,
+    );
   }
 }

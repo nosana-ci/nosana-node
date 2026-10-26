@@ -23,7 +23,7 @@
   },
   "include": [
     "src/**/*",
-    "packages/container-orchestrator/src/**/*",
+    "packages/*/src/**/*",
     "package.json",
     "src/static/*.json"
   ],
@@ -31,6 +31,6 @@
     "src/tests",
     "src/**/__mocks__/**",
     "src/**/__tests__/**",
-    "packages/container-orchestrator/src/**/__tests__/**"
+    "packages/*/src/**/__tests__/**"
   ]
 }

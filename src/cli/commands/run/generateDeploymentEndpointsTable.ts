@@ -7,12 +7,19 @@ import {
   isOperator,
   isSpreadMarker,
   ExposedPort,
-} from '@nosana/sdk';
+} from '@nosana/kit';
 
-import { generateExposeId } from '../../../NodeManager/utils/expose-util.js';
+import { deploymentExposeId, generateExposeId } from '@nosana/common';
 import { configs } from '../../../NodeManager/configs/configs.js';
 
-export function generateDeploymentEndpointsTable(jobDefinition: JobDefinition) {
+export function generateDeploymentEndpointsTable(
+  jobDefinition: JobDefinition,
+  project: string,
+) {
+  const deploymentKey = deploymentExposeId(
+    jobDefinition.deployment_id!,
+    project,
+  );
   const table = new Table({
     title: `🚀 Deployment Endpoints 🚀`,
     defaultColumnOptions: {
@@ -36,7 +43,7 @@ export function generateDeploymentEndpointsTable(jobDefinition: JobDefinition) {
           (typeof expose === 'string' && !isOperator(expose))
         ) {
           const generatedId = generateExposeId(
-            jobDefinition.deployment_id!,
+            deploymentKey,
             op.id,
             exposedPortCount > 1 ? expose : 0,
             false,
@@ -57,7 +64,7 @@ export function generateDeploymentEndpointsTable(jobDefinition: JobDefinition) {
               typeof port === 'object' ? (port as ExposedPort).port : port;
 
             const generatedId = generateExposeId(
-              jobDefinition.deployment_id!,
+              deploymentKey,
               op.id,
               exposedPortCount > 1 ? p : 0,
               false,

@@ -1,8 +1,8 @@
-import { addressCommand } from '../command';
+import { addressCommand } from '../command.js';
 
-import { getAddress } from '../action';
+import { getAddress } from '../action.js';
 
-vi.mock('../action', () => ({
+vi.mock('../action.js', () => ({
   getAddress: vi.fn(),
 }));
 

@@ -14,14 +14,14 @@ FROM node:20-bookworm-slim AS build
 WORKDIR /nosana
 COPY package.json npm-shrinkwrap.json tsconfig.json ./
 # The workspace manifests, so `npm ci` can link them.
+COPY packages/common/package.json ./packages/common/
 COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
 COPY packages/job-runtime/package.json ./packages/job-runtime/
 RUN npm ci --include=dev --ignore-scripts
 COPY scripts/rewrite-dist-imports.mjs ./scripts/
-COPY packages/container-orchestrator ./packages/container-orchestrator
-COPY packages/job-runtime ./packages/job-runtime
-# Emits both packages under dist/packages/<dir>/src, then points the bare
-# `@nosana/container-orchestrator` imports at the emitted copy.
+COPY packages ./packages
+# Emits the packages under dist/packages/<dir>/src, then points the bare
+# `@nosana/*` workspace imports at the emitted copies.
 RUN npx tsc -p packages/job-runtime/tsconfig.build.json \
   && node scripts/rewrite-dist-imports.mjs packages/job-runtime/dist
 
@@ -41,6 +41,7 @@ WORKDIR /nosana
 # The package has no dependencies of its own; it runs off the repo's
 # production dependencies.
 COPY package.json npm-shrinkwrap.json ./
+COPY packages/common/package.json ./packages/common/
 COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
 COPY packages/job-runtime/package.json ./packages/job-runtime/
 RUN npm ci --omit=dev --ignore-scripts

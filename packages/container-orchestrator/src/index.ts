@@ -15,3 +15,4 @@ export { selectContainerOrchestrationProvider } from './selectContainerOrchestra
 export { createDockerRunOptions } from './docker/createDockerRunOptions.js';
 export { createPodmanRunOptions } from './podman/utils/createPodmanRunOptions.js';
 export { liveAbortSignal } from './utils/liveAbortSignal.js';
+export { parseLogFrames } from './utils/parseBuffer.js';

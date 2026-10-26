@@ -1,19 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import { parse as parseYaml, stringify as toYaml } from 'yaml';
+import { parse as parseYaml } from 'yaml';
 
 /**
  * Converts a YAML string to a JSON-compatible object.
  */
 export function yamlToJson(yamlString: string): any {
   return parseYaml(yamlString);
-}
-
-/**
- * Converts a JSON-compatible object to a YAML string.
- */
-export function jsonToYaml(obj: any): string {
-  return toYaml(obj);
 }
 
 /**

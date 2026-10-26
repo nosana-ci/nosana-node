@@ -1,0 +1,13 @@
+/**
+ * How the node and a job's sidecar meet (`@nosana/job-runtime/host`): the
+ * contract of the job's directory and the socket the node serves in it, the
+ * sidecar's client for that socket, and the JSON file helpers both use. The
+ * sidecar itself is `src/main.ts`.
+ */
+export * from './contract.js';
+export { HostClient, HostRequestError } from './HostClient.js';
+export { readJson, writeJsonAtomic } from '../utils/files.js';
+export {
+  StopReasons,
+  type StopReason,
+} from '../taskManager/stopReasons.js';

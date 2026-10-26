@@ -1,15 +1,13 @@
-import { JobDefinition } from "@nosana/sdk";
+import type { JobDefinition } from "@nosana/kit";
 
 import { hostManagerClientSelector } from "../../clients/hostManager/index.js";
-import type { operations } from "../../clients/hostManager/schema.d.ts";
+import type { operations } from "../../clients/hostManager/schema.d.js";
 
 type RequestMarketResponse = operations["getNodesRequest-market"]["responses"][200]["content"]["application/json"];
 export type SubmitBenchmarkBody = operations["postBenchmarksByIdSubmit-results"]["requestBody"]["content"]["application/json"];
-type GetNodeResponse = operations["getNodesById"]["responses"][200]["content"]["application/json"];
 export type NodeMetricsResponse = operations["getNodesByIdMetrics"]["responses"][200]["content"]["application/json"];
 type RequiredResourcesResponse = operations["getMarketsByIdRequired-resources"]["responses"][200]["content"]["application/json"];
 type HeartbeatResponse = operations["postNodesHeartbeat"]["responses"][200]["content"]["application/json"];
-type RpcResponse = operations["getRpc"]["responses"][200]["content"]["application/json"];
 type ErrorReportBody = operations["postErrorsReport"]["requestBody"]["content"]["application/json"];
 type SubmitAccessKeyTxResponse = operations["postNodesAccess-keySubmit"]["responses"][200]["content"]["application/json"];
 
@@ -111,21 +109,6 @@ export class HostManager {
 
     if (error || !data) {
       throw new Error(`Error submitting access key transaction: ${JSON.stringify(error)}`);
-    }
-
-    return data;
-  }
-
-  public static async getNode(address: string): Promise<GetNodeResponse | null> {
-    const { data, error, response } = await hostManagerClientSelector().GET("/nodes/{id}", {
-      params: { path: { id: address } },
-    });
-
-    if (error || !data) {
-      if ((response as any)?.status === 404 || (response as any)?.status === 'NotFound') {
-        return null;
-      }
-      throw new Error(`Error getting node: ${JSON.stringify(error)}`);
     }
 
     return data;

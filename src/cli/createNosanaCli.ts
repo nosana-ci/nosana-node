@@ -31,20 +31,11 @@ export const createNosanaCLI = (version: string) =>
       const opts = actionCommand.optsWithGlobals();
       NodeConfigsSingleton.getInstance(opts);
       IpfsClientSingleton.set();
-      let market = opts.market;
       if (opts.network || opts.wallet) {
-        await setSDK(
-          opts.network,
-          opts.rpc,
-          market,
-          opts.wallet,
-          actionCommand.opts(),
-        );
+        await setSDK(opts.network, opts.rpc, opts.wallet, actionCommand.opts());
       }
 
-      const isNodeRun = command.args[0] === 'node' && command.args[1] === 'run';
-
-      configs({ ...opts, isNodeRun });
+      configs(opts);
     })
     .addOption(
       new Option('--log <logLevel>', 'Log level')

@@ -1,10 +1,8 @@
 import chalk from 'chalk';
-import { logEmitter, LogEntry } from '../proxy/loggingProxy.js';
+import { logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
-import type { LogType } from '../../node/task/TaskManager.js';
-import { TaskManagerRegistry } from '../../node/task/TaskManagerRegistry.js';
-import { Job } from '@nosana/sdk';
+import type { Job, Run } from '@nosana/kit';
 
 export interface LogObserver {
   isNodeObserver(): boolean;
@@ -42,6 +40,12 @@ class NodeLog {
   private shared: { [key: string]: string | boolean | number } = {};
   private job: string | undefined;
   private expiry: number | undefined;
+  /**
+   * When the job's run started onchain (ms), which the running-job bar counts
+   * from: a node that took a job over after a restart shows how long it has
+   * really run.
+   */
+  private startedAt: number | undefined;
 
   constructor() {
     logEmitter.on('log', (data) => this.process(data));
@@ -65,26 +69,17 @@ class NodeLog {
     this.notifyObservers(log);
   }
 
-  private addFlog(
-    type: LogType,
-    timestamp: number,
-    message: string | { type: string; payload?: unknown },
-  ) {
-    if (!this.job) return;
-
-    const task = TaskManagerRegistry.getInstance().get(this.job);
-    if (task) {
-      task.addlog({
-        opId: 'system',
-        group: 'system',
-        type,
-        timestamp,
-        message,
-      });
-    }
-  }
-
   private process(data: LogEntry) {
+    // The job's phases (pulls, resource downloads, containers) read the same
+    // here as in the job runtime sidecar, which also writes their lines into
+    // the job's own log from what the node streams it.
+    const translated = translateJobPhaseLog(data);
+    if (translated) {
+      for (const entry of translated.entries) {
+        this.addLog({ ...entry, job: this.job });
+      }
+    }
+
     if (data.class === 'BenchmarkTaskManager' && data.method === 'progress') {
       this.addLog({
         method: `${data.class}.${data.method}`,
@@ -96,7 +91,7 @@ class NodeLog {
       });
     }
 
-    if (data.class === 'TaskManager' || data.class === 'BenchmarkTaskManager') {
+    if (data.class === 'BenchmarkTaskManager') {
       if (data.method === 'start') {
         if (data.type === 'call') {
           this.addLog({
@@ -143,22 +138,6 @@ class NodeLog {
 
       if (data.method === 'healthy') {
         this.handleHealthy(data, provider);
-      }
-
-      if (data.method === 'pullImage') {
-        this.handlePullImage(data);
-      }
-
-      if (data.method === 'createNetwork') {
-        this.handleCreateNetwork(data);
-      }
-
-      if (data.method === 'runContainer') {
-        this.handleRunContainer(data);
-      }
-
-      if (data.method === 'runFlowContainer') {
-        this.handleRunFlowContainer(data);
       }
 
       if (data.method === 'check') {
@@ -234,14 +213,6 @@ class NodeLog {
       this.handleFlowHandler(data);
     }
 
-    if (data.class === 'JobExternalUtil') {
-      this.handleJobExternalUtil(data);
-    }
-
-    if (data.class === 'NodeRepository') {
-      this.handleNodeRepository(data);
-    }
-
     if (data.class === 'Provider') {
       this.handleProvider(data);
     }
@@ -254,145 +225,8 @@ class NodeLog {
       this.handleStakeHandler(data);
     }
 
-    if (data.class === 'MultiProgressBarReporter') {
-      if (data.method === 'start' && data.type == 'call') {
-        // log that the info of the start
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan(data.arguments[0]),
-          timestamp: Date.now(),
-          type: 'stop',
-        });
-
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'multi-process-bar-start',
-          log: '', // Remains empty, no first letter to capitalize
-          payload: {
-            optProgressBar: data.arguments[1],
-          },
-        });
-        this.addFlog('info', Date.now(), {
-          type: 'multi-process-bar-start',
-          payload: { optProgressBar: data.arguments[1] },
-        });
-      }
-
-      if (data.method === 'update' && data.type == 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'multi-process-bar-update',
-          log: '', // Remains empty
-          payload: {
-            event: data.arguments[0],
-          },
-        });
-        this.addFlog('info', Date.now(), {
-          type: 'multi-process-bar-update',
-          payload: { event: data.arguments[0] },
-        });
-      }
-
-      if (data.method === 'stop' && data.type == 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'multi-process-bar-stop',
-          log: '', // Remains empty
-        });
-        this.addFlog('info', Date.now(), { type: 'multi-process-bar-stop' });
-      }
-    }
-
-    if (data.class === 'ProgressBarReporter') {
-      if (data.method === 'start' && data.type == 'call') {
-        // log that the info of the start
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan(data.arguments[0]),
-          timestamp: Date.now(),
-          type: 'info',
-        });
-
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'process-bar-start',
-          log: '', // Remains empty
-          payload: {
-            optProgressBar: data.arguments[1],
-            total: data.arguments[2],
-            startValue: data.arguments[3],
-            payload: data.arguments[4],
-            progressBarPreset: data.arguments[5],
-          },
-        });
-        this.addFlog('info', Date.now(), {
-          type: 'process-bar-start',
-          payload: {
-            optProgressBar: data.arguments[1],
-            total: data.arguments[2],
-            startValue: data.arguments[3],
-            payload: data.arguments[4],
-            progressBarPreset: data.arguments[5],
-          },
-        });
-      }
-
-      if (data.method === 'update' && data.type == 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'process-bar-update',
-          log: '', // Remains empty
-          payload: {
-            current: data.arguments[0],
-            payload: data.arguments[1],
-          },
-        });
-        this.addFlog('info', Date.now(), {
-          type: 'process-bar-update',
-          payload: { current: data.arguments[0], payload: data.arguments[1] },
-        });
-      }
-
-      if (data.method === 'stop' && data.type == 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          timestamp: Date.now(),
-          type: 'process-bar-stop',
-          log: '', // Remains empty
-        });
-
-        // log that the info of the start
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan(data.arguments[0]),
-          timestamp: Date.now(),
-          type: 'info',
-        });
-        this.addFlog('info', Date.now(), { type: 'process-bar-stop' });
-        this.addFlog('info', Date.now(), data.arguments[0]);
-      }
-    }
-
     if (data.class === 'ExpiryHandler') {
       this.handleExpiryHandler(data);
-    }
-
-    if (data.class === 'ResourceManager') {
-      this.handleResourceManager(data);
     }
   }
 
@@ -427,80 +261,6 @@ class NodeLog {
         timestamp: Date.now(),
         type: 'error',
       });
-    }
-  }
-
-  private handleResourceManager(data: LogEntry) {
-    if (data.method === 'fetchMarketRequiredResources') {
-      if (data.type === 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan('Fetching market required resources'),
-          timestamp: Date.now(),
-          type: 'info',
-        });
-      }
-
-      if (data.type === 'return') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.green('Fetching market required resources successful'),
-          timestamp: Date.now(),
-          type: 'success',
-        });
-      }
-
-      if (data.type === 'error') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.red('Fetching market required resources failed'),
-          timestamp: Date.now(),
-          type: 'error',
-        });
-      }
-    }
-
-    if (data.method === 'getResourceVolumes') {
-      if (data.type === 'call') {
-        let urls = data.arguments[0]
-          .map((item: { url: any }) => item.url)
-          .filter((url: any) => url)
-          .join(', ');
-
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan(`Downloading resource ${urls}`),
-          timestamp: Date.now(),
-          type: 'info',
-        });
-      }
-      if (data.type === 'return') {
-        let urls = data.arguments[0]
-          .map((item: { url: any }) => item.url)
-          .filter((url: any) => url)
-          .join(', ');
-
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.green(`Downloaded resource ${urls}`),
-          timestamp: Date.now(),
-          type: 'success',
-        });
-      }
-      if (data.type === 'error') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.red(`${data.error}`),
-          timestamp: Date.now(),
-          type: 'error',
-        });
-      }
     }
   }
 
@@ -745,130 +505,6 @@ class NodeLog {
     }
   }
 
-  private handleNodeRepository(data: LogEntry) {
-    if (data.method === 'displayLog') {
-      if (data.type === 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: data.arguments[0],
-          timestamp: Date.now(),
-          type: 'log',
-        });
-      }
-    }
-  }
-
-  private handleJobExternalUtil(data: LogEntry) {
-    if (data.method === 'validate') {
-      if (data.type === 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan('Validating job definition'),
-          timestamp: Date.now(),
-          type: 'process',
-          pending: {
-            isPending: true,
-            expecting: `${data.class}.${data.method}`,
-          },
-        });
-      }
-
-      if (data.type === 'return') {
-        if (data.result) {
-          this.addLog({
-            method: `${data.class}.${data.method}`,
-            job: this.job,
-            log: chalk.green('Job definition validated successfully'),
-            timestamp: Date.now(),
-            type: 'success',
-          });
-        } else {
-          this.addLog({
-            method: `${data.class}.${data.method}`,
-            job: this.job,
-            log: chalk.red('Job definition validation failed'),
-            timestamp: Date.now(),
-            type: 'error',
-          });
-        }
-      }
-    }
-
-    if (data.method === 'resolveJobDefinition') {
-      if (data.type === 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan('Resolving job definition'),
-          timestamp: Date.now(),
-          type: 'process',
-          pending: {
-            isPending: true,
-            expecting: `${data.class}.${data.method}`,
-          },
-        });
-      }
-
-      if (data.type === 'return') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.green('Job definition retrived successfully'),
-          timestamp: Date.now(),
-          type: 'success',
-        });
-      }
-
-      if (data.type === 'error') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.red('Job definition retrival failed'),
-          timestamp: Date.now(),
-          type: 'error',
-        });
-      }
-    }
-
-    if (data.method === 'resolveResult') {
-      if (data.type === 'call') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.cyan('Resolving job results'),
-          timestamp: Date.now(),
-          type: 'process',
-          pending: {
-            isPending: true,
-            expecting: `${data.class}.${data.method}`,
-          },
-        });
-      }
-
-      if (data.type === 'return') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.green('Job results resolved successfully'),
-          timestamp: Date.now(),
-          type: 'success',
-        });
-      }
-
-      if (data.type === 'error') {
-        this.addLog({
-          method: `${data.class}.${data.method}`,
-          job: this.job,
-          log: chalk.red('Resolving job results failed'),
-          timestamp: Date.now(),
-          type: 'error',
-        });
-      }
-    }
-  }
-
   private handleHealthy(data: LogEntry, provider: string) {
     if (data.type === 'call') {
       this.addLog({
@@ -905,156 +541,6 @@ class NodeLog {
         log.type = 'error';
       }
       this.addLog(log);
-    }
-  }
-
-  private handlePullImage(data: LogEntry) {
-    if (data.type === 'call') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        log: chalk.cyan(`Pulling image ${chalk.bold(data.arguments[0])}`),
-        timestamp: Date.now(),
-        type: 'process',
-        pending: { isPending: true, expecting: `${data.class}.${data.method}` },
-      });
-      this.addFlog('info', Date.now(), `Pulling image ${data.arguments[0]}`);
-    }
-
-    if (data.type === 'return') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        timestamp: Date.now(),
-        type: !data.error ? 'success' : 'error',
-        log: !data.error
-          ? chalk.green(`Pulled image ${chalk.bold(data.arguments[0])}`)
-          : chalk.red(`Error pulling image ${chalk.bold(data.arguments[0])}`),
-      });
-      this.addFlog(
-        !data.error ? 'info' : 'error',
-        Date.now(),
-        !data.error
-          ? `Pulled image ${data.arguments[0]}`
-          : `Error pulling image ${data.arguments[0]}`,
-      );
-    }
-  }
-
-  private handleCreateNetwork(data: LogEntry) {
-    if (data.type === 'call') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        log: chalk.cyan(`Creating network ${chalk.bold(data.arguments[0])}`),
-        timestamp: Date.now(),
-        type: 'process',
-        pending: { isPending: true, expecting: `${data.class}.${data.method}` },
-      });
-      this.addFlog('info', Date.now(), `Creating network ${data.arguments[0]}`);
-    }
-
-    if (data.type === 'return') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        timestamp: Date.now(),
-        type: !data.error ? 'success' : 'error',
-        log: !data.error
-          ? chalk.green(`Created network ${chalk.bold(data.arguments[0])}`)
-          : chalk.red(
-            `Error creating network ${chalk.bold(data.arguments[0])}`,
-          ),
-      });
-      this.addFlog(
-        !data.error ? 'info' : 'error',
-        Date.now(),
-        !data.error
-          ? `Created network ${data.arguments[0]}`
-          : `Error creating network ${data.arguments[0]}`,
-      );
-    }
-  }
-
-  private handleRunContainer(data: LogEntry) {
-    if (data.type === 'call') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        log: chalk.cyan(
-          `Starting container ${chalk.bold(data.arguments[0].Image)}`,
-        ),
-        timestamp: Date.now(),
-        type: 'process',
-        pending: { isPending: true, expecting: `${data.class}.${data.method}` },
-      });
-      this.addFlog(
-        'info',
-        Date.now(),
-        `Starting container ${data.arguments[0].Image}`,
-      );
-    }
-
-    if (data.type === 'return') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        timestamp: Date.now(),
-        type: !data.error ? 'success' : 'error',
-        log: !data.error
-          ? chalk.green(
-            `Running container ${chalk.bold(data.arguments[0].Image)}`,
-          )
-          : chalk.red(
-            `Error starting container ${chalk.bold(data.arguments[0].Image)}`,
-          ),
-      });
-      this.addFlog(
-        !data.error ? 'info' : 'error',
-        Date.now(),
-        !data.error
-          ? `Running container ${data.arguments[0].Image}`
-          : `Error starting container ${data.arguments[0].Image}`,
-      );
-    }
-  }
-
-  private handleRunFlowContainer(data: LogEntry) {
-    if (data.type === 'call') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        log: chalk.cyan(`Starting container ${chalk.bold(data.arguments[0])}`),
-        timestamp: Date.now(),
-        type: 'process',
-        pending: { isPending: true, expecting: `${data.class}.${data.method}` },
-      });
-      this.addFlog(
-        'info',
-        Date.now(),
-        `Starting container ${data.arguments[0]}`,
-      );
-    }
-
-    if (data.type === 'return') {
-      this.addLog({
-        method: `${data.class}.${data.method}`,
-        job: this.job,
-        timestamp: Date.now(),
-        type: !data.error ? 'success' : 'error',
-        log: !data.error
-          ? chalk.green(`Running container ${chalk.bold(data.arguments[0])}`)
-          : chalk.red(
-            `Error starting container ${chalk.bold(data.arguments[0])}`,
-          ),
-      });
-      this.addFlog(
-        !data.error ? 'info' : 'error',
-        Date.now(),
-        !data.error
-          ? `Running container ${data.arguments[0]}`
-          : `Error starting container ${data.arguments[0]}`,
-      );
     }
   }
 
@@ -1338,6 +824,9 @@ class NodeLog {
       if (data.type === 'call') {
         const timeout = (data.arguments[2] as Job).timeout;
         this.expiry = typeof timeout === 'number' ? timeout : Number(timeout);
+        // The run account's time, in seconds.
+        const time = Number((data.arguments[1] as Run | undefined)?.time);
+        this.startedAt = Number.isFinite(time) && time > 0 ? time * 1000 : undefined;
       }
     }
 
@@ -1367,16 +856,6 @@ class NodeLog {
             expecting: `${data.class}.${data.method}`,
           },
         });
-        this.addFlog(
-          'info',
-          Date.now(),
-          `Node has found job ${data.arguments[0]}`,
-        );
-        this.addFlog(
-          'info',
-          Date.now(),
-          `Node is claiming job ${data.arguments[0]}`,
-        );
       }
 
       if (data.type === 'return') {
@@ -1389,11 +868,6 @@ class NodeLog {
           timestamp: Date.now(),
           type: 'success',
         });
-        this.addFlog(
-          'info',
-          Date.now(),
-          `Node has claimed job ${data.arguments[0]}`,
-        );
         LogMonitoringRegistry.getInstance().setLoggable(false);
       }
 
@@ -1405,11 +879,6 @@ class NodeLog {
           timestamp: Date.now(),
           type: 'error',
         });
-        this.addFlog(
-          'error',
-          Date.now(),
-          `Error claiming job ${data.arguments[0]}`,
-        );
       }
     }
 
@@ -1434,7 +903,6 @@ class NodeLog {
           timestamp: Date.now(),
           type: 'info',
         });
-        this.addFlog('info', Date.now(), `Job ${this.job} is starting`);
       }
       if (data.type === 'return') {
         this.addLog({
@@ -1444,11 +912,6 @@ class NodeLog {
           timestamp: Date.now(),
           type: 'success',
         });
-        this.addFlog(
-          'info',
-          Date.now(),
-          `Job ${this.job} started successfully`,
-        );
       }
       if (data.type === 'error') {
         this.addLog({
@@ -1458,7 +921,6 @@ class NodeLog {
           timestamp: Date.now(),
           type: 'error',
         });
-        this.addFlog('error', Date.now(), `Error starting job ${this.job}`);
       }
     }
 
@@ -1499,6 +961,32 @@ class NodeLog {
     }
 
     if (data.method === 'runWithErrorHandling') {
+      // The job's task manager runs in its runtime sidecar; this is where the
+      // node waits on it, so it is what the console shows as the job running.
+      if (data.type === 'call') {
+        this.addLog({
+          method: 'TaskManager.start',
+          job: this.job,
+          log: '',
+          timestamp: Date.now(),
+          type: 'process',
+          payload: {
+            expiry: this.expiry,
+            startedAt: this.startedAt,
+          },
+        });
+      }
+
+      if (data.type === 'return') {
+        this.addLog({
+          method: 'TaskManager.start',
+          job: this.job,
+          log: '',
+          timestamp: Date.now(),
+          type: 'success',
+        });
+      }
+
       if (data.type === 'error') {
         this.addLog({
           method: `${data.class}.${data.method}`,

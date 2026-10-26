@@ -1,4 +1,4 @@
-import { logEmitter, LogEntry } from '../proxy/loggingProxy.js';
+import { logEmitter, LogEntry } from '@nosana/common';
 import { classifyState } from './classifyState.js';
 
 export interface StateObserver {
@@ -432,40 +432,6 @@ export class NodeState {
             url: data.result,
             args: data.arguments[0],
           });
-        }
-      }
-    }
-
-    if (data.class === 'JobExternalUtil') {
-      if (data.method == 'resolveJobDefinition') {
-        if (data.type == 'call') {
-          this.addState('awaiting-job-definition', {});
-        }
-
-        if (data.type == 'error') {
-          this.addState('awaiting-job-definition-failed', {
-            error: `${data.error}`,
-          });
-        }
-
-        if (data.type == 'return') {
-          this.addState('awaiting-job-definition-success', {});
-        }
-      }
-
-      if (data.method == 'resolveResult') {
-        if (data.type == 'call') {
-          this.addState('awaiting-result-send', {});
-        }
-
-        if (data.type == 'error') {
-          this.addState('awaiting-result-send-failed', {
-            error: `${data.error}`,
-          });
-        }
-
-        if (data.type == 'return') {
-          this.addState('awaiting-result-send-success', {});
         }
       }
     }

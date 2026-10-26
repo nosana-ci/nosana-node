@@ -1,7 +1,8 @@
 import WebSocket from 'ws';
-import { PublicKey } from '@solana/web3.js';
+import { address, validate } from '@nosana/kit';
+import { getAddressEncoder } from '@solana/kit';
 
-import { getSDK } from '../../../../sdk/index.js';
+import { getKit } from '../../../../sdk/index.js';
 import { WSBody } from '../../types/index.js';
 
 export async function verifyWSJobOwnerSignatureMiddleware(
@@ -14,7 +15,7 @@ export async function verifyWSJobOwnerSignatureMiddleware(
     body: WSBody,
   ) => void,
 ) {
-  const sdk = getSDK();
+  const kit = getKit();
   const jobId = body.jobAddress;
 
   if (!jobId) {
@@ -23,7 +24,7 @@ export async function verifyWSJobOwnerSignatureMiddleware(
   }
 
   try {
-    const job = await sdk.jobs.get(jobId);
+    const job = await kit.jobs.get(address(jobId));
 
     if (!job) {
       ws.close(1008, `Could not find job with id ${jobId}`);
@@ -32,10 +33,11 @@ export async function verifyWSJobOwnerSignatureMiddleware(
 
     try {
       if (
-        sdk.authorization.validate(headers, {
-          publicKey: new PublicKey(job.project),
-          expected_message: jobId
-        })
+        validate(
+          headers,
+          new Uint8Array(getAddressEncoder().encode(job.project)),
+          { expected_message: jobId },
+        )
       ) {
         await nextFunction(ws, headers, body);
       }

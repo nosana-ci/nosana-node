@@ -1,6 +1,6 @@
-import { Client, Market } from '@nosana/sdk';
+import type { Market, NosanaClient } from '@nosana/kit';
 
-import { getSDK } from '../sdk/index.js';
+import { getKit, nodeAddress } from '../sdk/index.js';
 import { MarketHandler } from './market/marketHandler.js';
 import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
@@ -8,14 +8,12 @@ import { JobHandler } from './job/jobHandler.js';
 import { DB } from '../db/index.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { Provider } from '../provider/Provider.js';
-import { applyLoggingProxyToClass } from '../monitoring/proxy/loggingProxy.js';
-import { isNodeOnboarded } from '../utils/utils.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { ApiHandler } from './api/ApiHandler.js';
 import { NodeRepository } from '../repository/NodeRepository.js';
 import { HealthHandler } from './health/healthHandler.js';
 import { KeyHandler } from './key/keyHandler.js';
 import { ExpiryHandler } from './expiry/expiryHandler.js';
-import { GridHandler } from './grid/gridHandler.js';
 import { ResourceManager } from './resource/resourceManager.js';
 import { selectContainerOrchestrationProvider } from '@nosana/container-orchestrator';
 import { nodeOrchestrationHooks } from '../provider/orchestrationHooks.js';
@@ -27,9 +25,13 @@ import {
 } from './abort/abortControllerSelector.js';
 import { pollForRun } from './utils/poll.js';
 import { configs } from '../configs/configs.js';
-import { TaskManagerRegistry } from './task/TaskManagerRegistry.js';
 import { reportError } from '../monitoring/reportError.js';
-import { StopReason, StopReasons } from './task/TaskManager.js';
+import { updateWatcher } from '../../version/updateWatcher.js';
+import { StopReason, StopReasons } from '@nosana/job-runtime/host';
+
+/** How often, and how far apart, the run is read before startup gives up. */
+const LIVE_JOB_READ_ATTEMPTS = 3;
+const LIVE_JOB_RETRY_MS = 5_000;
 
 export class BasicNode {
   private apiHandler: ApiHandler;
@@ -40,7 +42,6 @@ export class BasicNode {
   private keyHandler: KeyHandler;
   private healthHandler: HealthHandler;
   private expiryHandler: ExpiryHandler;
-  private gridHandler: GridHandler;
   private registerHandler: RegisterHandler;
   private repository: NodeRepository;
   private resourceManager: ResourceManager;
@@ -51,11 +52,13 @@ export class BasicNode {
   /** Set by `run()` while a real job executes; the benchmark never sets it. */
   private jobRunning = false;
 
-  private sdk: Client;
+  /** The node's client on @nosana/kit. */
+  private kit: NosanaClient;
   constructor(options: { [key: string]: any }) {
-    this.sdk = getSDK();
+    this.kit = getKit();
 
-    const db = new DB(options.config).db;
+    const store = new DB(options.config);
+    const db = store.db;
     this.repository = new NodeRepository(db);
     this.containerOrchestration = selectContainerOrchestrationProvider(
       options.provider,
@@ -76,22 +79,23 @@ export class BasicNode {
     );
 
     this.apiHandler = new ApiHandler(
-      this.sdk,
+      nodeAddress(),
       this.repository,
       this.provider,
       options.port,
+      // Read when a request comes in: the job handler is made below.
+      (jobId) => this.jobHandler.jobRuntimeUrl(jobId),
     );
-    this.balanceHandler = new BalanceHandler(this.sdk);
-    this.gridHandler = new GridHandler(this.sdk, this.repository);
+    this.balanceHandler = new BalanceHandler(this.kit);
 
-    this.jobHandler = new JobHandler(this.sdk, this.provider, this.repository);
-    this.marketHandler = new MarketHandler(this.sdk, this.provider, this.repository);
-    this.runHandler = new RunHandler(this.sdk);
+    this.jobHandler = new JobHandler(this.kit, this.provider, this.repository, store.dir);
+    this.marketHandler = new MarketHandler(this.kit, this.provider, store.dir);
+    this.runHandler = new RunHandler(this.kit, this.repository);
 
-    this.keyHandler = new KeyHandler(this.sdk);
+    this.keyHandler = new KeyHandler(this.kit);
 
     this.healthHandler = new HealthHandler(
-      this.sdk,
+      this.kit,
       this.containerOrchestration,
       this.marketHandler,
       this.keyHandler,
@@ -99,7 +103,7 @@ export class BasicNode {
 
     this.registerHandler = new RegisterHandler();
 
-    this.expiryHandler = new ExpiryHandler(this.sdk);
+    this.expiryHandler = new ExpiryHandler();
 
     applyLoggingProxyToClass(this);
   }
@@ -137,7 +141,7 @@ export class BasicNode {
   }
 
   public node(): string {
-    return this.sdk.solana.provider!.wallet.publicKey.toString();
+    return nodeAddress();
   }
 
   public getSystemEnvironment(): string {
@@ -189,14 +193,47 @@ export class BasicNode {
     }
   }
 
-  async setup(market: Market): Promise<void> {
-    await this.resourceManager.resyncResourcesDB();
+  /**
+   * The job of a run this node still holds: a job whose runtime may have
+   * outlived the node's last process. Undefined when there is none. A run
+   * that can't be read is tried again a few times and then throws, as
+   * pending() would: taken for no run, it would let the node request a
+   * market, and a benchmark run next to the job.
+   */
+  async liveJob(): Promise<string | undefined> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const run = await this.runHandler.checkRun();
+        return run?.job;
+      } catch (error) {
+        if (attempt >= LIVE_JOB_READ_ATTEMPTS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, LIVE_JOB_RETRY_MS));
+      }
+    }
+  }
+
+  /**
+   * Brings the resource records in line with the host and removes what
+   * earlier jobs left. A live job's containers are spared, to take over, and
+   * its sidecar has the cache to itself until it is over.
+   */
+  async setup(liveJob?: string): Promise<void> {
+    await this.resourceManager.resyncResourcesDB(liveJob);
+    await this.provider.removeOrphanedJobContainers(liveJob).catch((error) =>
+      console.error(`Failed to remove what earlier jobs left: ${(error as Error).message}`),
+    );
+    await this.jobHandler.removeLeftoverJobs(liveJob);
+  }
+
+  async fetchMarketResources(market: Market): Promise<void> {
     await this.resourceManager.fetchMarketRequiredResources(market);
   }
 
   /**
-   * Best effort: on failure jobs run without the sidecar, so it is shown to the
-   * operator and reported off the node rather than stopping the node.
+   * Best effort: a registry that is down for a moment should not stop the
+   * node, and each sidecar start (a benchmark's, a job's) pulls the image
+   * again if it is missing, failing that run if it still cannot. So a failure
+   * is shown to the operator and reported off the node, and the node goes on.
    */
   async pullJobRuntimeImage(): Promise<void> {
     try {
@@ -204,7 +241,7 @@ export class BasicNode {
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       console.error(
-        `Failed to pull the job runtime image, jobs will run without it: ${failure.message}`,
+        `Failed to pull the job runtime image, each job will try again: ${failure.message}`,
       );
       void reportError({
         error_type: 'jobRuntimeImagePull',
@@ -221,15 +258,21 @@ export class BasicNode {
         let resolvedStatus: StopReason = StopReasons.COMPLETED;
 
         const periodicHealthcheck = async (): Promise<boolean> => {
-          const { status, error } = await this.containerOrchestration.healthy();
+          const { status } = await this.containerOrchestration.healthy();
           if (!status) {
             return false;
           }
           return true;
         };
 
-        const run = await this.runHandler.startRunMonitoring(
-          periodicHealthcheck,
+        /**
+         * The two waits of a cycle, this one and the job's below, are where
+         * the node may leave for an update: queued, its position is onchain,
+         * and running a job, the job's sidecar runs it on and the next node
+         * takes it over. The claim and the finish in between are not.
+         */
+        const run = await updateWatcher.leaveDuring(
+          this.runHandler.startRunMonitoring(periodicHealthcheck),
         );
 
         /**
@@ -243,7 +286,7 @@ export class BasicNode {
          */
         this.marketHandler.stopMarketQueueMonitoring();
 
-        const jobAddress = run.account.job.toString();
+        const jobAddress = run.job;
 
         /**
          * Claim the job by polling the job and setting it in the job handler
@@ -268,10 +311,7 @@ export class BasicNode {
              * start monitoring for the stop signal from the smart contract
              */
             this.jobHandler.accountEmitter.once('stopped', async () => {
-              const task = TaskManagerRegistry.getInstance().get(jobAddress);
-              if (task) {
-                await task.stop(StopReasons.STOPPED);
-              }
+              await this.jobHandler.stopJob(StopReasons.STOPPED);
 
               abortControllerSelector().abort('stopped');
               resolveStop(StopReasons.STOPPED);
@@ -290,16 +330,12 @@ export class BasicNode {
             this.expiryHandler.init<void>(
               run,
               job,
-              jobAddress,
               this.jobHandler.accountEmitter,
               async () => {
                 /**
-                 * we now use the abort controller to close the container operations
+                 * the job's runtime stops its operations and reports its result
                  */
-                const task = TaskManagerRegistry.getInstance().get(jobAddress);
-                if (task) {
-                  await task.stop(StopReasons.EXPIRED);
-                }
+                await this.jobHandler.stopJob(StopReasons.EXPIRED);
 
                 abortControllerSelector().abort('expired');
                 resolveStop(StopReasons.EXPIRED);
@@ -320,7 +356,9 @@ export class BasicNode {
              * Run the flow asynchronously and handle errors via a Promise.
              * This lets us run the job in the background (async) and still get an error in this main process.
              */
-            await this.jobHandler.runWithErrorHandling();
+            await updateWatcher.leaveDuring(
+              this.jobHandler.runWithErrorHandling(),
+            );
 
             /**
              * Wait for the job to expire before continuing if the setup was successful.
@@ -330,13 +368,20 @@ export class BasicNode {
             resolvedStatus = await stopReason;
             this.jobRunning = false;
           }
+        } else if (await this.jobHandler.attachExpired(job)) {
+          /**
+           * The job ran out while the node was down, and its runtime is still
+           * running it: stopped, it reports the result to submit.
+           */
+          await this.jobHandler.stopJob(StopReasons.EXPIRED);
+          resolvedStatus = StopReasons.EXPIRED;
         }
 
         if (!this.exiting) {
           /**
            * Upload the result and end the flow; also clean up flow.
            */
-          await this.jobHandler.finish(run, resolvedStatus);
+          await this.jobHandler.finish(resolvedStatus);
 
           this.jobHandler.deregister(jobAddress);
 
@@ -387,11 +432,16 @@ export class BasicNode {
     }
   }
 
-  public async monitorMarket() {
+  /**
+   * Settles when the node should start over: it is no longer queued in the
+   * market and no run came for it in time. Never settles otherwise; the job
+   * loop races it against run().
+   */
+  public async monitorMarket(): Promise<void> {
     const timeout = 30000;
     let firstMarketCheck = true;
 
-    return new Promise((reject) => {
+    return new Promise<void>((resolve) => {
       this.marketHandler.startMarketQueueMonitoring(
         (market: Market | undefined) => {
           try {
@@ -421,10 +471,8 @@ export class BasicNode {
                     err.message === 'TimedOutWaitingForRuns' &&
                     !this.runHandler.getRun()
                   ) {
-                    reject(
-                      new Error('Market Timeout Error: node exited market'),
-                    );
-                  } else {
+                    console.warn('Market timeout: the node left the market, starting over');
+                    resolve();
                   }
                 });
             } else {
@@ -438,10 +486,6 @@ export class BasicNode {
         },
       );
     });
-  }
-
-  public async maintenance() {
-    this.jobHandler.clearOldJobs();
   }
 
   public exit() {
@@ -466,10 +510,8 @@ export class BasicNode {
   }
 
   public async conclude() {
-    const run = this.runHandler.getRun();
-
-    if (run) {
-      await this.jobHandler.finish(run, StopReasons.QUIT);
+    if (this.runHandler.getRun()) {
+      await this.jobHandler.finish(StopReasons.QUIT);
     }
   }
 

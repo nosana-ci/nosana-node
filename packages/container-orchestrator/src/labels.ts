@@ -8,6 +8,8 @@ export const OP_LABEL = 'com.nosana.op';
 export const GROUP_LABEL = 'com.nosana.group';
 export const OP_INDEX_LABEL = 'com.nosana.opIndex';
 export const SERVICE_LABEL = 'com.nosana.service';
+/** The node a job runs on: what a node sweeps is only its own. */
+export const NODE_LABEL = 'com.nosana.node';
 
 /** Job and operation ids become container names and label values. */
 export function isSafeIdentifier(value: string): boolean {

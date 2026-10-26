@@ -1,7 +1,5 @@
 import createClient from "openapi-fetch";
 
-export type EnumValues<T> = T[keyof T];
-
 /**
  * Utility type to remove header requirements from OpenAPI parameters
  * This preserves the original structure but removes headers and makes undefined params optional

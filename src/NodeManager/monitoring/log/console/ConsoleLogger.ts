@@ -4,7 +4,7 @@ import { MultiBar, Presets, SingleBar } from 'cli-progress';
 
 import { log, LogObserver, NodeLogEntry } from '../NodeLog.js';
 import { convertFromBytes } from '../../../utils/convertFromBytes.js';
-import { formatTime } from '../../../utils/formatTime.js';
+import { formatTime } from '@nosana/common';
 
 export const consoleLogging = (() => {
   let instance: ConsoleLogger | null = null;
@@ -30,7 +30,6 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerLabel: string = '  RUNNING JOB  ';
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
-  private running: boolean = false;
   private shutdownAfterJob = false;
   private renderTaskManagerBar: (() => string) | undefined;
 
@@ -126,7 +125,9 @@ export class ConsoleLogger implements LogObserver {
         this.taskManagerActive = true;
         this.pending = true;
         this.expiry = log.payload?.expiry;
-        const startTime = Date.now();
+        // From the run's start onchain when known, so a job taken over after
+        // a restart shows its whole duration.
+        const startTime: number = log.payload?.startedAt ?? Date.now();
 
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
@@ -139,7 +140,7 @@ export class ConsoleLogger implements LogObserver {
           : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;
         this.renderTaskManagerBar = () => renderBar((Date.now() - startTime) / 1000);
 
-        this.spinner = ora({ text: renderBar(0), discardStdin: false }).start();
+        this.spinner = ora({ text: this.renderTaskManagerBar(), discardStdin: false }).start();
 
         this.taskManagerRunInterval = setInterval(() => {
           if (this.taskManagerActive) {
@@ -408,7 +409,6 @@ export class ConsoleLogger implements LogObserver {
       this.expecting = undefined;
       this.kill = false;
       this.benchmarking = false;
-      this.running = false;
       this.taskManagerActive = false;
       this.spinner.stop();
     }

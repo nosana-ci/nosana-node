@@ -1,61 +1,32 @@
-import BN from 'bn.js';
 import EventEmitter from 'events';
-import { Client as SDK, Run, Job } from '@nosana/sdk';
-import { ClientSubscriptionId } from '@solana/web3.js';
+import type { Job, Run } from '@nosana/kit';
 
-import ApiEventEmitter from '../api/ApiEventEmitter.js';
-import { logEmitter } from '../../monitoring/proxy/loggingProxy.js';
+import { logEmitter } from '@nosana/common';
 
 export class ExpiryHandler {
-  private jobAddress: string | undefined;
   public expiryEndTime: number = 0;
   public expiryTimer: NodeJS.Timeout | null = null;
   public warningTimer: NodeJS.Timeout | null = null;
   private onExpireCallback: (() => Promise<unknown>) | null = null;
-  private extendSubscriptionId?: ClientSubscriptionId;
 
   private resolving = false;
-
-  constructor(private sdk: SDK) {
-    ApiEventEmitter.getInstance().on('stop-job', (id: string) => {
-      if (this.jobAddress === id) {
-        this.shortenedExpiry();
-      }
-    });
-  }
-
-  public stopExtendMonitoring() {
-    if (this.extendSubscriptionId !== undefined) {
-      this.sdk.jobs.connection!.removeProgramAccountChangeListener(
-        this.extendSubscriptionId,
-      );
-      this.extendSubscriptionId = undefined;
-    }
-  }
 
   public init<T>(
     run: Run,
     job: Job,
-    jobstring: string,
     accountEmitter: EventEmitter,
     onExpireCallback: () => Promise<T>,
   ): number {
     this.resolving = false;
 
-    this.jobAddress = jobstring;
-    this.expiryEndTime = new BN(run.account.time)
-      .add(new BN(job.timeout))
-      .mul(new BN(1000))
-      .toNumber();
+    // the run's start and the job's timeout, in seconds
+    this.expiryEndTime = (Number(run.time) + Number(job.timeout)) * 1000;
 
-    accountEmitter.on('changed', ({ timeout }) => {
-      const newExpiryTime = new BN(run.account.time)
-        .add(new BN(timeout))
-        .mul(new BN(1000))
-        .toNumber();
+    accountEmitter.on('changed', ({ timeout }: Job) => {
+      const newExpiryTime = (Number(run.time) + Number(timeout)) * 1000;
 
       if (newExpiryTime != this.expiryEndTime) {
-        this.extendExpiryTime(newExpiryTime - this.expiryEndTime, timeout);
+        this.extendExpiryTime(newExpiryTime - this.expiryEndTime, Number(timeout));
       }
     });
 
@@ -73,8 +44,6 @@ export class ExpiryHandler {
     if (this.warningTimer) clearTimeout(this.warningTimer);
     this.expiryTimer = null;
     this.warningTimer = null;
-    this.jobAddress = undefined;
-    this.stopExtendMonitoring();
   }
 
   private startOrResetTimer() {
@@ -116,9 +85,7 @@ export class ExpiryHandler {
 
   public expired(run: Run, job: Job): boolean {
     const now = Date.now() / 1000;
-    const expirationTime = new BN(run.account.time)
-      .add(new BN(job.timeout))
-      .toNumber();
+    const expirationTime = Number(run.time) + Number(job.timeout);
     return expirationTime < now;
   }
 
@@ -127,10 +94,5 @@ export class ExpiryHandler {
       this.stop();
       resolve();
     });
-  }
-
-  private shortenedExpiry() {
-    this.expiryEndTime = Date.now();
-    this.startOrResetTimer(); // Restart timer with updated expiry time
   }
 }

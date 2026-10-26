@@ -1,14 +1,45 @@
-import { Run, Client as SDK } from '@nosana/sdk';
-import { ClientSubscriptionId, PublicKey } from '@solana/web3.js';
+import { JobsClient, type Address, type NosanaClient, type Run } from '@nosana/kit';
+import {
+  getBase58Decoder,
+  parseBase64RpcAccount,
+  type Base58EncodedBytes,
+  type EncodedAccount,
+} from '@solana/kit';
+
+import type { NodeRepository } from '../../repository/NodeRepository.js';
+import { watch } from '../utils/subscription.js';
+
+/** Where a run account keeps its node. */
+const RUN_NODE_OFFSET = 40n;
+
+/** A run account, as the kit's jobs.runs answers it. */
+function toRun(account: EncodedAccount): Run {
+  const { address, data } = JobsClient.decodeRunAccount(account);
+  const { discriminator: _, ...run } = data;
+  return { address, ...run, time: Number(run.time) };
+}
 
 export class RunHandler {
   private run: Run | undefined;
-  private address: PublicKey;
-  private runSubscriptionId?: ClientSubscriptionId;
+  private address: Address;
+  private runSubscription?: AbortController;
   private getRunsInterval?: NodeJS.Timeout;
 
-  constructor(private sdk: SDK) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
+  constructor(
+    private kit: NosanaClient,
+    /** Holds the last job the node submitted, whose run is not one to take. */
+    private repository: Pick<NodeRepository, 'getFinishedJob'>,
+  ) {
+    this.address = this.kit.wallet!.address;
+  }
+
+  /**
+   * A run for a job the node already submitted a result for: closed onchain,
+   * but an RPC lagging behind can still answer it, and taking it would run
+   * the job again.
+   */
+  private isFinished(run: Run): boolean {
+    return run.job === this.repository.getFinishedJob();
   }
 
   public getRun(): Run | undefined {
@@ -26,7 +57,9 @@ export class RunHandler {
   public async stopRun(): Promise<boolean> {
     if (this.run) {
       try {
-        await this.sdk.jobs.quit(this.run!);
+        await this.kit.solana.buildSignAndSend(
+          await this.kit.jobs.quit({ run: this.run.address }),
+        );
       } catch (e: any) {
         return false;
       }
@@ -35,21 +68,15 @@ export class RunHandler {
   }
 
   public async checkRun(): Promise<Run | undefined> {
-    const runs = await this.sdk.jobs.getRuns([
-      {
-        memcmp: {
-          offset: 40,
-          bytes: this.address.toString(),
-        },
-      },
-    ]);
+    const runs = await this.kit.jobs.runs({ node: this.address });
 
-    if (!runs?.length) {
+    const run = runs?.find((candidate) => !this.isFinished(candidate));
+    if (!run) {
       this.clearRun();
       return this.getRun();
     }
 
-    this.setRun(runs[0]);
+    this.setRun(run);
     return this.getRun();
   }
 
@@ -67,46 +94,27 @@ export class RunHandler {
 
     return new Promise<Run>(async (resolve, reject) => {
       try {
-        await this.sdk.jobs.loadNosanaJobs();
-        const jobProgram = this.sdk.jobs.jobs!;
-        const runAccountFilter = jobProgram.coder.accounts.memcmp(
-          jobProgram.account.runAccount.idlAccount.name,
-          undefined,
+        // Set up real-time listener for run status changes: the run
+        // accounts made for this node
+        const subscription = new AbortController();
+        this.runSubscription = subscription;
+        void watch(
+          (abortSignal) =>
+            this.kit.solana.rpcSubscriptions
+              .programNotifications(this.kit.config.programs.jobsAddress, {
+                encoding: 'base64',
+                commitment: 'confirmed',
+                filters: this.runFilters(),
+              })
+              .subscribe({ abortSignal }),
+          ({ value }) => {
+            const run = toRun(parseBase64RpcAccount(value.pubkey, value.account));
+            if (this.isFinished(run)) return;
+            this.setRun(run);
+            resolve(run);
+          },
+          subscription.signal,
         );
-        const coderFilters = [
-          {
-            memcmp: {
-              offset: runAccountFilter.offset,
-              bytes: runAccountFilter.bytes,
-            },
-          },
-          {
-            memcmp: {
-              offset: 40,
-              bytes: this.address.toBase58(), // Convert PublicKey to a string
-            },
-          },
-        ];
-
-        // Set up real-time listener for run status changes
-        this.runSubscriptionId =
-          this.sdk.jobs.connection!.onProgramAccountChange(
-            jobProgram.programId,
-            async (event) => {
-              const runAccount = jobProgram.coder.accounts.decode(
-                jobProgram.account.runAccount.idlAccount.name,
-                event.accountInfo.data,
-              );
-              const run: Run = {
-                account: runAccount,
-                publicKey: event.accountId,
-              };
-              this.setRun(run);
-              resolve(run);
-            },
-            'confirmed',
-            coderFilters,
-          );
 
         // Set interval to check run status every 5 minutes
         this.getRunsInterval = setInterval(async () => {
@@ -146,12 +154,29 @@ export class RunHandler {
       clearInterval(this.getRunsInterval);
       this.getRunsInterval = undefined;
     }
-    if (this.runSubscriptionId !== undefined) {
-      this.sdk.jobs.connection!.removeProgramAccountChangeListener(
-        this.runSubscriptionId,
-      );
-      this.runSubscriptionId = undefined;
-    }
+    this.runSubscription?.abort();
+    this.runSubscription = undefined;
+  }
+
+  /** The run accounts of this node: their discriminator, and the node. */
+  private runFilters() {
+    const base58 = getBase58Decoder();
+    return [
+      {
+        memcmp: {
+          offset: 0n,
+          bytes: base58.decode(JobsClient.RUN_ACCOUNT_DISCRIMINATOR) as Base58EncodedBytes,
+          encoding: 'base58' as const,
+        },
+      },
+      {
+        memcmp: {
+          offset: RUN_NODE_OFFSET,
+          bytes: this.address as string as Base58EncodedBytes,
+          encoding: 'base58' as const,
+        },
+      },
+    ];
   }
 
   public async stop(): Promise<void> {

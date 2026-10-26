@@ -1,14 +1,75 @@
-import { FlowState, Job, Run, Client as SDK } from '@nosana/sdk';
-import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
+import { address, type Job, type NosanaClient } from '@nosana/kit';
+import {
+  isSolanaError,
+  SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
+  SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
+} from '@solana/kit';
 import chalk from 'chalk';
-import { NodeRepository } from '../../repository/NodeRepository.js';
-import { JobExternalUtil } from './jobExternalUtil.js';
-import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
+
+/**
+ * Anchor's AccountNotInitialized, as a custom program error: the program was
+ * handed an account that is not there, the run once it is closed.
+ */
+const ACCOUNT_NOT_INITIALIZED = 3012;
+
+/**
+ * What a closed run reads as in an error's message, or in the logs of the
+ * transaction it failed: Anchor's AccountNotInitialized (in its logs, and as
+ * the old SDK put it), the old SDK's fetch of an account that is not there,
+ * the kit's finish finding no run for the job, and @solana/kit's fetch of an
+ * account that is not there (as NODE_ENV=production words it too).
+ */
+const RUN_CLOSED_MESSAGES = [
+  'AccountNotInitialized',
+  'The program expected this account to be already initialized',
+  'Account does not exist or has no data',
+  'No job run account found',
+  'Account not found at address',
+  `Solana error #${SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND};`,
+];
+
+const isRunClosedMessage = (message: string) =>
+  RUN_CLOSED_MESSAGES.some((closed) => message.includes(closed));
+
+/**
+ * Whether a submit failed because the run is already closed onchain: there is
+ * nothing left to submit, and nothing to retry. The kit wraps what
+ * @solana/kit throws (a NosanaError keeps it as `details`), which keeps the
+ * error it was caused by (`cause`): a failed simulation by the instruction
+ * error, with the transaction's logs. Each error down that chain is looked at.
+ */
+export function isRunClosedError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let current = error; current != null && !seen.has(current); ) {
+    seen.add(current);
+
+    if (
+      isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM) &&
+      current.context.code === ACCOUNT_NOT_INITIALIZED
+    ) {
+      return true;
+    }
+    if (isSolanaError(current, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)) return true;
+    if (
+      isSolanaError(current, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE) &&
+      current.context.logs?.some(isRunClosedMessage)
+    ) {
+      return true;
+    }
+    if (isRunClosedMessage(current instanceof Error ? current.message : String(current))) {
+      return true;
+    }
+
+    const { cause, details } = current as { cause?: unknown; details?: unknown };
+    current = cause ?? details;
+  }
+  return false;
+}
 
 export class JobRegistry {
   private static instance: JobRegistry;
   private registry = new Map<string, Job>();
-  private runs = new Map<string, Run>();
 
   private constructor() {}
 
@@ -19,9 +80,8 @@ export class JobRegistry {
     return JobRegistry.instance;
   }
 
-  public register(jobId: string, run: Run, job: Job) {
+  public register(jobId: string, job: Job) {
     this.registry.set(jobId, job);
-    this.runs.set(jobId, run);
   }
 
   public get(jobId: string): Job | undefined {
@@ -30,11 +90,14 @@ export class JobRegistry {
 
   public remove(jobId: string) {
     this.registry.delete(jobId);
-    this.runs.delete(jobId);
   }
 
   public has(jobId: string): boolean {
     return this.registry.has(jobId);
+  }
+
+  public size(): number {
+    return this.registry.size;
   }
 
   private getErrorMessage(error: unknown): string {
@@ -45,18 +108,8 @@ export class JobRegistry {
     return String(error);
   }
 
-  private isStaleCleanupError(error: unknown): boolean {
-    const message = this.getErrorMessage(error);
-
-    return (
-      message.includes('AccountNotInitialized') ||
-      message.includes('The program expected this account to be already initialized') ||
-      message.includes('Account does not exist or has no data')
-    );
-  }
-
   private logCleanupError(jobId: string, error: unknown): void {
-    if (this.isStaleCleanupError(error)) {
+    if (isRunClosedError(error)) {
       console.warn(
         chalk.yellow(
           `Skipping cleanup result submission for stale job ${jobId}: run is already closed on-chain.`,
@@ -72,31 +125,34 @@ export class JobRegistry {
     );
   }
 
-  public async stop(sdk: SDK, repository: NodeRepository): Promise<void> {
+  /**
+   * Submits each registered job's result as the node stops. `resultHash`
+   * gives the pinned result of a job.
+   */
+  public async stop(
+    kit: NosanaClient,
+    resultHash: (jobId: string) => Promise<string>,
+  ): Promise<void> {
     const stopPromises: Promise<{
       jobId: string;
       status: 'submitted' | 'stale' | 'retryable-error';
       error?: unknown;
     }>[] = [];
 
-    for (const [jobId, job] of this.registry.entries()) {
+    for (const jobId of this.registry.keys()) {
       const promise = (async () => {
         try {
-          const jobExternalUtil = new JobExternalUtil(repository);
-          const result = await jobExternalUtil.resolveResult(jobId, job);
+          const ipfsResultsHash = await resultHash(jobId);
 
-          const ipfsResult = await IpfsClientSingleton.pin(result as object);
-          const bytesArray = ipfsHashToSolBytesArray(ipfsResult);
-
-          await sdk.jobs.submitResult(
-            bytesArray,
-            this.runs.get(jobId) as Run,
-            job.market,
+          // finish finds the job's run itself, and may come with the
+          // instructions that make the token accounts it pays into
+          await kit.solana.buildSignAndSend(
+            await kit.jobs.finish({ job: address(jobId), ipfsResultsHash }),
           );
           this.remove(jobId);
           return { jobId, status: 'submitted' as const };
         } catch (error) {
-          if (this.isStaleCleanupError(error)) {
+          if (isRunClosedError(error)) {
             this.remove(jobId);
             return { jobId, status: 'stale' as const, error };
           }

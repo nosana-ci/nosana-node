@@ -1,125 +1,126 @@
 import fs from 'fs';
 import os from 'os';
-import chalk from 'chalk';
-import { Wallet } from '@coral-xyz/anchor';
-import { Client, ClientConfig } from '@nosana/sdk';
 import path from 'path';
-import 'rpc-websockets/dist/lib/client.js';
+import { generateKeyPairSync } from 'crypto';
+import chalk from 'chalk';
 import {
-  Keypair,
-  LAMPORTS_PER_SOL,
-  TokenAmount,
-  Transaction,
-  VersionedTransaction,
-} from '@solana/web3.js';
+  createNosanaClient,
+  createWalletFromBase58,
+  createWalletFromBytes,
+  type Address,
+  type NosanaClient,
+  type Wallet,
+} from '@nosana/kit';
 
 import { colors } from '../utils/utils.js';
 import { OptionValues } from 'commander';
 import { OUTPUT_EVENTS } from '../../output-formatter/outputEvents.js';
 import { outputFormatSelector } from '../../output-formatter/outputFormatSelector.js';
-import { configs } from '../configs/configs.js';
 import { HostManager } from '../node/market/hostManager.js';
 
-let nosana: Client;
-let nosBalance: TokenAmount | undefined, solBalance: number;
+const LAMPORTS_PER_SOL = 1_000_000_000;
 
-export function setSDKInstance(instance: Client) {
-  nosana = instance;
+let kit: NosanaClient;
+
+/**
+ * A wallet from its secret, as the node has always taken it: a keyfile's
+ * JSON byte array, or a base58 secret key (`SOLANA_WALLET`).
+ */
+async function walletFromSecret(secret: string): Promise<Wallet> {
+  const trimmed = secret.trim();
+  return trimmed.startsWith('[')
+    ? createWalletFromBytes(Uint8Array.from(JSON.parse(trimmed) as number[]))
+    : createWalletFromBase58(trimmed);
+}
+
+/**
+ * A new keypair's 64-byte secret key, seed then public key: the layout the
+ * Solana CLI and the node's keyfiles have always used.
+ */
+function generateSecretKey(): Uint8Array {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const seed = privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32);
+  const key = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  return Uint8Array.from([...seed, ...key]);
 }
 
 export async function setSDK(
   network: 'mainnet' | 'devnet',
   rpc: string | undefined,
-  market: string | undefined,
   keyfile: string,
   options: OptionValues,
-): Promise<Client> {
-  const envConfig = configs();
+): Promise<NosanaClient> {
   const formatter = outputFormatSelector(options.format);
 
-  const config: ClientConfig = {
-    solana: {
-      priority_fee: 100000,
-    },
-  };
-  if (market) config.solana!.market_address = market;
-
-  if (options.api) config.apiKey = options.api;
-
-  const createNewKeyPair = (filePath: string): Keypair => {
+  const createNewKeyfile = (filePath: string): string => {
     formatter.output(OUTPUT_EVENTS.CREATE_KEYFILE, { keyfile: keyfile });
-    const keypair = Keypair.generate();
+    const secret = JSON.stringify(Array.from(generateSecretKey()));
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify(Buffer.from(keypair.secretKey).toJSON().data),
-    );
-
-    return keypair;
+    fs.writeFileSync(filePath, secret);
+    return secret;
   };
 
-  let wallet: Wallet | string | Keypair | Iterable<number> | undefined =
-    undefined;
-  if (keyfile) {
-    if (!process?.env?.SOLANA_WALLET) {
-      if (keyfile && keyfile[0] === '~') {
-        keyfile = keyfile.replace('~', os.homedir());
+  // `SOLANA_WALLET` wins over the keyfile.
+  let secret = process.env.SOLANA_WALLET;
+  if (keyfile && !secret) {
+    if (keyfile[0] === '~') {
+      keyfile = keyfile.replace('~', os.homedir());
+    }
+    if (fs.existsSync(keyfile)) {
+      formatter.output(OUTPUT_EVENTS.READ_KEYFILE, { keyfile: keyfile });
+      secret = fs.readFileSync(keyfile, 'utf8');
+      if (secret === '') {
+        formatter.output(OUTPUT_EVENTS.EMPTY_KEYFILE, { keyfile: keyfile });
+        secret = createNewKeyfile(keyfile);
       }
-      if (fs.existsSync(keyfile)) {
-        formatter.output(OUTPUT_EVENTS.READ_KEYFILE, { keyfile: keyfile });
-        const privateKey = fs.readFileSync(keyfile, 'utf8');
-        if (privateKey === '') {
-          formatter.output(OUTPUT_EVENTS.EMPTY_KEYFILE, { keyfile: keyfile });
-          const keypair = createNewKeyPair(keyfile);
-          wallet = keypair;
-        } else {
-          wallet = privateKey;
-        }
-      } else {
-        const keypair = createNewKeyPair(keyfile);
-        wallet = keypair;
-      }
+    } else {
+      secret = createNewKeyfile(keyfile);
     }
   }
 
-  if (rpc) {
-    config.solana!.network = rpc;
-  }
-  nosana = new Client(network, wallet, config);
-  if (!rpc && network === 'mainnet' && wallet) {
+  let rpcEndpoint = rpc;
+  if (!rpc && network === 'mainnet' && secret) {
     try {
       const rpcFromHostManager = await HostManager.getRpcUrl();
-      if (typeof rpcFromHostManager !== 'string') {
+      if (typeof rpcFromHostManager === 'string') {
+        rpcEndpoint = rpcFromHostManager;
+      } else {
         console.log(
           chalk.yellow(
             'Using default solana RPC. Some commands might not work, please provide your own with the --rpc option',
           ),
         );
-        // throw new Error(rpcFromBackend.message);
       }
-      config.solana!.network = rpcFromHostManager;
-      nosana = new Client(network, wallet, config);
     } catch (e) {
       console.log(
         chalk.yellow(
           'Using default solana RPC. Some commands might not work, please provide your own with the --rpc option',
         ),
       );
-      // throw e;
     }
   }
+
+  // Priority fees are the kit's dynamic default; a market is passed per call.
+  // The node's console is its own: the kit only reports errors there (its
+  // default on devnet is every debug line).
+  kit = createNosanaClient(network, {
+    logLevel: 'error',
+    ...(rpcEndpoint ? { solana: { rpcEndpoint } } : {}),
+    ...(options.api ? { api: { apiKey: options.api } } : {}),
+    ...(secret ? { wallet: await walletFromSecret(secret) } : {}),
+  });
+
   if (network) {
     formatter.output(OUTPUT_EVENTS.OUTPUT_NETWORK, { network });
   }
-  if (keyfile) {
-    solBalance = await nosana.solana.getSolBalance();
-    nosBalance = await nosana.solana.getNosBalance();
+  if (keyfile && kit.wallet) {
+    const address = kit.wallet.address;
+    const solBalance = Number(await kit.solana.getBalance(address));
+    const nosBalance = await kit.nos.getBalanceInfo(address);
 
-    formatter.output(OUTPUT_EVENTS.OUTPUT_WALLET, {
-      publicKey: nosana.solana.wallet.publicKey.toString(),
-    });
+    formatter.output(OUTPUT_EVENTS.OUTPUT_WALLET, { publicKey: address });
     formatter.output(OUTPUT_EVENTS.OUTPUT_BALANCES, {
-      nos: nosBalance?.uiAmount?.toString() ?? '0',
+      nos: nosBalance.tokenAccount ? nosBalance.uiAmount.toString() : '0',
       sol: solBalance / LAMPORTS_PER_SOL,
     });
 
@@ -127,24 +128,11 @@ export async function setSDK(
       options.airdrop &&
       network.includes('devnet') &&
       solBalance < 0.01 * LAMPORTS_PER_SOL
-      // || !nosBalance ||
-      // !nosBalance.uiAmount ||
-      // nosBalance.uiAmount < 1
     ) {
       console.log('\nNot enough SOL, requesting airdrop');
       try {
-        // const airdropResult = await fetch(
-        //   `https://backend.k8s.dev.nos.ci/airdrop?address=${nosana.solana.wallet.publicKey.toString()}`,
-        // );
-        if (await nosana.solana.requestAirdrop(1e9)) {
-          console.log(
-            `Received airdrop of ${colors.CYAN}1 SOL!${colors.RESET}`,
-          );
-        } else {
-          formatter.throw(OUTPUT_EVENTS.OUTPUT_AIRDROP_REQUEST_FAILED_ERROR, {
-            error: new Error('Airdrop Request Failed'),
-          });
-        }
+        await kit.solana.airdrop({ recipient: address, amount: LAMPORTS_PER_SOL });
+        console.log(`Received airdrop of ${colors.CYAN}1 SOL!${colors.RESET}`);
       } catch (error) {
         formatter.throw(OUTPUT_EVENTS.OUTPUT_AIRDROP_REQUEST_FAILED_ERROR, {
           error: error as Error,
@@ -152,25 +140,17 @@ export async function setSDK(
       }
     }
   }
-  return nosana;
-}
-export function getSDK() {
-  return nosana;
+  return kit;
 }
 
-export function getNosBalance() {
-  return nosBalance;
-}
-export function getSolBalance() {
-  return solBalance;
+/** The node's client (see setSDK). */
+export function getKit(): NosanaClient {
+  return kit;
 }
 
-export const getRawTransaction = async (
-  encodedTransaction: Uint8Array,
-): Promise<Transaction | VersionedTransaction> => {
-  try {
-    return Transaction.from(encodedTransaction);
-  } catch (error) {
-    return VersionedTransaction.deserialize(encodedTransaction);
-  }
-};
+/** This node's address: its wallet's. */
+export function nodeAddress(): Address {
+  const address = kit?.wallet?.address;
+  if (!address) throw new Error('The node has no wallet');
+  return address;
+}

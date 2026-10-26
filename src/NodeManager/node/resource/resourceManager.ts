@@ -1,13 +1,15 @@
-import { Market, RequiredResource } from '@nosana/sdk';
-import { HFResource, Resource } from '@nosana/sdk/dist/types/resources.js';
+import { HFResource, Market, RequiredResource } from '@nosana/kit';
+import { JOB_RUNTIME_CONTAINER_PREFIX } from '@nosana/job-runtime/host';
+import type {
+  ResourceCacheChanges,
+  ResourceCacheSnapshot,
+} from '@nosana/job-runtime/resources';
 
 import { HostManager } from '../market/hostManager.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../repository/NodeRepository.js';
-import { createResourceName } from './helpers/createResourceName.js';
-import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
 import { ImageManager, RequiredImage } from './image/imageManager.js';
-import { JobContext, VolumeManager } from './volume/volumeManager.js';
+import { VolumeManager } from './volume/volumeManager.js';
 
 /**
  * The market endpoint reports an HF resource's model as `url`, the field it
@@ -82,8 +84,18 @@ export class ResourceManager {
     this.volumes = new VolumeManager(containerOrchestration, repository);
   }
 
-  public async resyncResourcesDB(): Promise<void> {
-    await this.resyncContainersDB();
+  /**
+   * @param liveJob A job this node still runs, whose runtime outlived the
+   *   node's last process: its sidecar is left running for the node to
+   *   reattach to. The cache is then left as it is: the sidecar pulls and
+   *   downloads on its own copy of the records meanwhile, so nothing is
+   *   expired under it, and the market's resources are not fetched beside it.
+   *   Its changes come back with the job, and the next resync catches up.
+   */
+  public async resyncResourcesDB(liveJob?: string): Promise<void> {
+    await this.resyncContainersDB(liveJob);
+    if (liveJob) return;
+
     await this.images.resyncImagesDB();
     await this.volumes.resyncResourcesDB();
 
@@ -102,11 +114,18 @@ export class ResourceManager {
    * job-scoped containers, so the persistent API proxy is left untouched, and
    * because entries are keyed by containers this node created, a co-tenant
    * node's containers and a user's own are never in scope.
+   *
+   * The one exception is `liveJob`, a job still running in its runtime while
+   * the node restarted: its sidecar is left for the node to reattach to. What
+   * the sidecar starts is not recorded here; it carries the job's label (see
+   * Provider.removeOrphanedJobContainers).
    */
-  public async resyncContainersDB(): Promise<void> {
+  public async resyncContainersDB(liveJob?: string): Promise<void> {
+    const sidecar = liveJob && JOB_RUNTIME_CONTAINER_PREFIX + liveJob;
     for (const [id, { name }] of Object.entries(
       this.repository.getContainersResources(),
     )) {
+      if (sidecar && name === sidecar) continue;
       try {
         if (await this.containerOrchestration.doesContainerExist(id)) {
           await this.containerOrchestration.stopAndDeleteContainer(id);
@@ -145,74 +164,34 @@ export class ResourceManager {
     }
   }
 
+  /** The records a job's sidecar starts from (see FileResourceRecords). */
+  public jobCacheSnapshot(): ResourceCacheSnapshot {
+    return {
+      images: this.repository.getImagesResources(),
+      volumes: this.repository.getVolumesResources(),
+      marketImages: [...this.images.marketImages],
+      marketVolumes: this.volumes.marketVolumeKeys,
+    };
+  }
+
+  /**
+   * Writes back what a job changed in its copy of the records, however it
+   * ended. Whatever it used is stamped as used now, at its end: a resource a
+   * long job holds is not expired the moment the job is over.
+   */
+  public applyJobCacheChanges(changes: ResourceCacheChanges): void {
+    const lastUsed = new Date();
+    for (const [image, record] of Object.entries(changes.images ?? {})) {
+      this.repository.updateImageResource(image, { ...record, lastUsed });
+    }
+    for (const [key, record] of Object.entries(changes.volumes ?? {})) {
+      if (record) this.repository.updateVolumeResource(key, { ...record, lastUsed });
+      else this.repository.deleteVolumeResource(key);
+    }
+  }
+
   public async prune(): Promise<void> {
     await this.images.pruneImages();
     await this.volumes.pruneVolumes();
-  }
-
-  public async getResourceVolumes(
-    resources: Resource[],
-    controller: AbortController,
-    job?: JobContext,
-    project?: string,
-  ): Promise<
-    {
-      dest: string;
-      name: string;
-      readonly?: boolean;
-    }[]
-  > {
-    const volumes: { dest: string; name: string; readonly?: boolean }[] = [];
-
-    for (const resource of resources) {
-      const allowWrite = resource.type === 'S3' && !!resource.allowWrite;
-
-      // A writable mount can leave the job's bytes behind, and an auth-gated
-      // remote is private to the credentials that fetched it; either way the
-      // volume must be locked to this project rather than shared, so a different
-      // project pulls its own clean copy with its own credentials.
-      const lockToProject = allowWrite || isAuthGatedResource(resource);
-
-      // Locks the resource to this project (claiming the shared copy if one
-      // exists) so its volume is never reused across projects. Unlocked
-      // resources resolve to the shared key, untouched — unless this project
-      // already holds a claim, which is reused for every later job.
-      const resourceKey = this.volumes.resolveResourceKey(
-        resource,
-        project,
-        lockToProject,
-      );
-
-      // A project-scoped key must keep carrying its project so a read-only
-      // reuse does not clear the claim; the shared key carries none. The key
-      // itself is the source of truth here, not this job's lock state.
-      const claimedForProject = resourceKey !== createResourceName(resource);
-
-      await this.volumes.createRemoteVolume(
-        resource,
-        controller,
-        job,
-        resourceKey,
-        claimedForProject ? project : undefined,
-      );
-      if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
-        const error = new Error(
-          `Missing required resource ${createResourceName(resource)}.`,
-        );
-        throw error;
-      }
-
-      volumes.push({
-        dest:
-          resource.type === 'Ollama'
-            ? resource.target === undefined
-              ? '/root/.ollama/models'
-              : resource.target
-            : resource.target,
-        name: await this.volumes.getVolume(resource, resourceKey)!,
-        readonly: !allowWrite,
-      });
-    }
-    return volumes;
   }
 }

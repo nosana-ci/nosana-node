@@ -1,7 +1,8 @@
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
-import { applyLoggingProxyToClass } from '../../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
+import { ImageCache } from '@nosana/job-runtime/resources';
 import { NodeRepository } from '../../../repository/NodeRepository.js';
 import { hoursSinceDate } from '../helpers/hoursSunceDate.js';
 import { repoTagsContainsImage } from '../helpers/repoTagsContainsImage.js';
@@ -15,22 +16,46 @@ export type RequiredImage = {
   auth?: DockerAuth;
 };
 
+/**
+ * The node's images: what the market requires, pulled ahead of any job, and
+ * the upkeep of the cache (expiry, prune). What a job does with the cache
+ * (see ImageCache) runs in its sidecar, on a copy of the records; the node
+ * holds an ImageCache of its own on the records themselves.
+ */
 export class ImageManager {
   private fetched: boolean = false;
-  private market_required_images: string[] = [];
+  private cache: ImageCache;
 
   constructor(
     private containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
   ) {
     applyLoggingProxyToClass(this);
+
+    // Built on the logged orchestration and records, so what the cache does is
+    // logged once, the same as what this class does.
+    this.cache = new ImageCache(this.containerOrchestration, this.repository);
+  }
+
+  /** The images the market requires, which every project may reuse. */
+  get marketImages(): readonly string[] {
+    return this.cache.marketImages;
+  }
+
+  /** Records a pull of `image` (see ImageCache.setImage). */
+  public setImage(
+    image: string,
+    isPrivate = false,
+    project?: string,
+  ): Promise<void> {
+    return this.cache.setImage(image, isPrivate, project);
   }
 
   public async pullMarketRequiredImages(
     required_images: RequiredImage[],
   ): Promise<void> {
     this.fetched = true;
-    this.market_required_images = required_images.map(({ name }) => name);
+    this.cache.setMarketImages(required_images.map(({ name }) => name));
 
     for (const { name, auth } of required_images) {
       if (!(await this.containerOrchestration.hasImage(name))) {
@@ -85,7 +110,7 @@ export class ImageManager {
 
       if (
         (!this.fetched && required) ||
-        this.market_required_images.includes(image)
+        this.marketImages.includes(image)
       ) {
         continue;
       }
@@ -99,42 +124,5 @@ export class ImageManager {
         this.repository.deleteImageResource(image);
       }
     }
-  }
-
-  /**
-   * Whether a job for `project` must re-authenticate before it may use this
-   * image, rather than reuse the cached copy. True only for a private image the
-   * node last pulled for a *different* project: the daemon holds one copy per
-   * image reference, so the caller forces a pull, which re-verifies this
-   * project's credentials against the registry (reusing cached layers) and
-   * denies a job that cannot authenticate.
-   *
-   * The project that already owns the cached image, a public image, and a
-   * market-required image (shared across the market by design) all reuse the
-   * cache with no registry round-trip.
-   */
-  public requiresReauth(image: string, project?: string): boolean {
-    if (this.market_required_images.includes(image)) return false;
-
-    const entry = this.repository.getImageResource(image);
-    return !!entry?.isPrivate && entry.project !== project;
-  }
-
-  public async setImage(
-    image: string,
-    isPrivate = false,
-    project?: string,
-  ): Promise<void> {
-    const imageObj = this.repository.getImageResource(image);
-    this.repository.updateImageResource(image, {
-      lastUsed: new Date(),
-      usage: imageObj?.usage + 1 || 1,
-      // Never downgrade a known-private image to public — a later reuse by its
-      // owner arrives without credentials — and keep the owning project when
-      // this pull did not re-establish one. A different project claims the image
-      // only by passing its own project after a successful credentialed pull.
-      isPrivate: isPrivate || !!imageObj?.isPrivate,
-      project: project ?? imageObj?.project,
-    });
   }
 }

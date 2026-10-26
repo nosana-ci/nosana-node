@@ -1,10 +1,12 @@
-FROM node:20.11.1 AS base
+# @nosana/kit and @solana/kit need Node 20.18 or newer.
+FROM node:20.18.1 AS base
 
 WORKDIR /nosana
 
 COPY package.json .
 COPY npm-shrinkwrap.json .
 # The workspace manifests, so `npm ci` can link them.
+COPY packages/common/package.json ./packages/common/
 COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
 COPY packages/job-runtime/package.json ./packages/job-runtime/
 

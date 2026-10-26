@@ -1,4 +1,4 @@
-import { TrustedExecutionEnv } from '@nosana/sdk';
+import { TrustedExecutionEnv } from '@nosana/kit';
 import { Option } from 'commander';
 
 export const teeRuntimeOption = new Option(

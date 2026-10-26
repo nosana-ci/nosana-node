@@ -9,7 +9,8 @@ import {
   ContainerInspectInfo,
   ContainerInfo,
 } from 'dockerode';
-import { DockerAuth, RestartPolicy } from '@nosana/sdk';
+import type { DockerAuth } from '@nosana/kit';
+import type { RestartPolicy } from '@nosana/types';
 
 import { ReturnedStatus } from './types.js';
 
@@ -57,6 +58,8 @@ export type RunContainerArgs = {
 
 export interface ContainerOrchestrationInterface {
   teeRuntime?: string;
+  /** The GPU devices jobs are given (the node's `--gpu`). */
+  gpu: string;
   name: string;
   socketPath: string;
   getConnection(): any;

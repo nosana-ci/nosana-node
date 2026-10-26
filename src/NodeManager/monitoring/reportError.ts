@@ -1,4 +1,4 @@
-import { getSDK } from '../sdk/index.js';
+import { nodeAddress } from '../sdk/index.js';
 import { HostManager } from '../node/market/hostManager.js';
 
 export type NodeErrorReport = {
@@ -16,10 +16,8 @@ export type NodeErrorReport = {
  */
 export async function reportError(report: NodeErrorReport): Promise<void> {
   try {
-    const nosana = getSDK();
-
     await HostManager.reportError({
-      address: nosana.solana.provider!.wallet.publicKey.toString(),
+      address: nodeAddress(),
       ...report,
     });
   } catch {

@@ -1,30 +1,72 @@
 import EventEmitter from 'events';
-import { PublicKey } from '@solana/web3.js';
-import { Job, Run, Client as SDK, JobDefinition, validateJobDefinition, OperationArgsMap } from '@nosana/sdk';
-import { ipfsHashToSolBytesArray } from '@nosana/ipfs';
+import {
+  address,
+  JobsClient,
+  solBytesArrayToIpfsHash,
+  type FlowState,
+  type Job,
+  type NosanaClient,
+  type Run,
+} from '@nosana/kit';
+import { parseBase64RpcAccount, type EncodedAccount } from '@solana/kit';
 import { Provider } from '../../provider/Provider.js';
 import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import {
-  applyLoggingProxyToClass,
-  createLoggingProxy,
-} from '../../monitoring/proxy/loggingProxy.js';
-import { NodeRepository } from '../../repository/NodeRepository.js';
-import { JobExternalUtil } from './jobExternalUtil.js';
-import { abortControllerSelector } from '../abort/abortControllerSelector.js';
-import { TaskManagerRegistry } from '../task/TaskManagerRegistry.js';
-import TaskManager, { StopReason, StopReasons } from '../task/TaskManager.js';
-import { JobRegistry } from './JobRegistry.js';
-import { createInitialFlow } from '../task/helpers/createInitialFlow.js';
+  outcomeOnlyResult,
+  StopReason,
+  StopReasons,
+} from '@nosana/job-runtime/host';
+import type { NodeRepository } from '../../repository/NodeRepository.js';
+import { isRunClosedError, JobRegistry } from './JobRegistry.js';
+import { JobRuntimeSession } from './JobRuntimeSession.js';
+import { reportError } from '../../monitoring/reportError.js';
+import { watch } from '../utils/subscription.js';
 
-export const jobEmitter = new EventEmitter();
+/**
+ * How long a stopped job's sidecar has to wind it down, write its result and
+ * exit before the node finishes the job on what the sidecar last wrote.
+ */
+const STOP_GRACE_MS = 5 * 60 * 1000;
 
+/** An IPFS hash onchain, or null where none is set yet (all zeros). */
+function ipfsHashOrNull(bytes: ArrayLike<number>): string | null {
+  const array = Array.from(bytes);
+  return array.every((byte) => byte === 0) ? null : solBytesArrayToIpfsHash(array);
+}
+
+/** A job account, as the kit's jobs.get answers it. */
+function toJob(account: EncodedAccount): Job {
+  const { address, data } = JobsClient.decodeJobAccount(account);
+  const { discriminator: _, ...job } = data;
+  return {
+    ...job,
+    address,
+    ipfsJob: ipfsHashOrNull(job.ipfsJob),
+    ipfsResult: ipfsHashOrNull(job.ipfsResult),
+    price: Number(job.price),
+    timeEnd: Number(job.timeEnd),
+    timeStart: Number(job.timeStart),
+    timeout: Number(job.timeout),
+  };
+}
+
+/**
+ * The node's side of a job: claiming it, watching it onchain, and finishing
+ * it with its result. The job itself runs in its runtime sidecar, which the
+ * node starts with the job's address alone and waits for to exit (see
+ * JobRuntimeSession); the node never sees the job's definition or its
+ * result, only the hash it submits.
+ */
 export class JobHandler {
   private id: string | undefined;
   private job: Job | undefined;
-  private runSubscriptionId: number | undefined;
+  private accountSubscription: AbortController | undefined;
   private accountPollInterval: NodeJS.Timeout | undefined;
 
-  private jobExternalUtil: JobExternalUtil;
+  private runtime: JobRuntimeSession | undefined;
+  /** Why the job's runtime could not be started, if it could not. */
+  private startFailure: unknown;
 
   private eventEmitter: EventEmitter;
 
@@ -33,12 +75,13 @@ export class JobHandler {
   public accountEmitter: EventEmitter;
 
   constructor(
-    private sdk: SDK,
+    private kit: NosanaClient,
     private provider: Provider,
-    private repository: NodeRepository,
+    /** Keeps the last job submitted, whose run the node must not take again. */
+    private repository: Pick<NodeRepository, 'setFinishedJob'>,
+    /** Holds each running job's directory. */
+    private dataDir: string,
   ) {
-    this.jobExternalUtil = new JobExternalUtil(this.repository);
-
     applyLoggingProxyToClass(this);
 
     this.eventEmitter = new EventEmitter();
@@ -70,24 +113,10 @@ export class JobHandler {
     return this.id;
   }
 
-  private getJobOrThrow(): Job {
-    if (!this.job) {
-      throw new Error('Job is not set');
-    }
-    return this.job;
-  }
-
   public clearJob() {
     this.job = undefined;
     this.finishing = false;
-  }
-
-  private getErrorMessage(error: unknown): string {
-    if (error instanceof Error) {
-      return error.message;
-    }
-
-    return String(error);
+    this.startFailure = undefined;
   }
 
   private formatErrorDetails(error: unknown): string {
@@ -114,7 +143,7 @@ export class JobHandler {
 
   async claim(jobAddress: string): Promise<Job> {
     try {
-      const job: Job = await this.sdk.jobs.get(jobAddress);
+      const job: Job = await this.kit.jobs.get(address(jobAddress));
       this.id = jobAddress;
       this.job = job;
       return job;
@@ -123,8 +152,9 @@ export class JobHandler {
     }
   }
 
+  /** `run` is for the log alone: the job's onchain start (see NodeLog). */
   register(jobAddress: string, run: Run, job: Job) {
-    JobRegistry.getInstance().register(jobAddress, run, job);
+    JobRegistry.getInstance().register(jobAddress, job);
   }
 
   deregister(jobAddress: string) {
@@ -132,8 +162,18 @@ export class JobHandler {
   }
 
   async nodeStop(): Promise<void> {
-    await TaskManagerRegistry.getInstance().stop();
-    await JobRegistry.getInstance().stop(this.sdk, this.repository);
+    await this.stopJob(StopReasons.QUIT);
+
+    const registry = JobRegistry.getInstance();
+    const registered = this.id !== undefined && registry.has(this.id);
+    await registry.stop(this.kit, () => this.resultHash());
+    // Gone from the registry once its result is in (or it was already over);
+    // still there, it is owed a submit, and its runtime is kept for it.
+    const owed = registered && registry.has(this.id!);
+    if (registered && !owed) this.repository.setFinishedJob(this.id!);
+
+    if (owed) await this.releaseRuntime();
+    else await this.removeRuntime();
 
     this.stopListeningForAccountChanges();
     // every cycle registers its own listeners, the previous job's must not
@@ -142,56 +182,29 @@ export class JobHandler {
     this.clearJob();
   }
 
-  async validate(jobDefinition: JobDefinition): Promise<boolean> {
-    const validation = validateJobDefinition(jobDefinition);
-
-    if (!validation.success) {
-      this.repository.updateflowStateError(this.jobId(), {
-        status: 'validation-error',
-        error: validation.errors,
-      });
-      return false;
-    }
-
-    if (jobDefinition.ops.some(op => op.type === "container/run" && (op.args as OperationArgsMap["container/run"]).trusted_execution_env)) {
-      if (!await this.provider.hasTrustedExecutionEnvCapability()) {
-        this.repository.updateflowStateError(this.jobId(), {
-          status: 'validation-error',
-          error: 'Node does not support Trusted Execution Environments',
-        });
-        return false;
-      }
-    }
-
-    return true;
-  }
-
   private listenForAccountChanges() {
-    return new Promise<void>(async (resolve, reject) => {
-      try {
-        await this.sdk.jobs.loadNosanaJobs();
-        this.runSubscriptionId = this.sdk.jobs.connection!.onAccountChange(
-          new PublicKey(this.jobId()),
-          (accountInfo) => {
-            const jobAccount = this.sdk.jobs.jobs!.coder.accounts.decode(
-              this.sdk.jobs.jobs!.account.jobAccount.idlAccount.name,
-              accountInfo.data,
-            ) as Job;
+    const jobAddress = address(this.jobId());
+    const subscription = new AbortController();
+    this.accountSubscription = subscription;
 
-            if ((jobAccount.state as number) >= 2) {
-              this.finishing = true;
-              this.accountEmitter.emit('stopped', jobAccount);
-              resolve();
-              return;
-            }
+    void watch(
+      (abortSignal) =>
+        this.kit.solana.rpcSubscriptions
+          .accountNotifications(jobAddress, { encoding: 'base64', commitment: 'confirmed' })
+          .subscribe({ abortSignal }),
+      ({ value }) => {
+        const job = toJob(parseBase64RpcAccount(jobAddress, value));
 
-            this.accountEmitter.emit('changed', jobAccount);
-          },
-        );
-      } catch (error) {
-        reject(error);
-      }
-    });
+        if (job.state >= 2) {
+          this.finishing = true;
+          this.accountEmitter.emit('stopped', job);
+          return;
+        }
+
+        this.accountEmitter.emit('changed', job);
+      },
+      subscription.signal,
+    );
   }
 
   /**
@@ -200,12 +213,12 @@ export class JobHandler {
    * working a job that has already ended onchain.
    */
   private pollForAccountChanges() {
-    const jobAddress = new PublicKey(this.jobId());
+    const jobAddress = address(this.jobId());
 
     const interval = setInterval(async () => {
       try {
-        const jobAccount =
-          await this.sdk.jobs.jobs!.account.jobAccount.fetch(jobAddress);
+        // the job as it is onchain: a queued job is not looked up as running
+        const jobAccount = await this.kit.jobs.get(jobAddress, false);
 
         // stopped or replaced by the next job while the request was out
         if (this.accountPollInterval !== interval) return;
@@ -235,98 +248,41 @@ export class JobHandler {
 
   private stopListeningForAccountChanges() {
     this.stopPollingForAccountChanges();
-    if (this.runSubscriptionId !== undefined) {
-      this.sdk.jobs.connection!.removeProgramAccountChangeListener(
-        this.runSubscriptionId,
-      );
-      this.runSubscriptionId = undefined;
-    }
+    this.accountSubscription?.abort();
+    this.accountSubscription = undefined;
   }
 
+  /**
+   * Starts the job's runtime, or takes over the one the job already has: a
+   * node that restarted (an update, a crash) mid-job finds the job's sidecar
+   * where it left it, still running or exited with its result. One running
+   * on an older job runtime image than this node's is replaced first (see
+   * JobRuntimeSession.attach). False when it could not start; the job is then
+   * finished as failed.
+   */
   async start(job: Job): Promise<boolean> {
-    const flow = this.repository.getFlow(this.jobId());
+    const jobId = this.jobId();
+    const runtime = this.session(job);
 
-    if (!flow) {
-      const jobDefinition: JobDefinition | null = await Promise.race([
-        this.jobExternalUtil.resolveJobDefinition(this.jobId(), job),
-        new Promise<JobDefinition | null>((resolve) =>
-          abortControllerSelector().signal.addEventListener('abort', () =>
-            resolve(null),
-          ),
-        ),
-      ]);
-
-      if (!jobDefinition) {
-        return false;
+    try {
+      if (await this.provider.hasJobRuntime(jobId)) {
+        await runtime.attach({ renew: true });
+        console.log(`Reattached to the runtime of job ${jobId}`);
+      } else {
+        await runtime.start();
       }
-
-      if (!(await this.jobExternalUtil.validate(this.jobId(), jobDefinition))) {
-        return false;
-      }
-
-      try {
-        TaskManagerRegistry.getInstance().register(
-          this.jobId(),
-          createLoggingProxy(
-            new TaskManager(
-              this.provider,
-              this.repository,
-              this.jobId(),
-              job.project.toString(),
-              jobDefinition,
-            ),
-          ),
-        );
-
-        const task = TaskManagerRegistry.getInstance().get(
-          this.jobId(),
-        ) as TaskManager;
-        task.bootstrap();
-      } catch (error) {
-        this.repository.setflow(
-          this.jobId(),
-          createInitialFlow(
-            this.jobId(),
-            job.project.toString(),
-            jobDefinition,
-            [],
-            'init error',
-            Date.now(),
-            error,
-          ),
-        );
-
-        TaskManagerRegistry.getInstance().remove(this.jobId());
-
-        return false;
-      }
-    } else {
-      try {
-        TaskManagerRegistry.getInstance().register(
-          this.jobId(),
-          new TaskManager(
-            this.provider,
-            this.repository,
-            this.jobId(),
-            job.project.toString(),
-          ),
-        );
-
-        const task = TaskManagerRegistry.getInstance().get(
-          this.jobId(),
-        ) as TaskManager;
-        task.bootstrap();
-      } catch (error) {
-        this.repository.updateflowStateError(this.jobId(), {
-          status: 'init error',
-          error: error,
-        });
-
-        TaskManagerRegistry.getInstance().remove(this.jobId());
-
-        return false;
-      }
+    } catch (error) {
+      this.startFailure = error;
+      void reportError({
+        error_type: 'jobRuntimeStart',
+        error_name: error instanceof Error ? error.name : 'Error',
+        error_message: this.formatErrorDetails(error),
+        error_stack: error instanceof Error ? (error.stack ?? '') : '',
+      });
+      return false;
     }
+
+    this.runtime = runtime;
 
     this.listenForAccountChanges();
     this.pollForAccountChanges();
@@ -334,12 +290,42 @@ export class JobHandler {
     return true;
   }
 
+  /**
+   * Takes over the runtime of a job that ran out while the node was down, so
+   * it can be stopped and its result submitted; false when it has none.
+   */
+  async attachExpired(job: Job): Promise<boolean> {
+    if (!(await this.provider.hasJobRuntime(this.jobId()))) return false;
+
+    const runtime = this.session(job);
+
+    await runtime.attach();
+    this.runtime = runtime;
+    return true;
+  }
+
+  private session(job: Job): JobRuntimeSession {
+    return new JobRuntimeSession({
+      sdk: this.kit,
+      provider: this.provider,
+      dataDir: this.dataDir,
+      jobAddress: this.jobId(),
+      project: job.project,
+    });
+  }
+
+  /**
+   * Where the job's runtime serves its job API, while this node runs it;
+   * undefined for any other job.
+   */
+  async jobRuntimeUrl(jobId: string): Promise<string | undefined> {
+    if (!this.runtime || this.id !== jobId) return undefined;
+    return this.provider.jobRuntimeUrl(jobId);
+  }
+
+  /** Waits out the job, until its runtime exits with its result. */
   async runWithErrorHandling(): Promise<void> {
-    const task = TaskManagerRegistry.getInstance().get(
-      this.jobId(),
-    ) as TaskManager;
-    await task.start();
-    TaskManagerRegistry.getInstance().remove(this.jobId());
+    await this.runtime?.done;
 
     if (this.finishing) {
       // We’ve already emitted 'stopped' (or are otherwise finishing).
@@ -349,41 +335,110 @@ export class JobHandler {
     this.accountEmitter.emit('completed');
   }
 
-  async finish(run: Run, reason: StopReason): Promise<void> {
+  /**
+   * Stops the job: its runtime winds it down, writes its result and exits,
+   * which this waits for, up to a grace period.
+   */
+  async stopJob(reason: StopReason): Promise<void> {
+    const runtime = this.runtime;
+    if (!runtime) return;
+
+    runtime.stop(reason);
+
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      runtime.done,
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_GRACE_MS))),
+    ]);
+    clearTimeout(timer);
+  }
+
+  /**
+   * Submits the job's result, and removes its runtime once nothing is owed:
+   * the result is in, or the run is already closed onchain. A submit that
+   * fails otherwise keeps the runtime, its result in it, for the next start
+   * to take over and submit again, rather than run the job again.
+   */
+  async finish(reason: StopReason): Promise<void> {
+    let owed = true;
     try {
       const jobId = this.jobId();
+      const job = address(jobId);
 
-      let result = await this.jobExternalUtil.resolveResult(
-        jobId,
-        this.get() as Job,
+      const ipfsResultsHash = await this.resultHash();
+
+      // finish finds the job's run itself, and may come with the instructions
+      // that make the token accounts it pays into
+      await this.kit.solana.buildSignAndSend(
+        reason == StopReasons.STOPPED
+          ? await this.kit.jobs.complete({ job, ipfsResultsHash })
+          : await this.kit.jobs.finish({ job, ipfsResultsHash }),
       );
-
-      const ipfsResult = await IpfsClientSingleton.pin(result as object);
-      const bytesArray = ipfsHashToSolBytesArray(ipfsResult);
-
-      if (reason == StopReasons.STOPPED) {
-        await this.sdk.jobs.complete(bytesArray, jobId);
-      } else {
-        await this.sdk.jobs.submitResult(
-          bytesArray,
-          run,
-          this.getJobOrThrow().market.toString(),
-        );
-      }
+      owed = false;
+      this.repository.setFinishedJob(jobId);
     } catch (error) {
+      if (isRunClosedError(error)) owed = false;
       throw new Error(`Failed to finish job: ${this.formatErrorDetails(error)}`);
+    } finally {
+      if (owed) await this.releaseRuntime();
+      else await this.removeRuntime();
     }
   }
 
-  async clearOldJobs(): Promise<void> {
-    const date = new Date();
-    date.setDate(date.getDate() - 1);
+  /**
+   * The result to submit: the hash the job's runtime pinned, or, when it
+   * pinned none (it never started, or failed to publish), the outcome alone,
+   * pinned here.
+   */
+  private async resultHash(): Promise<string> {
+    const status = this.runtime?.status;
+    if (status?.result?.ipfsHash) return status.result.ipfsHash;
 
-    for (const id in this.repository.getFlows()) {
-      const flow = this.repository.getFlow(id);
-      if (flow.state.endTime && flow.state.endTime < date.valueOf()) {
-        this.repository.deleteflow(id);
-      }
-    }
+    return IpfsClientSingleton.pin(
+      status ? outcomeOnlyResult(status) : this.unstartedResult(),
+    );
+  }
+
+  /** The result of a job that never got a runtime. */
+  private unstartedResult(): FlowState {
+    const failed = this.startFailure !== undefined;
+    return {
+      status: failed ? 'failed' : '',
+      startTime: 0,
+      endTime: null,
+      opStates: [],
+      errors: failed ? [this.formatErrorDetails(this.startFailure)] : [],
+    };
+  }
+
+  /**
+   * Removes the job's sidecar and whatever is left of the job, and its
+   * directory, taking what the job changed in the cache records first.
+   */
+  private async removeRuntime(): Promise<void> {
+    const runtime = this.runtime;
+    this.runtime = undefined;
+    await runtime?.remove();
+  }
+
+  /**
+   * Lets go of the job's runtime, leaving it for the next start to take over.
+   * The session is kept, released: a submit retried before then (nodeStop)
+   * reads the result from it.
+   */
+  private async releaseRuntime(): Promise<void> {
+    await this.runtime?.release();
+  }
+
+  /**
+   * Removes the directories of jobs nothing will come back for, all but
+   * `liveJob`'s (see JobRuntimeSession.removeLeftovers).
+   */
+  async removeLeftoverJobs(liveJob?: string): Promise<void> {
+    await JobRuntimeSession.removeLeftovers(
+      this.dataDir,
+      this.provider.resourceManager,
+      liveJob,
+    );
   }
 }

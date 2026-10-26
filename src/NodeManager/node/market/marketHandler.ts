@@ -1,6 +1,5 @@
 import chalk from "chalk";
-import { Client as SDK, Market } from "@nosana/sdk";
-import { PublicKey } from "@solana/web3.js";
+import { address, type Address, type Market, type NosanaClient } from "@nosana/kit";
 
 import { HostManager, FeedbackReport } from "./hostManager.js";
 import { Benchmark } from "./benchmark.js";
@@ -8,7 +7,6 @@ import { NodeNotRegisteredError } from "../../errors/NodeNotRegisteredError.js";
 import { NodeBannedError } from "../../errors/NodeBannedError.js";
 import { NodeNotQualifiedError } from "../../errors/NodeNotQualifiedError.js";
 import { Provider } from "../../provider/Provider.js";
-import { NodeRepository } from "../../repository/NodeRepository.js";
 import { MarketAccessHandler } from "./marketAccess.js";
 import { sleep } from "../../utils/utils.js";
 
@@ -17,19 +15,22 @@ const MAX_BENCHMARK_RETRIES = 3;
 
 export class MarketHandler {
   private market: Market | undefined;
-  private address: PublicKey;
+  private address: Address;
   private checkQueuedInterval?: NodeJS.Timeout; // Interval to check market queue
+  /** Moves on each stop, so a start that was stopped meanwhile knows it. */
+  private queueMonitoring = 0;
   private marketAccessHandler: MarketAccessHandler;
 
   private inMarket = false;
 
   constructor(
-    private sdk: SDK,
+    private kit: NosanaClient,
     private provider: Provider,
-    private repository: NodeRepository,
+    /** The node's data directory, where a benchmark's directory is made. */
+    private dataDir: string,
   ) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
-    this.marketAccessHandler = new MarketAccessHandler(this.sdk);
+    this.address = this.kit.wallet!.address;
+    this.marketAccessHandler = new MarketAccessHandler(this.kit);
   }
 
   public clear(): void {
@@ -66,9 +67,9 @@ export class MarketHandler {
       const benchmark = new Benchmark(
         result.benchmarkId ?? result.jobDefinition.id,
         result.jobDefinition,
-        this.sdk,
+        this.kit,
         this.provider,
-        this.repository,
+        this.dataDir,
       );
       await benchmark.run();
       // Re-poll within the same request-market cycle, echoing the session the
@@ -112,7 +113,7 @@ export class MarketHandler {
       throw new NodeNotQualifiedError(result.nextTestAt);
     }
 
-    const onchainMarket = await this.sdk.jobs.getMarket(result.market.address);
+    const onchainMarket = await this.kit.jobs.market(address(result.market.address));
     if (!onchainMarket) {
       throw new Error(
         `Requested market ${result.market.address} not found on-chain`,
@@ -197,7 +198,7 @@ export class MarketHandler {
   private async logLatestMeasurements(): Promise<void> {
     let response;
     try {
-      response = await HostManager.getNodeMetrics(this.address.toString());
+      response = await HostManager.getNodeMetrics(this.address);
     } catch (error) {
       console.warn(chalk.yellow("Could not fetch latest measurements:"), error);
       return;
@@ -229,7 +230,7 @@ export class MarketHandler {
 
   public async check(market: string): Promise<Market> {
     try {
-      return await this.sdk.jobs.getMarket(market);
+      return await this.kit.jobs.market(address(market));
     } catch (error) {
       throw new Error(`Error resolving Market: ${error}`);
     }
@@ -238,7 +239,9 @@ export class MarketHandler {
   public async stopMarket(): Promise<boolean> {
     if (this.market) {
       try {
-        await this.sdk.jobs.stop(this.market.address);
+        await this.kit.solana.buildSignAndSend(
+          await this.kit.jobs.stop({ market: this.market.address }),
+        );
       } catch (e: any) {
         return false;
       }
@@ -248,7 +251,7 @@ export class MarketHandler {
 
   public async getJobMarket(market: string): Promise<Market> {
     try {
-      this.market = await this.sdk.jobs.getMarket(market);
+      this.market = await this.kit.jobs.market(address(market));
       return this.market;
     } catch (error) {
       throw new Error("market does not exists");
@@ -261,7 +264,7 @@ export class MarketHandler {
 
   public async setMarket(market: string): Promise<Market> {
     try {
-      this.market = await this.sdk.jobs.getMarket(market);
+      this.market = await this.kit.jobs.market(address(market));
       return this.market;
     } catch (error) {
       throw new Error("market does not exists");
@@ -271,14 +274,10 @@ export class MarketHandler {
   public async checkQueuedInMarket(): Promise<Market | undefined> {
     let markets = [];
 
-    markets = await this.sdk.jobs.allMarkets();
+    markets = await this.kit.jobs.markets();
 
     for (const market of markets) {
-      if (
-        market?.queue?.some(
-          (e: PublicKey) => e.toString() === this.address.toString(),
-        )
-      ) {
+      if (market?.queue?.includes(this.address)) {
         this.market = market;
         return this.getMarket();
       }
@@ -287,12 +286,18 @@ export class MarketHandler {
     return undefined;
   }
 
-  public async join(accessKey?: PublicKey): Promise<Market> {
+  /** Enters the market's queue, with the access key when the market has one. */
+  public async join(accessKey?: Address): Promise<Market> {
     if (!this.market) {
       throw new Error("market not defined");
     }
     try {
-      await this.sdk.jobs.work(this.market.address, accessKey);
+      await this.kit.solana.buildSignAndSend(
+        await this.kit.jobs.work({
+          market: this.market.address,
+          ...(accessKey ? { nft: accessKey } : {}),
+        }),
+      );
       this.inMarket = true;
     } catch (e) {
       throw new Error(`could not join queue: ${e}`);
@@ -302,23 +307,22 @@ export class MarketHandler {
   }
 
   public async refresh(): Promise<Market> {
-    return this.setMarket(this.market?.address.toString() as string);
+    return this.setMarket(this.market?.address as string);
   }
 
   public async leave(): Promise<void> {
     if (this.market) {
       try {
-        await this.sdk.jobs.stop(this.market.address);
+        await this.kit.solana.buildSignAndSend(
+          await this.kit.jobs.stop({ market: this.market.address }),
+        );
       } catch (error) { }
       this.inMarket = false;
     }
   }
 
   public processMarketQueuePosition(market: Market, isFirst: boolean) {
-    const position =
-      market.queue.findIndex(
-        (e: any) => e.toString() === this.address.toString(),
-      ) + 1;
+    const position = market.queue.indexOf(this.address) + 1;
     return {
       position,
       count: market.queue.length,
@@ -330,6 +334,7 @@ export class MarketHandler {
   ): Promise<void> {
     // Ensure no multiple intervals
     this.stopMarketQueueMonitoring();
+    const monitoring = this.queueMonitoring;
 
     try {
       // Perform an immediate check
@@ -338,6 +343,10 @@ export class MarketHandler {
     } catch (error) {
       console.warn("\nCould not update queue status", error);
     }
+
+    // Stopped while the first check was out, the callback's own stop
+    // included: an interval set now would never be cleared.
+    if (monitoring !== this.queueMonitoring) return;
 
     // Check market queue status every minute
     this.checkQueuedInterval = setInterval(async () => {
@@ -352,6 +361,7 @@ export class MarketHandler {
 
   // Stop monitoring market queue status
   public stopMarketQueueMonitoring(): void {
+    this.queueMonitoring++;
     if (this.checkQueuedInterval) {
       clearInterval(this.checkQueuedInterval);
       this.checkQueuedInterval = undefined; // Clean up reference

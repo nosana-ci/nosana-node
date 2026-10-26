@@ -1,17 +1,18 @@
+import { existsSync } from 'fs';
 import os from 'os';
+import { OperationError } from '@nosana/common';
 import {
   Container,
   ContainerCreateOptions,
   ImageInfo,
   Image,
-  MountSettings,
   Volume,
   VolumeCreateResponse,
   VolumeInspectInfo,
   ContainerInspectInfo,
   ContainerInfo,
 } from 'dockerode';
-import { DockerAuth } from '@nosana/sdk';
+import { DockerAuth } from '@nosana/kit';
 
 import type { OrchestrationHooks } from '../hooks.js';
 import { DockerExtended } from './dockerExtended/index.js';
@@ -23,6 +24,32 @@ import {
 import { ReturnedStatus } from '../types.js';
 import { createDockerRunOptions } from './createDockerRunOptions.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
+
+/** Docker writes `/.dockerenv` into every container, podman `/run/.containerenv`. */
+function insideContainer(): boolean {
+  return existsSync('/.dockerenv') || existsSync('/run/.containerenv');
+}
+
+/**
+ * `path` as a host path through the mount holding it, the most specific when
+ * mounts nest; undefined when none holds it. Podman reports a destination as
+ * it was given, trailing slash and all.
+ */
+function hostPathThrough(
+  mounts: { Source?: string; Destination?: string }[],
+  path: string,
+): string | undefined {
+  let through: { source: string; dest: string } | undefined;
+  for (const { Source, Destination } of mounts) {
+    const dest = Destination?.replace(/\/+$/, '');
+    if (!Source || !dest) continue;
+    if (path !== dest && !path.startsWith(`${dest}/`)) continue;
+    if (!through || dest.length > through.dest.length) {
+      through = { source: Source.replace(/\/+$/, ''), dest };
+    }
+  }
+  return through && through.source + path.slice(through.dest.length);
+}
 
 export class DockerContainerOrchestration
   implements ContainerOrchestrationInterface {
@@ -129,19 +156,31 @@ export class DockerContainerOrchestration
   }
 
   async resolveHostPath(path: string): Promise<string> {
+    // On a bare host the path already is a host path.
+    if (!insideContainer()) return path;
     try {
-      // A container's hostname is its id unless overridden, so this finds the
-      // node's own container; on a bare host the lookup fails and the path is
-      // already a host path.
+      // A container's hostname is its id unless overridden, so this finds
+      // this process's own container.
       const self = await this.docker.getContainer(os.hostname()).inspect();
-      const mount = self.Mounts?.find(
-        (m) => path === m.Destination || path.startsWith(`${m.Destination}/`),
-      );
-      if (!mount?.Source) return path;
-      return mount.Source + path.slice(mount.Destination.length);
+      return hostPathThrough(self.Mounts ?? [], path) ?? path;
     } catch (_) {
-      return path;
+      // Not found by hostname: nosana/podman runs every container in its own
+      // UTS namespace (utsns="host"), so all of them have its hostname. Ours
+      // is among the running containers with a mount holding the path; when
+      // those all map it to one host path, that is ours.
     }
+    try {
+      const sources = new Set(
+        (await this.docker.listContainers()).map((info) =>
+          hostPathThrough(info.Mounts ?? [], path),
+        ),
+      );
+      sources.delete(undefined);
+      if (sources.size === 1) return [...sources][0]!;
+    } catch (_) {
+      // Unresolved, as below.
+    }
+    return path;
   }
 
   getConnection() {
@@ -170,10 +209,7 @@ export class DockerContainerOrchestration
         authorisation,
       );
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'image-pull-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'image-pull-error');
     }
   }
 
@@ -216,10 +252,7 @@ export class DockerContainerOrchestration
         abortSignal: liveAbortSignal(controller?.signal),
       });
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'resource-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'resource-error');
     }
   }
 
@@ -242,10 +275,7 @@ export class DockerContainerOrchestration
     try {
       return await this.docker.createVolume({ Name: name });
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'resource-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'resource-error');
     }
   }
 
@@ -330,6 +360,13 @@ export class DockerContainerOrchestration
     this.hooks.tracker?.trackContainer(id, { name });
   }
 
+  /** The run's labels, over the ones every container started here carries. */
+  protected withHookLabels(args: RunContainerArgs): RunContainerArgs {
+    return this.hooks.labels
+      ? { ...args, labels: { ...this.hooks.labels, ...args.labels } }
+      : args;
+  }
+
   async runContainer(
     args: ContainerCreateOptions,
     controller?: AbortController,
@@ -341,6 +378,9 @@ export class DockerContainerOrchestration
 
       const container = await this.docker.createContainer({
         ...args,
+        ...(this.hooks.labels
+          ? { Labels: { ...this.hooks.labels, ...args.Labels } }
+          : {}),
         abortSignal: liveAbortSignal(controller?.signal),
       });
       this.recordContainer(container.id, args.name);
@@ -350,10 +390,7 @@ export class DockerContainerOrchestration
       }
       return container;
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'container-runtime-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'container-runtime-error');
     }
   }
 
@@ -363,7 +400,7 @@ export class DockerContainerOrchestration
   ): Promise<Container> {
     try {
       const container = await this.docker.createContainer({
-        ...createDockerRunOptions(image, args, this.gpu),
+        ...createDockerRunOptions(image, this.withHookLabels(args), this.gpu),
       });
 
       this.recordContainer(container.id, args.name, args.track);
@@ -380,10 +417,7 @@ export class DockerContainerOrchestration
 
       return container;
     } catch (error) {
-      if (error instanceof Error) {
-        error.eventType = 'container-runtime-error';
-      }
-      throw error;
+      throw OperationError.wrap(error, 'container-runtime-error');
     }
   }
 

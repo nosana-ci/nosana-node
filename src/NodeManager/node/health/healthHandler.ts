@@ -1,28 +1,24 @@
-import { Market, Client as SDK } from '@nosana/sdk';
-import { PublicKey } from '@solana/web3.js';
+import type { Market, NosanaClient } from '@nosana/kit';
 import { MarketHandler } from '../market/marketHandler.js';
 import { BalanceHandler } from '../balance/balanceHandler.js';
 import { KeyHandler } from '../key/keyHandler.js';
-import { applyLoggingProxyToClass } from '../../monitoring/proxy/loggingProxy.js';
+import { applyLoggingProxyToClass } from '@nosana/common';
 import { StakeHandler } from '../stake/StakeHandler.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { askYesNoQuestion } from '../../utils/utils.js';
 export class HealthHandler {
-  private address: PublicKey;
-
   private balanceHandler: BalanceHandler;
   private stakeHandler: StakeHandler;
 
   constructor(
-    private sdk: SDK,
+    private kit: NosanaClient,
     private containerOrchestration: ContainerOrchestrationInterface,
     private marketHandler: MarketHandler,
     private keyHandler: KeyHandler,
   ) {
-    this.address = this.sdk.solana.provider!.wallet.publicKey;
 
-    this.balanceHandler = new BalanceHandler(this.sdk);
-    this.stakeHandler = new StakeHandler(this.sdk);
+    this.balanceHandler = new BalanceHandler(this.kit);
+    this.stakeHandler = new StakeHandler(this.kit);
 
     applyLoggingProxyToClass(this);
   }
@@ -79,8 +75,6 @@ export class HealthHandler {
       await this.stakeHandler.createStakingAccount();
     }
 
-    let stake = this.stakeHandler.getStakeAccount();
-
     if (
       !this.stakeHandler.canProceedWithoutStake(
         market,
@@ -92,7 +86,6 @@ export class HealthHandler {
         this.stakeHandler.getStakeActionQuerytext(market),
         async () => {
           await this.stakeHandler.topUpStakingAccount(market);
-          stake = this.stakeHandler.getStakeAccount();
         },
         () => {
           this.stakeHandler.failTopUpStakingAccount();

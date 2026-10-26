@@ -16,19 +16,26 @@ import path from 'path';
 const distDir = path.resolve(process.cwd(), process.argv[2] ?? 'dist');
 const packagesDir = path.resolve(process.cwd(), 'packages');
 
-// name -> emitted entry point, for every workspace package tsc emitted.
-// Workspace packages tsc did not emit stay in `missing`: an import of one
-// would never resolve at runtime. Published @nosana packages (sdk, ssh,
-// ipfs, ...) are not workspace packages and stay bare.
+// specifier -> emitted entry point, for every `exports` entry of every
+// workspace package tsc emitted (`@nosana/job-runtime`,
+// `@nosana/job-runtime/host`, ...). Entries tsc did not emit stay in
+// `missing`: an import of one would never resolve at runtime. Published
+// @nosana packages (sdk, ssh, ipfs, ...) are not workspace packages and stay
+// bare.
 const targets = {};
 const missing = new Set();
 for (const dir of fs.readdirSync(packagesDir)) {
   const manifest = path.join(packagesDir, dir, 'package.json');
   if (!fs.existsSync(manifest)) continue;
-  const { name } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-  const entry = path.join(distDir, 'packages', dir, 'src/index.js');
-  if (fs.existsSync(entry)) targets[name] = entry;
-  else missing.add(name);
+  const { name, exports = { '.': './src/index.ts' } } = JSON.parse(
+    fs.readFileSync(manifest, 'utf8'),
+  );
+  for (const [subpath, source] of Object.entries(exports)) {
+    const specifier = path.posix.join(name, subpath);
+    const entry = path.join(distDir, 'packages', dir, source.replace(/\.ts$/, '.js'));
+    if (fs.existsSync(entry)) targets[specifier] = entry;
+    else missing.add(specifier);
+  }
 }
 
 function walk(dir, files = []) {
@@ -59,7 +66,7 @@ for (const file of walk(distDir)) {
       pre + relSpecifier(file, entry) + post,
     );
   }
-  for (const m of updated.matchAll(/from\s+['"](@nosana\/[a-z-]+)['"]/g)) {
+  for (const m of updated.matchAll(/from\s+['"](@nosana\/[\w./-]+)['"]/g)) {
     if (missing.has(m[1])) unresolved.add(`${m[1]} in ${file}`);
   }
   if (updated !== original) {

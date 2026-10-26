@@ -1,16 +1,15 @@
-import type { Client } from "@nosana/sdk";
 
 import { ApiHandler } from './node/api/ApiHandler.js';
 import { BasicNode } from './node/Node.js';
-import { createLoggingProxy } from './monitoring/proxy/loggingProxy.js';
+import { createLoggingProxy } from '@nosana/common';
 import { state } from './monitoring/state/NodeState.js';
 import { stateStreaming } from './monitoring/streaming/StateStreamer.js';
 import { log } from './monitoring/log/NodeLog.js';
 import { logStreaming } from './monitoring/streaming/LogStreamer.js';
 import { consoleLogging } from './monitoring/log/console/ConsoleLogger.js';
 import { validateCLIVersion } from '../version/index.js';
+import { updateWatcher } from '../version/updateWatcher.js';
 import { checkForMaintenance } from './checkForMaintenance.js';
-import { configs } from './configs/configs.js';
 import { ping } from './monitoring/ping/PingHandler.js';
 import { LogMonitoringRegistry } from './monitoring/LogMonitoringRegistry.js';
 import { checkWSLStatus } from './utils/wslCheck.js';
@@ -123,16 +122,30 @@ export default class NodeManager {
     }
 
     /**
-     * maintenance
-     */
-    await this.node.maintenance();
-
-    /**
      * WSL check
      * - Shows warning message for all WSL hosts
      * - Throws WSLBlockedError after December 15, 2025 to prevent queue joining
      */
     checkWSLStatus(this.node.getSystemEnvironment());
+
+    /**
+     * live job
+     *
+     * a run this node still holds is a job that carried on in its runtime
+     * while the node restarted (for an update, say). The node goes straight
+     * to taking it over: it requests no market, as the host manager can answer
+     * with a benchmark, which would run next to the job and compete for its GPU.
+     */
+    const liveJob = await this.node.liveJob();
+
+    /**
+     * job runtime image
+     *
+     * pulled first, before the market is requested: the benchmark the host
+     * manager can answer with runs in a sidecar too, and neither it nor a
+     * job's sidecar should wait on a registry
+     */
+    await this.node.pullJobRuntimeImage();
 
     /**
      * market
@@ -141,7 +154,7 @@ export default class NodeManager {
      * we can pass a requested market or let the host manager recommend us one
      */
     let market;
-    if (!marketArg) {
+    if (!marketArg && !liveJob) {
       market = await this.node.requestMarket();
     }
 
@@ -164,18 +177,15 @@ export default class NodeManager {
      * setup
      *
      * this sets up everything need, downloads needed resources ...
+     * a live job gets the resync and the sweep, which spare it, but not the
+     * market's resources: it needs none, and its sidecar has the cache
      */
-    if (market) {
-      await this.node.setup(market);
+    if (market || liveJob) {
+      await this.node.setup(liveJob);
     }
-
-    /**
-     * job runtime image
-     *
-     * pulled here, with or without a requested market, so a job's sidecar
-     * never waits on a registry
-     */
-    await this.node.pullJobRuntimeImage();
+    if (market) {
+      await this.node.fetchMarketResources(market);
+    }
 
     /**
      * this variable was added to know when the node has gone past the setup/checks stages
@@ -184,6 +194,12 @@ export default class NodeManager {
      * these stages else we want to restart the node process on error
      */
     this.inJobLoop = true;
+
+    /**
+     * From here on a release is installed as it comes and switched to at the
+     * next point leaving costs the job nothing (see UpdateWatcher).
+     */
+    updateWatcher.start();
 
     if (!(await this.node.isApiActive())) {
       throw new Error("Node API is detected offline");

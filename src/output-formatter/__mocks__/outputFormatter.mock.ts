@@ -1,4 +1,4 @@
-vi.mock('../json/JsonOutputFormatter', () => {
+vi.mock('../json/JsonOutputFormatter.js', () => {
   return {
     JsonOutputFormatter: vi.fn().mockImplementation(() => {
       return {
@@ -9,7 +9,7 @@ vi.mock('../json/JsonOutputFormatter', () => {
   };
 });
 
-vi.mock('../text/TextOutputFormatter', () => {
+vi.mock('../text/TextOutputFormatter.js', () => {
   return {
     TextOutputFormatter: vi.fn().mockImplementation(() => {
       return {
