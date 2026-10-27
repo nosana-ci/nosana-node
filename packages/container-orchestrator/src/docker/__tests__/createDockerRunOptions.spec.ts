@@ -44,6 +44,22 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig?.PidMode).toBe('host');
   });
 
+  it('runs as the given user with the given supplementary groups', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      { name: 'test', user: '0:0', group_add: ['999'] },
+      'all',
+    );
+    expect(options.User).toBe('0:0');
+    expect(options.HostConfig?.GroupAdd).toEqual(['999']);
+  });
+
+  it("runs as the image's user with no extra groups by default", () => {
+    const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(options.User).toBe('');
+    expect(options.HostConfig).not.toHaveProperty('GroupAdd');
+  });
+
   it('sets no pid mode by default', () => {
     const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
     expect(options.HostConfig).not.toHaveProperty('PidMode');

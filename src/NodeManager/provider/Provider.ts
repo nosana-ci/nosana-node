@@ -1,3 +1,5 @@
+import fs from 'fs/promises';
+
 import { configs } from '../configs/configs.js';
 import { NodeRepository } from '../repository/NodeRepository.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
@@ -11,8 +13,10 @@ import {
 import {
   JOB_RUNTIME_CONTAINER_PREFIX,
   JOB_RUNTIME_DATA_DIR,
+  JOB_RUNTIME_GID,
   JOB_RUNTIME_HOST_DIR,
   JOB_RUNTIME_PORT,
+  JOB_RUNTIME_UID,
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from '@nosana/job-runtime/host';
@@ -234,6 +238,8 @@ export class Provider {
       // Cached by pullJobRuntimeImage before the job loop, so normally no pull.
       this.containerOrchestration.pullImage(jobRuntime.containerImage),
     ]);
+    // A use, so the cache's resync keeps the image while jobs run on it.
+    await this.resourceManager.images.setImage(jobRuntime.containerImage);
 
     // The same socket path as the SSH sidecar (see withSshSidecar).
     const socketDest =
@@ -243,9 +249,22 @@ export class Provider {
     const rpc = getKit().config.solana.rpcEndpoint;
     const node = nodeAddress();
     const { teeRuntime, gpu } = this.containerOrchestration;
+    const labels = {
+      [JOB_LABEL]: jobAddress,
+      [NODE_LABEL]: node,
+      [SERVICE_LABEL]: 'job-runtime',
+    };
+
+    const socketGroup = await this.jobRuntimeSocketGroup();
+    await this.ownJobRuntimeVolume(name, jobRuntime.containerImage, labels);
 
     await this.containerOrchestration.runFlowContainer(jobRuntime.containerImage, {
       name,
+      // The image's unprivileged user, in the runtime socket's group so it
+      // can use the socket; root only where the socket cannot be shared.
+      ...(socketGroup === undefined
+        ? { user: '0:0' }
+        : { group_add: [String(socketGroup)] }),
       // GPU stats need the device; a node without GPUs (which may have no
       // GPU driver either) gives its sidecar none.
       ...(this.repository.getNodeInfo().gpus.devices.length > 0 ? { gpu: true } : {}),
@@ -287,11 +306,7 @@ export class Provider {
           dest: JOB_RUNTIME_HOST_DIR,
         },
       ],
-      labels: {
-        [JOB_LABEL]: jobAddress,
-        [NODE_LABEL]: node,
-        [SERVICE_LABEL]: 'job-runtime',
-      },
+      labels,
       // The socket makes a compromised sidecar root on the host whatever
       // runs inside it, so the container itself gets nothing it does not
       // need: no capabilities (the API, nvidia-smi and /proc need none), no
@@ -303,6 +318,68 @@ export class Provider {
         pidsLimit: 256,
       },
     });
+  }
+
+  /**
+   * The group a sidecar needs to use the runtime socket: the socket's own,
+   * which is opened to its group where it is root's alone (podman serves its
+   * socket that way; docker's is its `docker` group's already). The socket
+   * is the one the node itself uses, bound into its container read-write,
+   * so the change reaches the socket the sidecar gets bound. Undefined when
+   * the socket cannot be read or changed (a TCP endpoint, a dev socket the
+   * user does not own), in which case the sidecar runs as root, as it did
+   * before, rather than not at all.
+   */
+  private async jobRuntimeSocketGroup(): Promise<number | undefined> {
+    const { socketPath } = this.containerOrchestration;
+    try {
+      const { gid, mode } = await fs.stat(socketPath);
+      if ((mode & 0o060) !== 0o060) {
+        await fs.chmod(socketPath, (mode & 0o777) | 0o060);
+      }
+      return gid;
+    } catch (error) {
+      console.warn(
+        `The runtime socket at ${socketPath} cannot be shared with the job runtime (${error}); the job runtime runs as root.`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Makes the job's data volume the sidecar user's. A volume created as the
+   * sidecar starts takes the ownership of the image's mount point, which is
+   * the user's; one that is already there (a sidecar a previous node left,
+   * one that may have run as root) is chowned first, by a one-shot container
+   * on the same image, so that the sidecar can write its records.
+   */
+  private async ownJobRuntimeVolume(
+    volume: string,
+    image: string,
+    labels: Record<string, string>,
+  ): Promise<void> {
+    if (!(await this.containerOrchestration.hasVolume(volume))) return;
+    const name = `${volume}-chown`;
+    await this.containerOrchestration.stopAndDeleteContainer(name);
+    const container = await this.containerOrchestration.runFlowContainer(image, {
+      name,
+      user: '0:0',
+      entrypoint: [
+        'chown',
+        '-R',
+        `${JOB_RUNTIME_UID}:${JOB_RUNTIME_GID}`,
+        JOB_RUNTIME_DATA_DIR,
+      ],
+      volumes: [{ name: volume, dest: JOB_RUNTIME_DATA_DIR }],
+      labels: { ...labels, [SERVICE_LABEL]: 'job-runtime-chown' },
+    });
+    const { StatusCode } = await container.wait({ condition: 'not-running' });
+    await this.containerOrchestration.stopAndDeleteContainer(name);
+    if (StatusCode !== 0) {
+      throw new Error(
+        `The data volume ${volume} could not be made the job runtime's (chown exited ${StatusCode})`,
+      );
+    }
   }
 
   /**
@@ -449,8 +526,15 @@ export class Provider {
    * Pulls the job runtime image, so the next job's sidecar finds it local.
    * Runs before each job loop; a cached image costs no registry round trip.
    */
+  /**
+   * Pulls the sidecar image `.env` names and records it in the image cache,
+   * where the resync between jobs ages out what goes unused, so a bump's
+   * predecessor goes the way of any other image.
+   */
   public async pullJobRuntimeImage(): Promise<void> {
-    await this.containerOrchestration.pullImage(configs().jobRuntime.containerImage);
+    const image = configs().jobRuntime.containerImage;
+    await this.containerOrchestration.pullImage(image);
+    await this.resourceManager.images.setImage(image);
   }
 
   /**

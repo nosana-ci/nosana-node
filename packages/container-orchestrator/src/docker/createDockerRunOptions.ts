@@ -32,6 +32,8 @@ export function createDockerRunOptions(
     labels,
     security,
     pid_mode,
+    user,
+    group_add,
   }: RunContainerArgs,
   gpuOption: string,
 ): ContainerCreateOptions {
@@ -51,7 +53,7 @@ export function createDockerRunOptions(
   return {
     name: name,
     Hostname: '',
-    User: '',
+    User: user ?? '',
     AttachStdin: false,
     AttachStdout: true,
     AttachStderr: true,
@@ -103,6 +105,7 @@ export function createDockerRunOptions(
         ? { SecurityOpt: ['no-new-privileges'] }
         : {}),
       ...(pid_mode ? { PidMode: pid_mode } : {}),
+      ...(group_add ? { GroupAdd: group_add } : {}),
     },
   };
 }

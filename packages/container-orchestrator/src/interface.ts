@@ -48,6 +48,10 @@ export type RunContainerArgs = {
   };
   /** Shares the host's pid namespace with the container (`--pid=host`). */
   pid_mode?: 'host';
+  /** The user (`uid[:gid]`) the container runs as; the image's by default. */
+  user?: string;
+  /** Supplementary groups (gids) for the container's user (`--group-add`). */
+  group_add?: string[];
   /**
    * Runs between create and start with the container handle, so files can be
    * put in place before the entrypoint runs. A failure removes the created
