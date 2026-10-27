@@ -9,7 +9,7 @@
 
 # Stage 1: compile the package. The repo's lifecycle scripts (host-manager
 # schema fetch, ts-patch, typia) serve the node's own build and are skipped.
-FROM node:20-bookworm-slim AS build
+FROM node:22.23.4-bookworm-slim AS build
 
 WORKDIR /nosana
 COPY package.json npm-shrinkwrap.json tsconfig.json ./
@@ -28,7 +28,7 @@ RUN npx tsc -p packages/job-runtime/tsconfig.build.json \
 # Stage 2: the runtime. A glibc base is the one hard requirement: the mounted
 # nvidia-smi is dynamically linked against it. Nothing else is installed: the
 # GPU stats sampling walks a GPU process up to its container through /proc.
-FROM node:20-bookworm-slim
+FROM node:22.23.4-bookworm-slim
 
 # Tell the NVIDIA runtime to mount the management tools (nvidia-smi and
 # libnvidia-ml) and the compute libraries, whatever the daemon's defaults.
