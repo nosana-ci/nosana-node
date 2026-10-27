@@ -44,15 +44,22 @@ async function probeHostPids(): Promise<{ ok: boolean; detail: string }> {
   }
 }
 
+/** The sidecar runs as the image's unprivileged user, never as root. */
+function probeUser(): { ok: boolean; detail: string } {
+  const uid = process.getuid?.();
+  return { ok: uid !== undefined && uid !== 0, detail: `uid ${uid}` };
+}
+
 async function probe(): Promise<never> {
   const [nvidiaSmi, hostPids] = await Promise.all([
     probeNvidiaSmi(),
     probeHostPids(),
   ]);
+  const user = probeUser();
 
-  console.log(JSON.stringify({ nvidiaSmi, hostPids }, null, 2));
+  console.log(JSON.stringify({ nvidiaSmi, hostPids, user }, null, 2));
 
-  process.exit(nvidiaSmi.ok && hostPids.ok ? 0 : 1);
+  process.exit(nvidiaSmi.ok && hostPids.ok && user.ok ? 0 : 1);
 }
 
 /**

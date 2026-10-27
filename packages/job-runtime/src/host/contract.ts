@@ -35,6 +35,10 @@ export const JOB_RUNTIME_PORT = 8080;
 /** Where the sidecar's data volume (its records of the job) is mounted. */
 export const JOB_RUNTIME_DATA_DIR = '/nosana-job-runtime';
 
+/** The uid and gid the sidecar image runs as (its `node` user, never root). */
+export const JOB_RUNTIME_UID = 1000;
+export const JOB_RUNTIME_GID = 1000;
+
 /**
  * What the sidecar runs. An `onchain` job it resolves itself from its
  * address, serving its poster the job API and pinning its result. An `inline`

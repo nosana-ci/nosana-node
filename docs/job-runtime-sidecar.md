@@ -209,7 +209,12 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
   every container of the job, two `nvidia-smi` runs (`--query-gpu` for the
   per-device totals, `pmon -c 1 -s um` for each GPU process's sm% and
   framebuffer MiB), each GPU pid walked up to the container's init pid through
-  `/proc/<pid>/status` (host pids, thanks to `--pid=host`).
+  `/proc/<pid>/status` (host pids, thanks to `--pid=host`). Where pmon lists
+  no process at all, every device stands in whole: that is an idle host, or a
+  sidecar that cannot resolve the pids the driver reports because its "host"
+  pid namespace is a container's (podman inside a `podman` docker container
+  started without `--pid=host`, as `start.sh` did before version 1.1.2-2),
+  where a job's GPU would otherwise read as zero for as long as it runs.
 - `/log` streams the job's phases (pulls and their progress, resource downloads,
   containers, workload stdout, the sidecar's own phases) in the node's frames,
   and `/status` the flow's status. `/endpoints` reports a service `ONLINE` once
@@ -268,12 +273,20 @@ job), with these differences:
 **`job-runtime-<jobId>`** from `JOB_RUNTIME_IMAGE`, tracked like any job
 container:
 
+- As the image's unprivileged user (`node`, uid 1000), never root, with the
+  runtime socket's group added so it can use the socket. The node opens a
+  socket that is root's alone (podman's) to its group first; where the socket
+  can be neither read nor changed the sidecar runs as root, with a warning,
+  rather than not at all.
 - `--pid=host`, and GPU access on a node with GPUs, for the GPU stats.
 - The runtime socket mounted read-only at `/var/run/docker.sock`
   (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
   read-only mount still allows API calls over the socket.
 - Named volume `job-runtime-<jobId>` at `/nosana-job-runtime`: the job's records
-  (`job.json`), so a sidecar that is recreated takes the job up from them.
+  (`job.json`), so a sidecar that is recreated takes the job up from them. A
+  new volume takes the user's ownership from the image's mount point; one a
+  previous sidecar left (possibly one that ran as root) is chowned first by a
+  one-shot `job-runtime-<jobId>-chown` container on the same image.
 - The job's directory bound at `/nosana-host`.
 - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
   node starts it again, and starts a new one on the same volume when the
@@ -370,10 +383,13 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   limits that: every route checks the owner's signature first; the only onchain
   lookup an unauthenticated client can trigger is the sidecar's own job (cached
   30 s); WS frames are capped at 1 MiB; the container runs with every capability
-  dropped, `no-new-privileges` and a pid limit. It also shares the host pid
+  dropped, `no-new-privileges` and a pid limit, as an unprivileged user, which
+  on the shared host pid namespace is what keeps it from signalling host
+  processes or reading their `/proc` entries. It also shares the host pid
   namespace (to map GPU processes to containers) and the GPU. Not done: a socket
-  proxy that allows only the calls the sidecar makes, a non-root user in the
-  image, and a way to attribute GPU processes without the host pid namespace.
+  proxy that allows only the calls the sidecar makes, and a way to attribute
+  GPU processes without the host pid namespace (without it the whole device
+  stands in for the job, see `/stats` above).
 - **The job's socket and directory are reachable by anyone who can reach the
   node's data directory**: the socket is mode `0666` and the directory `0777`,
   so a sidecar running as another user than the node can use them. Under

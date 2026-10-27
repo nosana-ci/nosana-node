@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs/promises';
 
 import { Provider } from '../Provider.js';
 
@@ -38,6 +39,10 @@ vi.mock('../../sdk/index.js', () => ({
   nodeAddress: () => TEST_NODE,
 }));
 
+vi.mock('fs/promises', () => ({
+  default: { stat: vi.fn(), chmod: vi.fn() },
+}));
+
 vi.mock('@nosana/common', async () => {
   const { EventEmitter } = await import('events');
   return {
@@ -57,12 +62,18 @@ describe('Provider job runtime sidecar', () => {
 
   const sidecarArgs = () =>
     orchestration.runFlowContainer.mock.calls.find(
-      ([image]: [string]) => image === TEST_JOB_RUNTIME_IMAGE,
+      ([, args]: [string, { name: string }]) => args.name === `job-runtime-${TEST_JOB}`,
     )?.[1];
+
+  /** A socket as fs.stat reports it: a group-usable one unless said otherwise. */
+  const socket = (gid: number, mode = 0o660) =>
+    vi.mocked(fs.stat).mockResolvedValue({ gid, mode: 0o140000 | mode } as any);
 
   beforeEach(() => {
     kit.config.solana.rpcEndpoint = TEST_RPC;
     gpus = [{ index: 0 }];
+    socket(999);
+    vi.mocked(fs.chmod).mockResolvedValue(undefined);
     orchestration = {
       name: 'docker',
       gpu: 'all',
@@ -74,7 +85,11 @@ describe('Provider job runtime sidecar', () => {
       pullImage: vi.fn().mockResolvedValue(undefined),
       createNetwork: vi.fn().mockResolvedValue(undefined),
       listVolumes: vi.fn().mockResolvedValue([]),
-      runFlowContainer: vi.fn().mockResolvedValue({ id: 'container' }),
+      hasVolume: vi.fn().mockResolvedValue(false),
+      runFlowContainer: vi.fn().mockResolvedValue({
+        id: 'container',
+        wait: vi.fn(async () => ({ StatusCode: 0 })),
+      }),
       getContainersByLabels: vi.fn().mockResolvedValue([]),
       listContainersByLabels: vi.fn().mockResolvedValue([]),
       doesContainerExist: vi.fn().mockResolvedValue(true),
@@ -142,6 +157,7 @@ describe('Provider job runtime sidecar', () => {
       // No restart policy: the node starts it again (see JobRuntimeSession).
       expect(sidecarArgs()).toEqual({
         name: `job-runtime-${TEST_JOB}`,
+        group_add: ['999'],
         gpu: true,
         pid_mode: 'host',
         networks: { NOSANA_GATEWAY: {} },
@@ -183,6 +199,80 @@ describe('Provider job runtime sidecar', () => {
           pidsLimit: 256,
         },
       });
+    });
+
+    it("runs the sidecar as the image's user, in the group of the runtime socket it leaves as is", async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(fs.stat).toHaveBeenCalledWith('/var/run/docker.sock');
+      expect(fs.chmod).not.toHaveBeenCalled();
+      expect(sidecarArgs()).not.toHaveProperty('user');
+      expect(sidecarArgs().group_add).toEqual(['999']);
+    });
+
+    it("opens a socket that is root's alone to its group, as podman serves it", async () => {
+      socket(0, 0o600);
+
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(fs.chmod).toHaveBeenCalledWith('/var/run/docker.sock', 0o660);
+      expect(sidecarArgs().group_add).toEqual(['0']);
+    });
+
+    it('runs the sidecar as root, with a warning, when the socket cannot be shared', async () => {
+      vi.mocked(fs.stat).mockRejectedValue(new Error('ENOENT'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(sidecarArgs().user).toBe('0:0');
+      expect(sidecarArgs()).not.toHaveProperty('group_add');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('runs as root'));
+      warn.mockRestore();
+    });
+
+    it('leaves a new data volume to take ownership from the image', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(orchestration.hasVolume).toHaveBeenCalledWith(`job-runtime-${TEST_JOB}`);
+      expect(orchestration.runFlowContainer).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives a data volume a previous sidecar left to the sidecar's user before starting", async () => {
+      orchestration.hasVolume.mockResolvedValue(true);
+
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      const [[image, chown], [, sidecar]] = orchestration.runFlowContainer.mock.calls;
+      expect(image).toBe(TEST_JOB_RUNTIME_IMAGE);
+      expect(chown).toEqual({
+        name: `job-runtime-${TEST_JOB}-chown`,
+        user: '0:0',
+        entrypoint: ['chown', '-R', '1000:1000', '/nosana-job-runtime'],
+        volumes: [{ name: `job-runtime-${TEST_JOB}`, dest: '/nosana-job-runtime' }],
+        labels: {
+          'com.nosana.job': TEST_JOB,
+          'com.nosana.node': TEST_NODE,
+          'com.nosana.service': 'job-runtime-chown',
+        },
+      });
+      expect(sidecar.name).toBe(`job-runtime-${TEST_JOB}`);
+      expect(orchestration.stopAndDeleteContainer).toHaveBeenLastCalledWith(
+        `job-runtime-${TEST_JOB}-chown`,
+      );
+    });
+
+    it('does not start the sidecar when that chown fails', async () => {
+      orchestration.hasVolume.mockResolvedValue(true);
+      orchestration.runFlowContainer.mockResolvedValue({
+        id: 'chown',
+        wait: vi.fn(async () => ({ StatusCode: 1 })),
+      });
+
+      await expect(
+        provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain'),
+      ).rejects.toThrow('chown exited 1');
+      expect(sidecarArgs()).toBeUndefined();
     });
 
     it('starts an inline run’s sidecar as one, on a gateway network it makes sure of', async () => {

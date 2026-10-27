@@ -149,15 +149,20 @@ const percent = (used: number, total: number) =>
  * the sum of their framebuffer figures; when the driver reports none for that
  * device the whole-device figure stands in (exact on a device the container
  * has to itself, an overestimate on a shared one, never a false zero).
+ *
+ * A snapshot with no process at all is read the same way, with every device
+ * standing in whole: pmon lists none not only on an idle host but wherever it
+ * cannot resolve the pids the driver reports, which are the real host's. A
+ * sidecar whose "host" pid namespace is itself a container's (podman inside a
+ * docker container started without `--pid=host`) sees none of them, and the
+ * job's GPU would otherwise read as a false zero for as long as it runs.
  */
 export function attributeGpuStats(
   snapshot: GpuSnapshot,
   rootPid: number,
 ): GpuStat {
-  const perDevice = new Map<
-    string,
-    { device: GpuDevice; memoryUsedMiB?: number; smPercent?: number }
-  >();
+  type Share = { device: GpuDevice; memoryUsedMiB?: number; smPercent?: number };
+  const perDevice = new Map<string, Share>();
 
   for (const process of snapshot.processes) {
     const device = snapshot.devices.get(process.gpuUuid);
@@ -174,7 +179,11 @@ export function attributeGpuStats(
     perDevice.set(process.gpuUuid, share);
   }
 
-  const shares = [...perDevice.values()]
+  const attributed: Share[] =
+    snapshot.processes.length === 0
+      ? [...snapshot.devices.values()].map((device) => ({ device }))
+      : [...perDevice.values()];
+  const shares = attributed
     .sort((a, b) => a.device.index - b.device.index)
     .map(({ device, memoryUsedMiB, smPercent }) => ({
       device,

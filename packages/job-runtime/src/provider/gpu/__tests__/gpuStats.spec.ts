@@ -213,6 +213,46 @@ describe('attributeGpuStats', () => {
     });
   });
 
+  it('stands every device in whole when pmon lists no process at all', () => {
+    // What pmon prints where it cannot resolve the pids the driver reports:
+    // the sidecar is not in the real host's pid namespace (podman in docker).
+    const devices = parseGpuDevices(DEVICES);
+    const unresolved: GpuSnapshot = {
+      devices,
+      processes: parseGpuProcesses(
+        [
+          '# gpu         pid   type     sm    mem    enc    dec     fb    command',
+          '# Idx           #    C/G      %      %      %      %     MB    name',
+          '    0           -     -      -      -      -      -      -    -',
+          '    1           -     -      -      -      -      -      -    -',
+        ].join('\n'),
+        devices,
+      ),
+      parents: new Map(),
+    };
+    const stat = attributeGpuStats(unresolved, 1000);
+
+    expect(stat.devices).toEqual([
+      {
+        index: 0,
+        gpu_percent: 75,
+        memory_usage: 12000,
+        memory_limit: 24,
+        memory_percent: 48.83,
+      },
+      {
+        index: 1,
+        gpu_percent: 30,
+        memory_usage: 2048,
+        memory_limit: 24,
+        memory_percent: 8.33,
+      },
+    ]);
+    expect(stat.gpu_percent).toBe(105);
+    expect(stat.memory_usage).toBe(14048);
+    expect(stat.memory_limit).toBe(48);
+  });
+
   it('leaves out a GPU process whose ancestry does not reach the root', () => {
     const reading = snapshot();
     reading.parents = new Map([[1200, 1150]]); // 1150 exited mid-walk

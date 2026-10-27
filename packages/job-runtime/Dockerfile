@@ -48,4 +48,11 @@ RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=build /nosana/packages/job-runtime/dist ./packages/job-runtime/dist
 
+# The sidecar runs as the image's unprivileged user (`node`, uid 1000: see
+# JOB_RUNTIME_UID in src/host/contract.ts). The node adds the runtime socket's
+# group so the user can use the socket. The data volume is mounted on a
+# directory the user owns, which a volume created on it takes over.
+RUN mkdir -p /nosana-job-runtime && chown node:node /nosana-job-runtime
+USER node
+
 ENTRYPOINT ["node", "--no-warnings", "packages/job-runtime/dist/packages/job-runtime/src/main.js"]
