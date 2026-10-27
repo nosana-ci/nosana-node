@@ -338,13 +338,21 @@ docker build --platform linux/amd64 -f packages/job-runtime/Dockerfile -t nosana
 The node pulls whatever `JOB_RUNTIME_IMAGE` names at the start of each job
 loop, before it requests a market and so before any benchmark (a cached image
 needs no registry call). Like `FRP_SERVER_IMAGE` it is set in `.env`. The
-manual `job runtime patch`, `minor` and `major` CI jobs push
-`nosana/job-runtime:<short sha>` and tag it with the next such version after
-the highest `vX.Y.Z` on Docker Hub. The matching bump job then commits that
-version to `.env` on the branch it ran for. To run a local build instead, set
-`JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds it cached. **A
-node needs an image built from this change**: an older sidecar image serves the
-API only and never runs the job.
+`job runtime build` CI job builds the image on every merge request and main
+pipeline, into the project's registry. On main, the manual `job runtime
+patch`, `minor` and `major` jobs tag that build on Docker Hub with the next
+such version after the highest `vX.Y.Z` there, and the matching bump job
+commits the version to `.env` on main; that commit's pipeline is the one that
+releases. The `sidecar up to date` job holds a main pipeline's release while
+what the image is built from changed since `.env` last named one, and warns
+on a merge request that a bump is due after the merge. `npm publish dev` on a
+merge request names the request's own build, which the manual `job runtime
+dev` job it waits on tags `dev-mr<iid>-<sha>`. To run a local build instead,
+set `JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds it cached.
+**A node needs an image built from this change**: an older sidecar image
+serves the API only and never runs the job. The node records the image in
+its image cache when it pulls it and at every sidecar start, so the resync
+between jobs ages a bump's predecessor out like any other unused image.
 
 Passing `--probe` (`docker run --rm --gpus all --pid=host nosana/job-runtime:local --probe`)
 prints the GPU and host-pid readiness report instead of running a job.

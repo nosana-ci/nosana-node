@@ -110,6 +110,7 @@ describe('Provider job runtime sidecar', () => {
     }));
     resourceManager = {
       volumes: { resourceManagerImage: 'test-resource-manager:latest' },
+      images: { setImage: vi.fn().mockResolvedValue(undefined) },
     };
     repository = { getNodeInfo: () => ({ gpus: { devices: gpus } }) };
     provider = new Provider(orchestration, repository, resourceManager);
@@ -283,6 +284,12 @@ describe('Provider job runtime sidecar', () => {
       expect(orchestration.createNetwork.mock.invocationCallOrder[0]).toBeLessThan(
         orchestration.runFlowContainer.mock.invocationCallOrder[0],
       );
+    });
+
+    it('records each start as a use of the sidecar image', async () => {
+      await provider.startJobRuntime(TEST_JOB, TEST_HOST_DIR, 'onchain');
+
+      expect(resourceManager.images.setImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
     });
 
     it('starts no frpc of its own: the sidecar publishes its job API', async () => {
@@ -540,6 +547,12 @@ describe('Provider job runtime sidecar', () => {
       await provider.pullJobRuntimeImage();
 
       expect(orchestration.pullImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
+    });
+
+    it('records the pull in the image cache', async () => {
+      await provider.pullJobRuntimeImage();
+
+      expect(resourceManager.images.setImage).toHaveBeenCalledWith(TEST_JOB_RUNTIME_IMAGE);
     });
   });
 

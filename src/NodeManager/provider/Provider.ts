@@ -238,6 +238,8 @@ export class Provider {
       // Cached by pullJobRuntimeImage before the job loop, so normally no pull.
       this.containerOrchestration.pullImage(jobRuntime.containerImage),
     ]);
+    // A use, so the cache's resync keeps the image while jobs run on it.
+    await this.resourceManager.images.setImage(jobRuntime.containerImage);
 
     // The same socket path as the SSH sidecar (see withSshSidecar).
     const socketDest =
@@ -524,8 +526,15 @@ export class Provider {
    * Pulls the job runtime image, so the next job's sidecar finds it local.
    * Runs before each job loop; a cached image costs no registry round trip.
    */
+  /**
+   * Pulls the sidecar image `.env` names and records it in the image cache,
+   * where the resync between jobs ages out what goes unused, so a bump's
+   * predecessor goes the way of any other image.
+   */
   public async pullJobRuntimeImage(): Promise<void> {
-    await this.containerOrchestration.pullImage(configs().jobRuntime.containerImage);
+    const image = configs().jobRuntime.containerImage;
+    await this.containerOrchestration.pullImage(image);
+    await this.resourceManager.images.setImage(image);
   }
 
   /**
