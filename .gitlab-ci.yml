@@ -65,6 +65,28 @@ npm publish beta:
   rules:
     - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG != "latest"
 
+npm publish prod:
+  image: node:22.23.4
+  stage: deploy
+  script:
+    - sed -i "s/0.0.0/${CI_COMMIT_TAG:1}/" package.json
+    - npm ci
+    - npm shrinkwrap
+    - npm config set '//registry.npmjs.org/:_authToken' "${NPM_TOKEN}"
+    - npm run publish:public
+  when: manual
+  rules:
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG != "latest"
+
+github release:
+  extends: .github-release
+  stage: deploy
+  needs:
+    - job: npm publish prod
+  variables:
+    RELEASE_NPM_PACKAGES: auto
+    RELEASE_NPM_REQUIRED: "true"
+
 # Checks that the job runtime image named in .env was built from the job
 # runtime as it is now: nothing its image is built from changed since the
 # commit that last set JOB_RUNTIME_IMAGE. On main a stale image holds the
