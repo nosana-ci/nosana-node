@@ -17,7 +17,7 @@ describe('JobHandler account polling', () => {
 
     get = vi.fn().mockResolvedValue({ state: 0, timeout: 300 });
 
-    handler = new JobHandler({ jobs: { get } } as any, {} as any, {} as any, '/nonexistent');
+    handler = new JobHandler({ jobs: { get } } as any, {} as any, {} as any, {} as any, '/nonexistent');
     job = randomAddress();
     (handler as any).id = job;
 
@@ -96,6 +96,7 @@ describe('JobHandler account subscription', () => {
     accountNotifications = vi.fn(() => ({ subscribe: subscription.subscribe }));
     handler = new JobHandler(
       { solana: { rpcSubscriptions: { accountNotifications } } } as any,
+      {} as any,
       {} as any,
       {} as any,
       '/nonexistent',

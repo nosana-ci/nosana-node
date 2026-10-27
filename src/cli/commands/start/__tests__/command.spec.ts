@@ -25,8 +25,8 @@ describe('startNodeCommand', () => {
     expect(startNodeCommand.args[0]).toBe('market address');
   });
 
-  it('should have 9 options', () => {
-    expect(startNodeCommand.options.length).toBe(9);
+  it('should have 14 options', () => {
+    expect(startNodeCommand.options.length).toBe(14);
   });
 
   it.each([
@@ -38,6 +38,11 @@ describe('startNodeCommand', () => {
     ['--podman', '--docker', '~/.nosana/podman/podman.sock'],
     ['--gpu', undefined, 'all'],
     ['--trusted-execution-runtime', undefined, undefined],
+    ['--cores', undefined, undefined],
+    ['--ram', undefined, undefined],
+    ['--disk', undefined, undefined],
+    ['--gpu-power-limit', undefined, undefined],
+    ['--vm', undefined, undefined],
   ])('should have %s option', (long, short, defaultValue) => {
     const option = startNodeCommand.options.find((i) => i.long === long);
     expect(option?.long).toBe(long);

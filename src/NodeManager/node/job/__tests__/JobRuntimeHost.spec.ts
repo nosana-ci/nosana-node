@@ -3,7 +3,12 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HostClient } from '@nosana/job-runtime/host';
+import {
+  deriveJobRuntimeStatus,
+  HostClient,
+  readJson,
+  type JobRuntimeStatus,
+} from '@nosana/job-runtime/host';
 
 import { JobRuntimeHost } from '../JobRuntimeHost.js';
 
@@ -16,15 +21,43 @@ const JOB = 'JobAddr1111111111111111111111111111111111111';
 describe('job runtime socket', () => {
   let dir: string;
   let socketPath: string;
+  let statusFile: string;
   let host: JobRuntimeHost;
   let client: HostClient;
   const sign = vi.fn(async (address: string) => `signed:${address}`);
+  const onStatus = vi.fn();
 
-  const createHost = () => new JobRuntimeHost({ socketPath, jobAddress: JOB, sign });
+  const createHost = () =>
+    new JobRuntimeHost({ socketPath, jobAddress: JOB, sign, statusFile, onStatus });
+
+  /** A PUT of `body` as it is, answered with its status code. */
+  const put = (route: string, body: string) =>
+    new Promise<number | undefined>((resolve, reject) =>
+      http
+        .request(
+          {
+            socketPath,
+            path: route,
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          },
+        )
+        .on('error', reject)
+        .end(body),
+    );
+
+  const running = (): JobRuntimeStatus =>
+    deriveJobRuntimeStatus({ status: 'running', startTime: 1, endTime: null, opStates: [] });
 
   beforeEach(async () => {
+    onStatus.mockReset();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'job-runtime-host-'));
     socketPath = path.join(dir, 'host.sock');
+    statusFile = path.join(dir, 'status.json');
     host = createHost();
     await host.listen();
     client = new HostClient(socketPath, {
@@ -82,17 +115,66 @@ describe('job runtime socket', () => {
     expect(await signed).toBe(`signed:${JOB}`);
   });
 
-  it('answers nothing else', async () => {
-    const status = await new Promise<number | undefined>((resolve, reject) =>
-      http
-        .request({ socketPath, path: '/status', method: 'PUT' }, (res) => {
-          res.resume();
-          resolve(res.statusCode);
-        })
-        .on('error', reject)
-        .end(),
-    );
+  it('keeps the status the sidecar sends in the job’s directory', async () => {
+    await client.reportStatus(running());
+    const finished = { ...running(), running: false, result: { ipfsHash: 'QmResult' } };
+    await client.reportStatus(finished);
 
-    expect(status).toBe(404);
+    expect(readJson(statusFile)).toEqual(finished);
+    expect(onStatus).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenLastCalledWith(finished);
+    // Renamed into place, nothing left beside it.
+    expect(fs.readdirSync(dir).sort()).toEqual(['host.sock', 'status.json']);
+  });
+
+  it('answers a status with 204 and no body', async () => {
+    expect(await put('/status', JSON.stringify(running()))).toBe(204);
+  });
+
+  it('refuses a status it cannot read, keeping the one it had', async () => {
+    await client.reportStatus(running());
+
+    expect(await put('/status', JSON.stringify({ status: 'running' }))).toBe(400);
+    expect(
+      await put('/status', JSON.stringify({ ...running(), result: { ipfsHash: 42 } })),
+    ).toBe(400);
+    expect(await put('/status', 'not json')).toBe(400);
+    await expect(
+      client.reportStatus({ ...running(), result: { ipfsHash: 42 } } as any),
+    ).rejects.toThrow('not a job runtime status');
+
+    expect(readJson(statusFile)).toEqual(running());
+    expect(onStatus).toHaveBeenCalledOnce();
+  });
+
+  it('takes an inline run’s whole flow state as its result', async () => {
+    // Well past express's default 100 KB.
+    const logs = Array.from({ length: 64 }, () => 'x'.repeat(256 * 1024));
+    const finished = {
+      ...running(),
+      running: false,
+      result: { state: { status: 'success', opStates: [], logs } as any },
+    };
+
+    await client.reportStatus(finished);
+
+    expect(readJson<JobRuntimeStatus>(statusFile)?.result?.state).toEqual(finished.result.state);
+  });
+
+  it('waits out a node that is restarting with the result', async () => {
+    await host.close();
+
+    const finished = { ...running(), running: false, result: { ipfsHash: 'QmResult' } };
+    const sent = client.reportStatus(finished);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    host = createHost();
+    await host.listen();
+    await sent;
+
+    expect(readJson(statusFile)).toEqual(finished);
+  });
+
+  it('answers nothing else', async () => {
+    expect(await put('/seed', '{}')).toBe(404);
   });
 });

@@ -118,7 +118,7 @@ export class ResourceManager {
    * The one exception is `liveJob`, a job still running in its runtime while
    * the node restarted: its sidecar is left for the node to reattach to. What
    * the sidecar starts is not recorded here; it carries the job's label (see
-   * Provider.removeOrphanedJobContainers).
+   * ContainerJobRuntime.sweep).
    */
   public async resyncContainersDB(liveJob?: string): Promise<void> {
     const sidecar = liveJob && JOB_RUNTIME_CONTAINER_PREFIX + liveJob;

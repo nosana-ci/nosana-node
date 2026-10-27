@@ -9,6 +9,11 @@ import {
   verboseOption,
   gpuOption,
   teeRuntimeOption,
+  coresOption,
+  ramOption,
+  diskOption,
+  gpuPowerLimitOption,
+  vmOption,
 } from '../sharedOptions/index.js';
 
 export * from './action.js';
@@ -33,6 +38,11 @@ export const startNodeCommand = new Command('start')
   )
   .addOption(teeRuntimeOption)
   .addOption(gpuOption)
+  .addOption(coresOption)
+  .addOption(ramOption)
+  .addOption(diskOption)
+  .addOption(gpuPowerLimitOption)
+  .addOption(vmOption)
   .addOption(portOption)
   .addOption(verboseOption)
   .action(startNode);

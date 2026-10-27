@@ -10,7 +10,7 @@ import { randomAddress } from '../../__tests__/kitFakes.js';
  */
 function makeHandler() {
   const kit = { wallet: { address: randomAddress() } };
-  const handler = new MarketHandler(kit as any, {} as any, '/data');
+  const handler = new MarketHandler(kit as any, {} as any, {} as any, '/data');
   const check = vi.spyOn(handler, 'checkQueuedInMarket').mockResolvedValue(undefined);
   return { handler, check };
 }

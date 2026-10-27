@@ -4,6 +4,7 @@ import type { JobDefinition, NosanaClient } from '@nosana/kit';
 import { describeError } from '@nosana/common';
 import {
   isKnownVersion,
+  isReadableStatus,
   JOB_RUNTIME_FILES,
   JOB_RUNTIME_HOST_SOCKET,
   JOB_RUNTIME_SEED_VERSION,
@@ -17,24 +18,25 @@ import {
 } from '@nosana/job-runtime/host';
 import type { ResourceCacheChanges } from '@nosana/job-runtime/resources';
 
-import type { Provider } from '../../provider/Provider.js';
 import type { ResourceManager } from '../resource/resourceManager.js';
 import { JobRuntimeHost } from './JobRuntimeHost.js';
+import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 
 /**
  * How often a sidecar that exits before its result is started again before
- * the job is finished on what it last wrote, and how long apart.
+ * the job is finished on what it last wrote, and how long apart. An
+ * environment that does not restart its runtime (a VM) gives up at once.
  */
 const MAX_RUNTIME_RESTARTS = 5;
 const RUNTIME_RESTART_DELAY_MS = 5_000;
 
-/** How often an `onStatus` listener is handed the sidecar's status. */
-const STATUS_POLL_MS = 1_000;
-
 export interface JobRuntimeSessionOptions {
   /** The node's client: it signs what the sidecar asks it to. */
   sdk: NosanaClient;
-  provider: Provider;
+  /** Where the job's runtime runs. */
+  environment: JobRuntimeEnvironment;
+  /** The node's image and resource cache: the seed's records, and what the job changed in them. */
+  resourceManager: ResourceManager;
   /** The node's data directory; the job's directory is made under it. */
   dataDir: string;
   jobAddress: string;
@@ -45,7 +47,7 @@ export interface JobRuntimeSessionOptions {
   project: string;
   /** An inline run's definition; absent for an onchain job. */
   inline?: JobDefinition;
-  /** The sidecar's status as it changes, while it runs. */
+  /** The sidecar's status as it sends it, while the socket is served. */
   onStatus?: (status: JobRuntimeStatus) => void;
   /** What the sidecar's console carries (see JobRuntimeConsole). */
   console?: JobRuntimeConsole;
@@ -63,7 +65,6 @@ export class JobRuntimeSession {
   private readonly dir: string;
   private exited: Promise<JobRuntimeStatus | undefined> | undefined;
   private removing = false;
-  private statusPoll: NodeJS.Timeout | undefined;
 
   constructor(private readonly options: JobRuntimeSessionOptions) {
     this.dir = path.join(options.dataDir, 'jobs', options.jobAddress);
@@ -76,12 +77,15 @@ export class JobRuntimeSession {
         });
         return headers.get('Authorization') ?? '';
       },
+      statusFile: path.join(this.dir, JOB_RUNTIME_FILES.status),
+      onStatus: options.onStatus,
     });
   }
 
   /**
-   * The sidecar's latest status, undefined until it wrote one, or when what
-   * it wrote is not one the node can read.
+   * The sidecar's latest status, as the socket kept it (or a sidecar of an
+   * earlier release wrote it); undefined until there is one, or when what is
+   * there is not one the node can read.
    */
   get status(): JobRuntimeStatus | undefined {
     const status = readJson<unknown>(path.join(this.dir, JOB_RUNTIME_FILES.status));
@@ -109,10 +113,14 @@ export class JobRuntimeSession {
       // sees this one.
       await fs.chmod(this.dir, 0o777);
 
-      const { provider, inline, project } = this.options;
+      const { resourceManager, inline, project } = this.options;
       const seed: JobRuntimeSeed = {
         version: JOB_RUNTIME_SEED_VERSION,
-        resources: provider.resourceManager.jobCacheSnapshot(),
+        // A runtime that keeps no cache (a VM's dies with its overlay) starts
+        // from none.
+        resources: this.options.environment.keepsCache
+          ? resourceManager.jobCacheSnapshot()
+          : { images: {}, volumes: {}, marketImages: [], marketVolumes: [] },
         ...(inline ? { inline: { definition: inline, project, host: project } } : {}),
       };
       writeJsonAtomic(path.join(this.dir, JOB_RUNTIME_FILES.seed), seed);
@@ -145,8 +153,8 @@ export class JobRuntimeSession {
   }
 
   private async renew(): Promise<void> {
-    const { provider, jobAddress } = this.options;
-    if (!(await provider.isJobRuntimeOutdated(jobAddress))) return;
+    const { environment, jobAddress } = this.options;
+    if (!(await environment.isOutdated(jobAddress))) return;
 
     console.log(
       `The runtime of job ${jobAddress} is on an older job runtime image; replacing it with the node's`,
@@ -166,8 +174,8 @@ export class JobRuntimeSession {
    * the job up from the records the volume holds.
    */
   private startSidecar(): Promise<void> {
-    const { provider, jobAddress, inline } = this.options;
-    return provider.startJobRuntime(
+    const { environment, jobAddress, inline } = this.options;
+    return environment.start(
       jobAddress,
       this.dir,
       inline ? 'inline' : 'onchain',
@@ -181,9 +189,9 @@ export class JobRuntimeSession {
    * by a runtime that auto-removed it), a new one on the same volume.
    */
   private async startAgain(): Promise<void> {
-    const { provider, jobAddress } = this.options;
-    if (await provider.hasJobRuntime(jobAddress)) {
-      await provider.restartJobRuntime(jobAddress);
+    const { environment, jobAddress } = this.options;
+    if (await environment.has(jobAddress)) {
+      await environment.restart(jobAddress);
     } else {
       await this.startSidecar();
     }
@@ -201,12 +209,13 @@ export class JobRuntimeSession {
    */
   async remove(): Promise<void> {
     this.removing = true;
-    clearInterval(this.statusPoll);
 
-    writeBackCacheChanges(this.dir, this.options.provider.resourceManager, this.options.jobAddress);
+    if (this.options.environment.keepsCache) {
+      writeBackCacheChanges(this.dir, this.options.resourceManager, this.options.jobAddress);
+    }
 
     try {
-      await this.options.provider.stopJobRuntime(this.options.jobAddress);
+      await this.options.environment.remove(this.options.jobAddress);
     } catch (error) {
       console.error(
         `Failed to remove the runtime of job ${this.options.jobAddress}: ${describeError(error)}`,
@@ -224,7 +233,6 @@ export class JobRuntimeSession {
    */
   async release(): Promise<void> {
     this.removing = true;
-    clearInterval(this.statusPoll);
     await this.host.close().catch(() => undefined);
   }
 
@@ -236,6 +244,7 @@ export class JobRuntimeSession {
    */
   static async removeLeftovers(
     dataDir: string,
+    environment: JobRuntimeEnvironment,
     resourceManager: ResourceManager,
     liveJob?: string,
   ): Promise<void> {
@@ -244,20 +253,13 @@ export class JobRuntimeSession {
     for (const job of entries) {
       if (job === liveJob) continue;
       const dir = path.join(jobs, job);
-      writeBackCacheChanges(dir, resourceManager, job);
+      if (environment.keepsCache) writeBackCacheChanges(dir, resourceManager, job);
       await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
   private follow(): void {
-    const { onStatus } = this.options;
-    if (onStatus) {
-      this.statusPoll = setInterval(() => {
-        const status = this.status;
-        if (status) onStatus(status);
-      }, STATUS_POLL_MS);
-    }
-    this.exited = this.waitForExit().finally(() => clearInterval(this.statusPoll));
+    this.exited = this.waitForExit();
   }
 
   /**
@@ -265,19 +267,21 @@ export class JobRuntimeSession {
    * it (a crash, the runtime restarting) is started again, and one that is
    * gone without it (removed from under the node) is started anew; either
    * takes the job up from its data volume. One that keeps going is given up
-   * on. Only this session removing the sidecar makes it gone for good.
+   * on, and a runtime its environment does not restart (a VM) at once. Only
+   * this session removing the sidecar makes it gone for good.
    */
   private async waitForExit(): Promise<JobRuntimeStatus | undefined> {
-    const { provider, jobAddress } = this.options;
+    const { environment, jobAddress } = this.options;
+    const maxRestarts = environment.restartsRuntime ? MAX_RUNTIME_RESTARTS : 0;
 
     for (let restarts = 0; ; restarts++) {
-      const exit = await provider.waitForJobRuntime(jobAddress);
+      const exit = await environment.wait(jobAddress);
       const status = this.status;
       if (
         this.removing ||
         status?.result ||
         exit?.exitCode === 0 ||
-        restarts >= MAX_RUNTIME_RESTARTS
+        restarts >= maxRestarts
       ) {
         return status;
       }
@@ -315,29 +319,4 @@ function writeBackCacheChanges(
         `${String(changes.version)}, this node reads up to ${RESOURCE_CHANGES_VERSION}`,
     );
   }
-}
-
-/**
- * Whether a status file has what the node reads of it in the shape it reads
- * it: the outcome, the ops (the benchmark's progress) and, once there, the
- * result. A status has no version (see JOB_RUNTIME_SEED_VERSION); one an
- * older sidecar wrote reads the same.
- */
-function isReadableStatus(value: unknown): value is JobRuntimeStatus {
-  if (typeof value !== 'object' || value === null) return false;
-  const status = value as Partial<Record<keyof JobRuntimeStatus, unknown>>;
-  if (
-    typeof status.status !== 'string' ||
-    !Array.isArray(status.errors) ||
-    !Array.isArray(status.opStates)
-  ) {
-    return false;
-  }
-  if (status.result === undefined) return true;
-  if (typeof status.result !== 'object' || status.result === null) return false;
-  const { ipfsHash, error } = status.result as Record<string, unknown>;
-  return (
-    (ipfsHash === undefined || typeof ipfsHash === 'string') &&
-    (error === undefined || typeof error === 'string')
-  );
 }

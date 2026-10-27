@@ -4,6 +4,7 @@ import type {
   ContainerResource,
   NodeDb,
   ResourceHistory,
+  VmRecord,
   VolumeResource,
 } from '../db/index.js';
 import { reportError } from '../monitoring/reportError.js';
@@ -39,7 +40,7 @@ function describePersistFailure(message: string): string {
   return `Failed to save node state: ${message}. ${advice}`;
 }
 
-/** The node's own records: its info, and the images, volumes and containers it keeps. */
+/** The node's own records: its info, and the images, volumes, containers and VMs it keeps. */
 export class NodeRepository {
   constructor(private readonly db: LowSync<NodeDb>) {}
 
@@ -177,5 +178,27 @@ export class NodeRepository {
     if (!this.db.data.resources.containers[id]) return;
     delete this.db.data.resources.containers[id];
     this.persist();
+  }
+
+  /** The VM the job's runtime runs in, while it has one. */
+  public getVm(jobAddress: string): VmRecord | undefined {
+    return this.db.data.resources.vms[jobAddress];
+  }
+
+  /** Record the VM a job's runtime runs in, so a later node process finds it. */
+  public setVm(jobAddress: string, record: VmRecord): void {
+    this.db.data.resources.vms[jobAddress] = record;
+    this.persist();
+  }
+
+  /** Drop a job's VM record once the VM is gone. */
+  public deleteVm(jobAddress: string): void {
+    if (!this.db.data.resources.vms[jobAddress]) return;
+    delete this.db.data.resources.vms[jobAddress];
+    this.persist();
+  }
+
+  public listVms(): { [jobAddress: string]: VmRecord } {
+    return this.db.data.resources.vms;
   }
 }

@@ -4,6 +4,7 @@ import { LowSync } from 'lowdb/lib';
 import { JSONFileSyncPreset } from 'lowdb/node';
 
 import type { ResourceHistory, VolumeResource } from '@nosana/job-runtime/resources';
+import type { VmRecord } from '@nosana/vm-orchestrator';
 
 import { CudaCheckSuccessResponse } from '../types/index.js';
 
@@ -43,6 +44,12 @@ export type Resources = {
   images: { [key: string]: ResourceHistory };
   volumes: { [key: string]: VolumeResource };
   containers: { [id: string]: ContainerResource };
+  /**
+   * The VM each job's runtime runs in, by job address (VmJobRuntime): QEMU
+   * outlives the node process, and the next one attaches to it from here or
+   * reaps it.
+   */
+  vms: { [jobAddress: string]: VmRecord };
 };
 
 /**
@@ -65,12 +72,14 @@ export type ContainerResource = {
 
 /** The cache records, shared with a job's sidecar (see @nosana/job-runtime/resources). */
 export type { ResourceHistory, VolumeResource };
+export type { VmRecord };
 
 const initial_state: NodeDb = {
   resources: {
     images: {},
     volumes: {},
     containers: {},
+    vms: {},
   },
   info: {
     version: pkg.version,
@@ -125,6 +134,9 @@ export class DB {
     // reaches here without one.
     if (!this.db.data.resources.containers) {
       this.db.data.resources.containers = {};
+    }
+    if (!this.db.data.resources.vms) {
+      this.db.data.resources.vms = {};
     }
 
     // A job's records are its runtime's now. Node versions that ran jobs

@@ -1,0 +1,173 @@
+# VM runtime (`--vm`)
+
+A node started with `--vm` runs each job's runtime in a VM of its own instead
+of a sidecar container beside the node. The VM boots the **golden image**
+(`images/golden-vm`), which pulls the same `nosana/job-runtime` image a
+container node runs and runs it as a container in the guest, with the job's
+GPUs passed through by VFIO. Everything else stays as on a container node:
+the node claims, watches, stops and submits the job, and the runtime resolves,
+runs and pins it (see [`job-runtime-sidecar.md`](job-runtime-sidecar.md)).
+Why it is built this way is in [`vm-runtime-plan.md`](vm-runtime-plan.md).
+
+Plain VMs only: confidential VMs (`--cvm`) are a later stage.
+
+Code: `src/NodeManager/node/job/VmJobRuntime.ts` (the node's side),
+`src/NodeManager/node/job/selectJobRuntimeEnvironment.ts` (where `--vm` is
+chosen, and the host checked), `src/NodeManager/provider/vmHostConfig.ts`
+(the host's GPUs, limits and work root), `packages/vm-orchestrator` (QEMU,
+cloud-init, the image cache) and `images/golden-vm` (the guest).
+
+## Host prerequisites
+
+- Linux with KVM (`/dev/kvm`).
+- On PATH: `qemu-system-x86_64`, `qemu-img`, `socat`, `genisoimage`, and
+  `numactl` when VMs are pinned to a NUMA node (a GPU that reports one, or
+  `VM_NUMA_NODE`). On Ubuntu: `qemu-system-x86 qemu-utils socat genisoimage
+  numactl`; `ovmf` too for GPU VMs (several GPUs need UEFI to map their BARs).
+- GPUs to pass through bound to `vfio-pci` (kernel command line or modprobe
+  config). A GPU still on `nvidia` is the host's and is skipped.
+- The node run natively on the host, as root (or a user with `/dev/kvm`,
+  `/dev/vfio/*` and an unlimited memlock limit): not in the node's container,
+  which cannot reach KVM or VFIO. The host still needs the node's container
+  runtime (docker, or podman), which runs the node's own API proxy.
+- `VM_WORK_ROOT` on a real disk with room for an overlay per VM and the image
+  cache: the node refuses a tmpfs (the default, the OS tmpdir, may be one).
+- `GOLDEN_VM_IMAGE` set in `.env` (an `https://` URL; `images/golden-vm/publish.sh`
+  writes it).
+
+The node checks all but the GPUs at start and refuses `--vm` with what is
+missing.
+
+## Flags and environment
+
+| Flag | Env fallback | What |
+| --- | --- | --- |
+| `--vm` | | Run jobs in VMs. On `nosana node start` and `nosana node run`. |
+| `--gpu <indices\|all>` | `VM_VFIO_GPUS` (BDFs, overrides) | Which vfio-bound GPUs the VMs get; default all. |
+| `--cores <n>` | `VM_NODE_CPUS` | vCPUs per VM; default all but `VM_HOST_RESERVE_CPUS` (1). |
+| `--ram <gib>` | `VM_NODE_MEMORY` | Memory per VM; default all but `VM_HOST_RESERVE_MEMORY` (max 2 GiB, 10%). |
+| `--disk <gib>` | `VM_NODE_DISK` | Disk per VM; default the work root's free space less `VM_HOST_RESERVE_DISK`. |
+| `--gpu-power-limit <watts>` | `VM_GPU_POWER_LIMIT` | Power cap the guest sets on each GPU. |
+| | `VM_WORK_ROOT` | Overlays, the image cache (`nosana-vm-images`). |
+| | `VM_NUMA_NODE` | Pin every VM to a node, rather than to its GPU's. |
+
+Several nodes can share a host by splitting it with these flags, one
+`nosana node start --vm` per slice with its own `--config` and GPUs.
+
+## How a job runs
+
+The node makes the job's directory and writes its seed there, as for a
+container, and serves `host.sock` in it. It then creates a qcow2 overlay over
+the cached golden image in `<VM_WORK_ROOT>/nosana-vm-<random>`, and boots QEMU
+on it with the job's GPUs, a vsock device and a forward from a free host port
+to the guest's port 8080. Cloud-init writes the seed and the runtime's
+environment (the sidecar's, plus the runtime image, the vsock port and the GPU
+cap) into the guest. A host `socat` connects the guest's vsock connections to
+`host.sock`, and the guest's `nosana-host-bridge.service` serves them as
+`/var/lib/nosana/host/host.sock`, so the runtime's `GET /sign-auth`, `GET /stop`
+and `PUT /status` reach the node as from a container.
+
+In the guest, `nosana-job-runtime.service` pulls `JOB_RUNTIME_IMAGE` and runs
+it with the job's directory bound in and the guest's docker socket, and the
+runtime runs the job's containers on that docker. It publishes the job API with
+its own frpc as on a container node; the node's legacy `/job/<id>/*` proxy
+reaches it at `http://127.0.0.1:<forwarded port>`. The runtime's console goes to
+the serial console, which the node keeps in the work dir's `console.log`.
+
+When the node has a status carrying the result, it sends an ACPI powerdown,
+gives the guest 20 s, destroys QEMU and the bridge, waits for QEMU to be reaped
+before freeing the GPU, removes the work dir and submits. The guest's cache
+(images, resources) dies with its overlay: every VM job pulls and downloads
+afresh, and nothing is written back to the node's cache records.
+
+QEMU and the bridge are spawned detached (their own session, output to files in
+the work dir), so they outlive the node process. The node records each VM in
+its database (`nosana_db.json`, `resources.vms`, by job: work dir, QEMU and
+bridge pids, CID, ports, base image, GPUs) and drops the record with the VM.
+
+The market benchmark and `nosana node run --vm` run through the same path, so
+a benchmark measures the guest. `nosana node run --vm` follows the VM's
+`console.log` as it grows (boot messages, then the runtime's entries, rendered
+as on a container node) and destroys the VM when the run ends or on Ctrl+C,
+after the runtime has stopped the job.
+
+## Node restarts
+
+- A node killed or crashed mid-job (an update, `kill -9`) leaves the VM
+  running. The next node start finds the live job's record, attaches (QMP, the
+  console, a new bridge if the old one is gone) and waits for the result as
+  before. Every other recorded VM is destroyed, and any `nosana-vm-*` work dir
+  with no record and no QEMU naming it (older than 10 minutes, so a co-tenant's
+  boot is left alone) is removed.
+- A record whose QEMU is gone is the job's end: the job is finished on the
+  last status the node has (its result, else an outcome-only pin). What the
+  VM left is released: its host bridge is killed (so the CID's vsock port is
+  free for the next VM), its CID lock and GPUs freed, its work dir removed.
+- A node stopped with SIGINT/SIGTERM quits the job and destroys the VM, as it
+  removes a sidecar.
+- A node that never comes back: the runtime in the guest stops the job at its
+  expiry backstop (2 minutes past the deadline), retries its final status for
+  up to 30 minutes, exits, and the guest powers itself off 10 minutes later.
+
+**A VM is never restarted.** The workload runs in a container in the guest and
+cannot bring the VM down, so a VM that stops before its result (QEMU killed,
+the host's OOM killer, a guest panic) ends the job, where a sidecar container
+would be started again.
+
+## Images
+
+- `GOLDEN_VM_IMAGE` names the golden image; it changes only when the base
+  (Ubuntu, Docker, the NVIDIA driver, the launcher) does. Build and publish it
+  by hand on a KVM host (`images/golden-vm/README.md`), and commit the `.env`
+  bump.
+- Before each job loop the node downloads it into
+  `<VM_WORK_ROOT>/nosana-vm-images` if missing (verified against the published
+  `.sha256`, under a per-image lock co-tenants share). A failure is logged and
+  the node goes on; the job's start tries again and fails the job with the
+  image's name if it still cannot.
+- After every VM is removed, and at start, every cached image that is not the
+  configured one and that no VM on the host still runs on is deleted.
+- A VM runs out on the image it booted: a node updated mid-job leaves it be,
+  and the next job boots the new image.
+- `JOB_RUNTIME_IMAGE` bumps need no image work: each VM pulls the tag the node
+  names at boot (the image pre-pulls a baseline tag, so only changed layers
+  come down).
+
+## Testing
+
+Unit:
+
+```sh
+APP_ENV=development DOCKER_CERT_PATH= npx vitest run src/NodeManager/node/job src/NodeManager/provider packages/vm-orchestrator
+```
+
+The golden image alone, without a node: `images/golden-vm/test/RUNBOOK.md`.
+
+On a VFIO host (devnet, `nosana node start --vm`; check after cases A to D
+that no `qemu-system` or `socat VSOCK-LISTEN` process of the job is left, its
+`nosana-vm-*` dir is gone, `resources.vms` in `nosana_db.json` is empty and
+the GPU is back on `vfio-pci` with nothing holding it):
+
+- **A. Node killed mid-job.** `kill -9` the node while a job runs, start it
+  again with the same flags. It logs `Reattached to the runtime of job`, the
+  job finishes in the same VM and its result is submitted.
+- **B. QEMU killed.** `kill -9` the job's `qemu-system-x86_64`. The node does
+  not start it again: the job finishes on the last status it had, and is
+  submitted.
+- **C. Update mid-job.** The wrapper's compose (`auto-update/seed.compose.yml`)
+  is container-only, so run the wrapper natively (see `docs/auto-update.md`)
+  with `--vm`. Bump `GOLDEN_VM_IMAGE` and `JOB_RUNTIME_IMAGE`, publish a
+  version, and let it install while a job runs. The node leaves at its wait on
+  the job, the new node attaches, the VM runs out on the old base, the sweep
+  after it deletes the old image, and the next job boots the bumped image and
+  pulls the bumped runtime (`console.log` shows the pull).
+- **D. Node down past expiry.** Stop the node with `kill -9` mid-job and start
+  it again after the job's deadline. It stops the VM's job through `host.sock`
+  (`attachExpired`) and submits. Back within 2 minutes of the deadline the node
+  stops it; later, the runtime has stopped it as expired itself and its final
+  status lands once the node is back.
+- **E. Node never comes back.** `kill -9` the node mid-job and leave it down.
+  Two minutes past the deadline the runtime stops the job, its final status is
+  retried for 30 minutes, it exits, and the guest powers off 10 minutes after
+  that: QEMU gone, GPU free. The bridge, the work dir and the record wait for
+  the next node start, which releases them.

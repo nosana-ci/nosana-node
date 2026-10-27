@@ -6,7 +6,8 @@ import { Benchmark } from "./benchmark.js";
 import { NodeNotRegisteredError } from "../../errors/NodeNotRegisteredError.js";
 import { NodeBannedError } from "../../errors/NodeBannedError.js";
 import { NodeNotQualifiedError } from "../../errors/NodeNotQualifiedError.js";
-import { Provider } from "../../provider/Provider.js";
+import type { JobRuntimeEnvironment } from "../job/JobRuntimeEnvironment.js";
+import type { ResourceManager } from "../resource/resourceManager.js";
 import { MarketAccessHandler } from "./marketAccess.js";
 import { sleep } from "../../utils/utils.js";
 
@@ -25,7 +26,8 @@ export class MarketHandler {
 
   constructor(
     private kit: NosanaClient,
-    private provider: Provider,
+    private environment: JobRuntimeEnvironment,
+    private resourceManager: ResourceManager,
     /** The node's data directory, where a benchmark's directory is made. */
     private dataDir: string,
   ) {
@@ -68,7 +70,8 @@ export class MarketHandler {
         result.benchmarkId ?? result.jobDefinition.id,
         result.jobDefinition,
         this.kit,
-        this.provider,
+        this.environment,
+        this.resourceManager,
         this.dataDir,
       );
       await benchmark.run();

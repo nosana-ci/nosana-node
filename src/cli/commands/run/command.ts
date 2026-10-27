@@ -1,7 +1,16 @@
 import { Argument, Command, Option } from 'commander';
 
 import { runJob } from './action.js';
-import { gpuOption, verboseOption, walletOption } from '../sharedOptions/index.js';
+import {
+  gpuOption,
+  verboseOption,
+  walletOption,
+  coresOption,
+  ramOption,
+  diskOption,
+  gpuPowerLimitOption,
+  vmOption,
+} from '../sharedOptions/index.js';
 
 export * from './action.js';
 
@@ -25,5 +34,10 @@ export const runNodeCommand = new Command('run')
   )
   .addOption(walletOption)
   .addOption(gpuOption)
+  .addOption(coresOption)
+  .addOption(ramOption)
+  .addOption(diskOption)
+  .addOption(gpuPowerLimitOption)
+  .addOption(vmOption)
   .addOption(verboseOption)
   .action(runJob);

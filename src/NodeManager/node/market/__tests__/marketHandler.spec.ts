@@ -21,7 +21,7 @@ function makeHandler() {
     },
     solana: { buildSignAndSend: vi.fn(async () => 'signature') },
   };
-  const handler = new MarketHandler(kit as any, {} as any, '/data');
+  const handler = new MarketHandler(kit as any, {} as any, {} as any, '/data');
   return { handler, kit, node, market };
 }
 

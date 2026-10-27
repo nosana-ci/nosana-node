@@ -12,11 +12,12 @@ import type { ResourceCacheSnapshot } from '../resources/records.js';
  * has bind-mounted:
  *
  * - the node writes the {@link JobRuntimeSeed} before the sidecar starts;
- * - the sidecar keeps its {@link JobRuntimeStatus} there, the last one
- *   carrying its result, and what it changed in the cache records
- *   (ResourceCacheChanges), each as it happens;
- * - the node serves a unix socket there for the two things that need it
- *   live: its signature on the job address, and the job's stop.
+ * - the sidecar keeps what it changed in the cache records
+ *   (ResourceCacheChanges) there, as it happens;
+ * - the node serves a unix socket there for what needs it live: its
+ *   signature on the job address, the job's stop, and the sidecar's
+ *   {@link JobRuntimeStatus}, the last one carrying its result, which the
+ *   node keeps in the directory.
  *
  * Neither needs the other up to make progress: the files and the sidecar's
  * container outlive either process. Nothing the sidecar sends can point the
@@ -63,7 +64,11 @@ export const JOB_RUNTIME_HOST_SOCKET = 'host.sock';
 export const JOB_RUNTIME_FILES = {
   /** {@link JobRuntimeSeed}, from the node. */
   seed: 'seed.json',
-  /** {@link JobRuntimeStatus}, from the sidecar. */
+  /**
+   * {@link JobRuntimeStatus}, written by the node from what the sidecar sent
+   * it (JOB_RUNTIME_HOST_PATHS.status). A sidecar of an earlier release wrote
+   * it itself, which a node taking it over reads the same.
+   */
   status: 'status.json',
   /** ResourceCacheChanges, from the sidecar. */
   resources: 'resources.json',
@@ -77,7 +82,8 @@ export const JOB_RUNTIME_FILES = {
  * refuses a seed from a node newer than itself rather than misread it.
  *
  * The status has none: the node reads only a few of its fields and checks
- * their shape instead, a status it cannot read counting as none. A change to
+ * their shape instead ({@link isReadableStatus}), as it receives one and as
+ * it reads the file, a status it cannot read counting as none. A change to
  * what a field means would add one, its absence meaning the format of today.
  */
 export const JOB_RUNTIME_SEED_VERSION = 1;
@@ -111,6 +117,13 @@ export const JOB_RUNTIME_HOST_PATHS = {
    * already does.
    */
   stop: '/stop',
+  /**
+   * PUT {@link JobRuntimeStatus} → 204: the sidecar's status, at most once a
+   * second while the job runs, the last one carrying its result. The node
+   * checks its shape ({@link isReadableStatus}), answers 400 to one it cannot
+   * read, and keeps it in the job's directory (JOB_RUNTIME_FILES.status).
+   */
+  status: '/status',
 } as const;
 
 /** An inline run: its definition, and who it runs for and on. */
@@ -171,6 +184,31 @@ export interface JobRuntimeStatus {
    * it does. The job is finished for the node when this is set.
    */
   result?: JobRuntimeResult;
+}
+
+/**
+ * Whether a status has what the node reads of it in the shape it reads it:
+ * the outcome, the ops (the benchmark's progress) and, once there, the
+ * result. A status has no version (see JOB_RUNTIME_SEED_VERSION); one an
+ * older sidecar wrote reads the same.
+ */
+export function isReadableStatus(value: unknown): value is JobRuntimeStatus {
+  if (typeof value !== 'object' || value === null) return false;
+  const status = value as Partial<Record<keyof JobRuntimeStatus, unknown>>;
+  if (
+    typeof status.status !== 'string' ||
+    !Array.isArray(status.errors) ||
+    !Array.isArray(status.opStates)
+  ) {
+    return false;
+  }
+  if (status.result === undefined) return true;
+  if (typeof status.result !== 'object' || status.result === null) return false;
+  const { ipfsHash, error } = status.result as Record<string, unknown>;
+  return (
+    (ipfsHash === undefined || typeof ipfsHash === 'string') &&
+    (error === undefined || typeof error === 'string')
+  );
 }
 
 /**

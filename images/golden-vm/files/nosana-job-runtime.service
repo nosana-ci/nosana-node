@@ -1,0 +1,25 @@
+[Unit]
+Description=Nosana job runtime (the job's sidecar container, then the VM's self-powerdown)
+# See nosana-host-bridge.service for the two cloud-init names.
+After=cloud-init.service cloud-init-network.service docker.service nosana-host-bridge.service
+Requires=docker.service
+# Only when the node delivered a job; otherwise the image is a plain box.
+ConditionPathExists=/var/lib/nosana/host/seed.json
+
+[Service]
+# Runs the sidecar in the foreground and, once it exits, powers the VM off
+# after a grace (see /usr/local/sbin/nosana-job-runtime). No restart: a VM runs
+# its job once.
+Type=simple
+ExecStart=/usr/local/sbin/nosana-job-runtime
+# The sidecar's console on the journal and the serial console, which the node
+# keeps in the VM's log file.
+StandardOutput=journal+console
+StandardError=journal+console
+# The script and the docker CLI attached to the sidecar must outlive a job that
+# runs out of memory: the CLI exiting is taken for the sidecar exiting.
+OOMScoreAdjust=-1000
+MemoryMin=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -11,22 +11,23 @@ The node is the onchain harness: it claims the job, watches it onchain, stops it
 (expiry, a stop onchain, the node quitting), waits for the sidecar to exit and
 finishes the job with the result's hash. The two meet in the job's directory:
 the node writes the sidecar's seed there (its copy of the cache records, an
-inline run's definition), the sidecar leaves its status and what it changed in
-the cache there, and the node serves a unix socket there for the only two
-things that need it live: its signature on the job address, and the job's
-stop. Neither needs the other running to get on: the files and the sidecar's
-container outlive either process.
+inline run's definition), the sidecar leaves what it changed in the cache
+there, and the node serves a unix socket there for what needs it live: its
+signature on the job address, the job's stop, and the sidecar's status, which
+the node keeps in the directory. Neither needs the other running to get on:
+the files and the sidecar's container outlive either process.
 
 Relevant code:
 
-- `packages/job-runtime/src/runtime/runJob.ts`: the job's lifecycle in the sidecar (resolve, validate, run, deliver, pin, write the status); `runtime/RuntimeLog.ts` and `runtime/streams.ts` are its `/log` and `/status` streams.
+- `packages/job-runtime/src/runtime/runJob.ts`: the job's lifecycle in the sidecar (resolve, validate, run, deliver, pin, send the status); `runtime/RuntimeLog.ts` and `runtime/streams.ts` are its `/log` and `/status` streams.
 - `packages/job-runtime/src/host/` (`@nosana/job-runtime/host`): how the node and the sidecar meet. `contract.ts` is the job's directory (its files, the seed, the status) and the socket's routes; `HostClient.ts` is the sidecar's end of the socket, `hostPorts.ts` the signing the logistics take from it.
 - `packages/job-runtime/src/resources/` (`@nosana/job-runtime/resources`): the image and resource cache code. The sidecar pulls and downloads with it (`jobResources.ts`, `ImageCache.ts`, `VolumeCache.ts`) on its copy of the node's records (`FileResourceRecords.ts`); the node's `ImageManager` and `VolumeManager` each hold one, and add the market's resources, the resync and the prune around it.
 - `src/NodeManager/node/job/JobRuntimeHost.ts`: the node's end of the socket, one per job.
 - `src/NodeManager/node/job/jobHandler.ts`: the node's side of the job: start the runtime (or take over the one the job has), wait on it, stop it, finish with its hash.
 - `src/NodeManager/node/job/JobRuntimeSession.ts`: one job's runtime from the node's side (its directory, the socket, the sidecar and waiting for it to exit), shared by the job handler, the market benchmark (`node/market/benchmark.ts`) and `nosana node run` (`src/cli/commands/run/action.ts`).
 - `src/NodeManager/node/api/jobRuntimeProxy.ts`: the node's job API forwarding to the sidecar.
-- `src/NodeManager/provider/Provider.ts`: the sidecar container: `startJobRuntime`, `waitForJobRuntime`, `restartJobRuntime`, `stopJobRuntime`, and `removeOrphanedJobContainers`, the sweep by label.
+- `src/NodeManager/node/job/JobRuntimeEnvironment.ts`: where a job's runtime runs, as the session sees it (`start`, `has`, `isOutdated`, `wait`, `restart`, `remove`, `url`, `output`, `prepare`, `sweep`, `keepsCache`, `restartsRuntime`); `Node.ts` and `nosana node run` choose the implementation (`selectJobRuntimeEnvironment.ts`): this sidecar by default, a VM per job with `--vm` (see [`vm-runtime.md`](vm-runtime.md)).
+- `src/NodeManager/node/job/ContainerJobRuntime.ts`: the sidecar container: `start`, `wait`, `restart`, `remove`, `prepare` (the image pull before the job loop) and `sweep`, the sweep by label. `src/NodeManager/provider/Provider.ts` keeps the node's API proxy.
 - `packages/job-runtime/src/taskManager/`: the task manager, one job's operation lifecycle, behind three ports (`ports/`: flow repository, orchestration provider, task context) and a runtime config set at boot (`runtimeConfig.ts`).
 - `packages/job-runtime/src/provider/`: the container provider, which runs a job's operations as containers (exposed ports and their health checks, SSH sidecars, the GPU block of their stats) behind ports for the flow records, the image and resource cache and SSH key seeding (`ports.ts`).
 - `packages/job-runtime/src/store/FlowStore.ts`: the job's records, kept by the sidecar on its data volume. The node keeps none: its database holds its own info and the image, volume and container records it shares across jobs, and drops the job records older node versions left there.
@@ -56,9 +57,10 @@ Relevant code:
    operations' containers, networks and frpc itself, every one labelled with
    the job and the node.
 4. When the operations end, it applies the receive logistics (pinning only the
-   outcome when the poster collects the result), pins the result, writes it
-   in its last `status.json`, removes its job API's frpc and exits 0. Its
-   status reads `running` until then.
+   outcome when the poster collects the result), pins the result, sends it to
+   the node in its last status (`PUT /status`, which the node keeps as
+   `status.json`), removes its job API's frpc and exits 0. Its status reads
+   `running` until then.
 5. The node, waiting for the sidecar to exit, reads the result, submits the
    hash (`complete` for a job stopped onchain, `submitResult` otherwise),
    writes the job's cache changes back to its records, stamped as used then,
@@ -107,7 +109,7 @@ when it is started again.
 
 When the node has no hash (the sidecar never started, or could not pin), it
 pins the outcome alone (status, times, errors; no op results or logs) from the
-last status the sidecar wrote.
+last status the sidecar sent.
 
 ## The job's directory
 
@@ -118,7 +120,7 @@ override a directory's permissions.
 | File | From | What |
 | --- | --- | --- |
 | `seed.json` | node | Written before the sidecar starts: the node's image and volume records and the market's images and volumes (keys only, no credentials), and an inline run's definition. |
-| `status.json` | sidecar | The job's status, at most once a second while it runs. The one carrying `result` (`{ipfsHash}`, `{error}`, or an inline run's `{state}`) is the last. |
+| `status.json` | node | The job's status as the sidecar sent it over the socket (`PUT /status`), at most once a second while it runs. The one carrying `result` (`{ipfsHash}`, `{error}`, or an inline run's `{state}`) is the last. |
 | `resources.json` | sidecar | Every cache record the job wrote, whole, and `null` for each volume record it deleted, written as it happens: the node learns of every volume the job made however the job ends. |
 | `host.sock` | node | The socket. |
 
@@ -136,8 +138,15 @@ outlived through an update.
 - A node given cache changes newer than it reads skips them whole, logged,
   never half applied.
 - `status.json` has no version: the node checks the shape of the few fields
-  it reads, and a status it cannot read counts as none (it pins the outcome
-  itself).
+  it reads, as it receives a status (one it cannot read is answered 400 and
+  not kept) and as it reads the file; a status it cannot read counts as none
+  (it pins the outcome itself).
+
+A sidecar of the previous release wrote `status.json` itself, through the
+bind mount, instead of sending it. A node that takes such a sidecar over
+reads that file as it reads its own, and replaces it with its own image if
+it is still running (see Node restarts). A newer sidecar never meets an older
+node: the node starts its own.
 
 ## The socket
 
@@ -148,9 +157,15 @@ made for: nothing a request carries can point it at another job.
 | --- | --- |
 | `GET /sign-auth` | An authorization header the node wallet signed for the job address (time included), for the logistics: a private definition from the deployment manager, the result back to it. Takes no input. |
 | `GET /stop` | Held open until the node stops the job; answers `{reason}`, at once once it has. |
+| `PUT /status` | The sidecar's status (`JobRuntimeStatus`, JSON, up to 256 MiB for an inline run's `result.state`). The node checks its shape and writes it to `status.json`; answers 204, or 400 to a status it cannot read. |
 
 The sidecar retries what cannot reach the node (up to 10 minutes per request,
-for as long as it takes for `/stop`), so it waits out a node restart.
+for as long as it takes for `/stop`), so it waits out a node restart. Its
+statuses go one at a time, only the latest waiting behind the one in flight:
+one while the job runs is tried a few times, for up to a minute, and then
+dropped, as the next carries the job's state anyway. The last, carrying the result, is tried for
+up to 30 minutes; past that the sidecar exits all the same, and the node pins
+the outcome from the last status it has.
 
 ## Node restarts
 
@@ -261,7 +276,7 @@ job), with these differences:
   and progress bars: it starts the sidecar with an `entries` console, on
   which each job-log entry is a JSON line marked with `\u001e`, and hands
   those to its console logger; other lines it prints as they are. The
-  benchmark's progress comes from its `status.json`.
+  benchmark's progress comes from the statuses its sidecar sends.
 
 ## What the node starts
 

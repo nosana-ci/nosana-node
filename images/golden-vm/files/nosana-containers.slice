@@ -1,0 +1,6 @@
+[Unit]
+Description=Every Docker container in the VM, under one memory budget
+# dockerd's cgroup-parent; MemoryMax is set at boot by /usr/local/sbin/nosana-container-memory.
+
+[Slice]
+MemoryAccounting=yes
