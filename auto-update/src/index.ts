@@ -59,8 +59,13 @@ const INSTALL_DIR =
 /** The package inside a prefix, where npm puts a global install. */
 const PACKAGE_DIR = path.join('lib', 'node_modules', '@nosana', 'node');
 
-/** A version pinned with NOSANA_NODE_VERSION: the only one ever run. */
-const PINNED_VERSION = process.env.NOSANA_NODE_VERSION;
+const REQUESTED_VERSION = process.env.NOSANA_NODE_VERSION;
+
+/**
+ * A version pinned with NOSANA_NODE_VERSION: the only one ever run. `next`
+ * does not pin: it follows the release candidates, updates and all.
+ */
+const PINNED_VERSION = REQUESTED_VERSION === 'next' ? undefined : REQUESTED_VERSION;
 
 /**
  * Signals that mean "stop", forwarded to the node. They cannot reach it any
@@ -257,7 +262,7 @@ async function nosanaCLIRunner() {
   // its startup version check to the job loop while it is that version.
   let current = await installShowingProgress(
     'Installing',
-    PINNED_VERSION ?? process.env.NOSANA_NODE_INITIAL_VERSION,
+    REQUESTED_VERSION ?? process.env.NOSANA_NODE_INITIAL_VERSION,
   );
 
   let inJobLoop = false;
@@ -314,7 +319,7 @@ async function nosanaCLIRunner() {
             `New @nosana/node version ${target ? target + ' ' : ''}found.`,
           ),
         );
-        current = await installOrKeep('Updating to', target, current);
+        current = await installOrKeep('Updating to', target ?? REQUESTED_VERSION, current);
         break;
       }
       case 'restart': {
@@ -337,7 +342,7 @@ async function nosanaCLIRunner() {
 
         // Reinstall on the way back up, to pick up a version published since.
         if (!PINNED_VERSION) {
-          current = await installOrKeep('Installing latest', undefined, current);
+          current = await installOrKeep('Installing latest', REQUESTED_VERSION, current);
         }
         break;
       }

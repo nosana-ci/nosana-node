@@ -54,7 +54,8 @@ an older node under a new wrapper does the same, as the wrapper installs on an
 
 An install the wrapper cannot do (the registry down, or the wrapper pinned
 with `NOSANA_NODE_VERSION`) is answered `ok: false`; the node logs it and
-carries on, and the watcher asks again at its next poll. The wrapper keeps
+carries on, and the watcher asks again at its next poll. `NOSANA_NODE_VERSION=next`
+does not pin: it follows the release candidates, updates and all. The wrapper keeps
 the running version when an install on an `update` or `restart` exit fails,
 after the restart delay, rather than leave nothing running.
 
