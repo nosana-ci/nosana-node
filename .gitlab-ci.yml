@@ -78,6 +78,13 @@ npm publish prod:
   rules:
     - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG != "latest"
 
+# The template's release job tags every merge `latest` besides vX.Y.Z, and
+# that tag's pipeline moved Docker Hub `latest` with it, ahead of the release
+# to prd. `latest` is tagged below instead, when prd is pressed.
+release:
+  variables:
+    SKIP_LATEST: "true"
+
 github release:
   extends: .github-release
   stage: deploy
@@ -86,6 +93,12 @@ github release:
   variables:
     RELEASE_NPM_PACKAGES: auto
     RELEASE_NPM_REQUIRED: "true"
+
+docker hub latest:
+  extends: push reg
+  needs:
+    - job: npm publish prod
+  script: docker buildx imagetools create $CONTAINER_TEST --tag $REG_REPOSITORY:latest
 
 # Checks that the job runtime image named in .env was built from the job
 # runtime as it is now: nothing its image is built from changed since the
