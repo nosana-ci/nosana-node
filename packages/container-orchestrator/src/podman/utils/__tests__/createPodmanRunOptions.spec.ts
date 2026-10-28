@@ -17,15 +17,6 @@ describe('createPodmanRunOptions', () => {
     expect(options.devices).toEqual([]);
   });
 
-  it('shares the host pid namespace when pid_mode is host', () => {
-    const options = createPodmanRunOptions(
-      'ubuntu',
-      { name: 'test', pid_mode: 'host' },
-      'all',
-    );
-    expect(options).toHaveProperty('pidns', { nsmode: 'host' });
-  });
-
   it('runs as the given user with the given supplementary groups', () => {
     const options = createPodmanRunOptions(
       'ubuntu',
@@ -40,11 +31,6 @@ describe('createPodmanRunOptions', () => {
     const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
     expect(options).not.toHaveProperty('user');
     expect(options).not.toHaveProperty('groups');
-  });
-
-  it('sets no pid namespace by default', () => {
-    const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
-    expect(options).not.toHaveProperty('pidns');
   });
 
   it('sets no_new_privileges when asked', () => {

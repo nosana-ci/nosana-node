@@ -268,7 +268,6 @@ export class Provider {
       // GPU stats need the device; a node without GPUs (which may have no
       // GPU driver either) gives its sidecar none.
       ...(this.repository.getNodeInfo().gpus.devices.length > 0 ? { gpu: true } : {}),
-      pid_mode: 'host',
       networks: { NOSANA_GATEWAY: {} },
       aliases: [name],
       env: {

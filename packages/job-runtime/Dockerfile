@@ -3,9 +3,9 @@
 #
 # Build from the repo root:
 #   docker build -f packages/job-runtime/Dockerfile -t nosana/job-runtime:local .
-# Run with GPU access and the host pid namespace, which is how the node will
-# start it (the NVIDIA runtime bind-mounts nvidia-smi into the container):
-#   docker run --rm --gpus all --pid=host nosana/job-runtime:local
+# Run with GPU access, which is how the node will start it (the NVIDIA
+# runtime bind-mounts nvidia-smi into the container):
+#   docker run --rm --gpus all nosana/job-runtime:local
 
 # Stage 1: compile the package. The repo's lifecycle scripts (host-manager
 # schema fetch, ts-patch, typia) serve the node's own build and are skipped.
@@ -26,8 +26,7 @@ RUN npx tsc -p packages/job-runtime/tsconfig.build.json \
   && node scripts/rewrite-dist-imports.mjs packages/job-runtime/dist
 
 # Stage 2: the runtime. A glibc base is the one hard requirement: the mounted
-# nvidia-smi is dynamically linked against it. Nothing else is installed: the
-# GPU stats sampling walks a GPU process up to its container through /proc.
+# nvidia-smi is dynamically linked against it. Nothing else is installed.
 FROM node:22.23.4-bookworm-slim
 
 # Tell the NVIDIA runtime to mount the management tools (nvidia-smi and

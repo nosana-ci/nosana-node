@@ -160,7 +160,6 @@ describe('Provider job runtime sidecar', () => {
         name: `job-runtime-${TEST_JOB}`,
         group_add: ['999'],
         gpu: true,
-        pid_mode: 'host',
         networks: { NOSANA_GATEWAY: {} },
         aliases: [`job-runtime-${TEST_JOB}`],
         env: {

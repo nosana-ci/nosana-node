@@ -206,15 +206,13 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
 `GET /` answers the job address, unauthenticated.
 
 - `/stats` carries a `gpu` block on GPU containers: one reading per 5 s shared by
-  every container of the job, two `nvidia-smi` runs (`--query-gpu` for the
-  per-device totals, `pmon -c 1 -s um` for each GPU process's sm% and
-  framebuffer MiB), each GPU pid walked up to the container's init pid through
-  `/proc/<pid>/status` (host pids, thanks to `--pid=host`). Where pmon lists
-  no process at all, every device stands in whole: that is an idle host, or a
-  sidecar that cannot resolve the pids the driver reports because its "host"
-  pid namespace is a container's (podman inside a `podman` docker container
-  started without `--pid=host`, as `start.sh` did before version 1.1.2-2),
-  where a job's GPU would otherwise read as zero for as long as it runs.
+  every container of the job, one `nvidia-smi --query-gpu` run for the
+  per-device totals, every device reported in whole. The container's own share
+  (its GPU processes, mapped to it through the host pid namespace) is not
+  attributed: that needs the sidecar to run with `--pid=host`, which a rootless
+  or user-namespaced runtime refuses (crun: ``mount `proc` to `proc`: operation
+  not permitted``), and a sidecar that cannot start is worse than an
+  overestimate on a shared device.
 - `/log` streams the job's phases (pulls and their progress, resource downloads,
   containers, workload stdout, the sidecar's own phases) in the node's frames,
   and `/status` the flow's status. `/endpoints` reports a service `ONLINE` once
@@ -278,7 +276,7 @@ container:
   socket that is root's alone (podman's) to its group first; where the socket
   can be neither read nor changed the sidecar runs as root, with a warning,
   rather than not at all.
-- `--pid=host`, and GPU access on a node with GPUs, for the GPU stats.
+- GPU access on a node with GPUs, for the GPU stats.
 - The runtime socket mounted read-only at `/var/run/docker.sock`
   (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
   read-only mount still allows API calls over the socket.
@@ -354,8 +352,8 @@ serves the API only and never runs the job. The node records the image in
 its image cache when it pulls it and at every sidecar start, so the resync
 between jobs ages a bump's predecessor out like any other unused image.
 
-Passing `--probe` (`docker run --rm --gpus all --pid=host nosana/job-runtime:local --probe`)
-prints the GPU and host-pid readiness report instead of running a job.
+Passing `--probe` (`docker run --rm --gpus all nosana/job-runtime:local --probe`)
+prints the GPU readiness report instead of running a job.
 
 Tests:
 
@@ -391,13 +389,11 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   limits that: every route checks the owner's signature first; the only onchain
   lookup an unauthenticated client can trigger is the sidecar's own job (cached
   30 s); WS frames are capped at 1 MiB; the container runs with every capability
-  dropped, `no-new-privileges` and a pid limit, as an unprivileged user, which
-  on the shared host pid namespace is what keeps it from signalling host
-  processes or reading their `/proc` entries. It also shares the host pid
-  namespace (to map GPU processes to containers) and the GPU. Not done: a socket
-  proxy that allows only the calls the sidecar makes, and a way to attribute
-  GPU processes without the host pid namespace (without it the whole device
-  stands in for the job, see `/stats` above).
+  dropped, `no-new-privileges` and a pid limit, as an unprivileged user. It
+  also gets the GPU. Not done: a socket proxy that allows only the calls the
+  sidecar makes, and a way to attribute GPU processes to the job's containers
+  without the host pid namespace (the whole device stands in for the job, see
+  `/stats` above).
 - **The job's socket and directory are reachable by anyone who can reach the
   node's data directory**: the socket is mode `0666` and the directory `0777`,
   so a sidecar running as another user than the node can use them. Under

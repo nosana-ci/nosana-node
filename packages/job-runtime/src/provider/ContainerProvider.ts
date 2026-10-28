@@ -39,7 +39,7 @@ import { generateProxies, generateUrlSecretObject } from './expose.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
-import { attributeGpuStats, type GpuStat } from './gpu/gpuStats.js';
+import { gpuStats, type GpuStat } from './gpu/gpuStats.js';
 
 /** The containers an operation runs as: its own, its frpc, a SEV-SNP bridge. */
 type OperationContainers = {
@@ -344,7 +344,7 @@ export class ContainerProvider implements OrchestrationProvider {
           op.args.restart_policy,
           restartsOnUnhealthy,
           gpu && this.config.gpu
-            ? containerGpuStat(container, this.config.gpu)
+            ? containerGpuStat(this.config.gpu)
             : undefined,
         );
         // The logs up to the earlier sidecar's last line are in the records;
@@ -761,18 +761,12 @@ function getAliases(args: OperationArgsMap['container/run']) {
   return args.aliases;
 }
 
-/**
- * A GPU container's share of the host's GPUs, by the processes under its root
- * process. Inspected per reading: a restart gives the container a new one.
- */
+/** A GPU container's stat: the host's GPUs in whole (see gpuStats). */
 function containerGpuStat(
-  container: Dockerode.Container,
   sample: GpuSampler,
 ): () => Promise<GpuStat | undefined> {
   return async () => {
-    const pid = (await container.inspect()).State?.Pid ?? 0;
-    if (!(pid > 0)) return undefined;
-    const snapshot = await sample();
-    return snapshot ? attributeGpuStats(snapshot, pid) : undefined;
+    const devices = await sample();
+    return devices ? gpuStats(devices) : undefined;
   };
 }

@@ -31,7 +31,6 @@ export function createDockerRunOptions(
     bind_network_to_container,
     labels,
     security,
-    pid_mode,
     user,
     group_add,
   }: RunContainerArgs,
@@ -104,7 +103,6 @@ export function createDockerRunOptions(
       ...(security?.noNewPrivileges
         ? { SecurityOpt: ['no-new-privileges'] }
         : {}),
-      ...(pid_mode ? { PidMode: pid_mode } : {}),
       ...(group_add ? { GroupAdd: group_add } : {}),
     },
   };
