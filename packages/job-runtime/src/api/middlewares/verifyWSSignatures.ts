@@ -1,7 +1,6 @@
 import WebSocket from 'ws';
 
 import { JobRuntimeDeps, WSBody } from '../types.js';
-import { ownerKey } from './verifyJobOwnerSignature.js';
 import { closeWith } from '../wsClose.js';
 
 type WSNext = (ws: WebSocket, headers: string, body: WSBody) => void;
@@ -35,7 +34,7 @@ export async function verifyWSJobOwnerSignature(
 
     try {
       if (
-        deps.auth.validate(headers, ownerKey(job.project), {
+        deps.auth.validate(headers, job.project, {
           expected_message: jobId,
         })
       ) {

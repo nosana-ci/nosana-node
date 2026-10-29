@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { JobsClient, type Address } from '@nosana/kit';
-import { getBase58Decoder } from '@solana/kit';
+import type { Run } from '@nosana/kit';
 
 import { RunHandler } from '../runHandler.js';
-import { fakeSubscription, randomAddress, rpcAccount } from '../../__tests__/kitFakes.js';
+import { fakeSubscription, randomAddress } from '../../__tests__/kitFakes.js';
 
 const NODE = randomAddress();
-const PROGRAM = randomAddress();
 
 /**
  * The run the node holds, read from the chain: an RPC lagging behind can
@@ -22,29 +20,17 @@ const run = (job: string) => ({
   time: 1_700_000_000,
 });
 
-/** A run account made for the node, as a program notification carries it. */
-function runNotification(job: Address, time = 1_700_000_000n) {
-  const data = JobsClient.getRunAccountEncoder().encode({
-    job,
-    node: NODE,
-    payer: randomAddress(),
-    state: 0,
-    time,
-  });
-  return { value: { pubkey: randomAddress(), account: rpcAccount(data, PROGRAM) } };
-}
-
 function handlerWith(runs: unknown[], finishedJob?: string) {
-  const subscription = fakeSubscription<ReturnType<typeof runNotification>>();
-  const programNotifications = vi.fn(() => ({ subscribe: subscription.subscribe }));
+  const subscription = fakeSubscription<Run>();
+  const watchRuns = vi.fn((_filters: unknown, options: { abortSignal: AbortSignal }) =>
+    subscription.subscribe(options),
+  );
   const kit = {
     wallet: { address: NODE },
-    config: { programs: { jobsAddress: PROGRAM } },
-    jobs: { runs: vi.fn(async () => runs) },
-    solana: { rpcSubscriptions: { programNotifications } },
+    jobs: { runs: vi.fn(async () => runs), watchRuns },
   };
   const handler = new RunHandler(kit as any, { getFinishedJob: () => finishedJob });
-  return { handler, kit, subscription, programNotifications };
+  return { handler, kit, subscription, watchRuns };
 }
 
 describe('RunHandler.checkRun', () => {
@@ -71,8 +57,8 @@ describe('RunHandler.checkRun', () => {
 });
 
 /**
- * Waiting for a run: the node subscribes to the run accounts made for it,
- * beside reading them every five minutes.
+ * Waiting for a run: the node watches the run accounts made for it, beside
+ * reading them every five minutes.
  */
 describe('RunHandler.startRunMonitoring', () => {
   let handler: RunHandler | undefined;
@@ -80,29 +66,20 @@ describe('RunHandler.startRunMonitoring', () => {
   afterEach(() => {
     handler?.stopRunMonitoring();
     handler = undefined;
+    vi.useRealTimers();
   });
 
-  it('subscribes to the run accounts of this node alone', async () => {
+  it('watches the run accounts of this node alone', async () => {
     const fake = handlerWith([]);
     handler = fake.handler;
 
     void handler.startRunMonitoring(async () => true);
     await vi.waitFor(() => expect(fake.subscription.subscribe).toHaveBeenCalled());
 
-    expect(fake.programNotifications).toHaveBeenCalledWith(PROGRAM, {
-      encoding: 'base64',
-      commitment: 'confirmed',
-      filters: [
-        {
-          memcmp: {
-            offset: 0n,
-            bytes: getBase58Decoder().decode(JobsClient.RUN_ACCOUNT_DISCRIMINATOR),
-            encoding: 'base58',
-          },
-        },
-        { memcmp: { offset: 40n, bytes: NODE, encoding: 'base58' } },
-      ],
-    });
+    expect(fake.watchRuns).toHaveBeenCalledWith(
+      { node: NODE },
+      { abortSignal: expect.any(AbortSignal) },
+    );
   });
 
   it('answers the run a notification carries', async () => {
@@ -112,19 +89,11 @@ describe('RunHandler.startRunMonitoring', () => {
 
     const monitoring = handler.startRunMonitoring(async () => true);
     await vi.waitFor(() => expect(fake.subscription.subscribe).toHaveBeenCalled());
-    const notification = runNotification(job);
-    fake.subscription.push(notification);
+    const made = run(job);
+    fake.subscription.push(made);
 
-    const found = await monitoring;
-    expect(found).toEqual({
-      address: notification.value.pubkey,
-      job,
-      node: NODE,
-      payer: expect.any(String),
-      state: 0,
-      time: 1_700_000_000,
-    });
-    expect(handler.getRun()).toBe(found);
+    expect(await monitoring).toBe(made);
+    expect(handler.getRun()).toBe(made);
   });
 
   it('passes over the run of the job the node last submitted', async () => {
@@ -135,8 +104,8 @@ describe('RunHandler.startRunMonitoring', () => {
 
     const monitoring = handler.startRunMonitoring(async () => true);
     await vi.waitFor(() => expect(fake.subscription.subscribe).toHaveBeenCalled());
-    fake.subscription.push(runNotification(finished));
-    fake.subscription.push(runNotification(next));
+    fake.subscription.push(run(finished));
+    fake.subscription.push(run(next));
 
     expect((await monitoring).job).toBe(next);
   });
@@ -150,5 +119,22 @@ describe('RunHandler.startRunMonitoring', () => {
     handler.stopRunMonitoring();
 
     expect(fake.subscription.signals[0].aborted).toBe(true);
+  });
+
+  it('reads the node’s runs once subscribed again, for a run made meanwhile', async () => {
+    vi.useFakeTimers();
+    const fake = handlerWith([]);
+    handler = fake.handler;
+
+    const monitoring = handler.startRunMonitoring(async () => true);
+    await vi.waitFor(() => expect(fake.subscription.subscribe).toHaveBeenCalledTimes(1));
+    const live = run('job-1');
+    fake.kit.jobs.runs.mockResolvedValue([live]);
+    fake.subscription.drop();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fake.subscription.subscribe).toHaveBeenCalledTimes(2);
+    expect(await monitoring).toBe(live);
+    expect(handler.getRun()).toBe(live);
   });
 });

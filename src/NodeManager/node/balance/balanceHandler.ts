@@ -3,14 +3,13 @@ import chalk from 'chalk';
 import type { Address, NosanaClient, TokenBalanceInfo } from '@nosana/kit';
 
 type Balances = {
-  /** In lamports. */
+  /** In SOL. */
   sol: number;
   /** Undefined while the node has no NOS token account. */
   nos: TokenBalanceInfo | undefined;
 };
 
 const MINIMUM_SOL_BALANCE = 0.005;
-const SOLANA_DECIMAL = 1e9;
 
 export class BalanceHandler {
   private address: Address;
@@ -26,7 +25,7 @@ export class BalanceHandler {
 
   public async balance(): Promise<boolean> {
     try {
-      this.balances.sol = Number(await this.kit.solana.getBalance(this.address));
+      this.balances.sol = (await this.kit.solana.getBalanceInfo(this.address)).uiAmount;
       const nos = await this.kit.nos.getBalanceInfo(this.address);
       this.balances.nos = nos.tokenAccount ? nos : undefined;
 
@@ -42,8 +41,7 @@ export class BalanceHandler {
     return new Promise((resolve) => {
       balancePollingInterval = setInterval(async () => {
         if (await this.balance()) {
-          const solBalance = this.balances.sol / SOLANA_DECIMAL;
-          if (solBalance > MINIMUM_SOL_BALANCE) {
+          if (this.balances.sol > MINIMUM_SOL_BALANCE) {
             resolve(true);
           }
         }
@@ -52,7 +50,7 @@ export class BalanceHandler {
   }
 
   public async check(wait = false): Promise<void> {
-    const solBalance = this.balances.sol / SOLANA_DECIMAL;
+    const solBalance = this.balances.sol;
     if (solBalance < MINIMUM_SOL_BALANCE) {
       const insufficentSolMessage = `SOL balance ${solBalance} should be 0.005 or higher. Send some SOL to your node address ${this.address} `;
 

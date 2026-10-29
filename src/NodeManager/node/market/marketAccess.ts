@@ -1,13 +1,4 @@
-import type { NosanaClient } from '@nosana/kit';
-import {
-  assertIsTransactionWithinSizeLimit,
-  getBase64EncodedWireTransaction,
-  getBase64Encoder,
-  getCompiledTransactionMessageDecoder,
-  getTransactionDecoder,
-  getTransactionLifetimeConstraintFromCompiledTransactionMessage,
-  isTransactionPartialSigner,
-} from '@solana/kit';
+import { isTransactionPartialSigner, type NosanaClient } from '@nosana/kit';
 
 import { HostManager } from './hostManager.js';
 
@@ -19,15 +10,11 @@ export class MarketAccessHandler {
   constructor(private kit: NosanaClient) {}
 
   public async submitAccessKey(accessKeyTx: string): Promise<string> {
-    const result = await HostManager.submitAccessKeyTx(
-      await this.signAsFeePayer(accessKeyTx),
-    );
+    const result = await HostManager.submitAccessKeyTx(await this.signAsFeePayer(accessKeyTx));
 
     if (result.status !== 'confirmed' || !result.signature) {
       throw new Error(
-        `Access key transaction ${result.status}${
-          result.reason ? `: ${result.reason}` : ''
-        }`,
+        `Access key transaction ${result.status}${result.reason ? `: ${result.reason}` : ''}`,
       );
     }
 
@@ -46,23 +33,8 @@ export class MarketAccessHandler {
       throw new Error('The node wallet cannot sign the access key transaction');
     }
 
-    const transaction = getTransactionDecoder().decode(
-      getBase64Encoder().encode(txBase64),
-    );
-    assertIsTransactionWithinSizeLimit(transaction);
-    // The signer takes the transaction with its lifetime, which the wire
-    // format keeps only inside the message.
-    const lifetimeConstraint =
-      await getTransactionLifetimeConstraintFromCompiledTransactionMessage(
-        getCompiledTransactionMessageDecoder().decode(transaction.messageBytes),
-      );
-    const [signatures] = await feePayer.signTransactions([
-      { ...transaction, lifetimeConstraint },
-    ]);
-
-    return getBase64EncodedWireTransaction({
-      ...transaction,
-      signatures: { ...transaction.signatures, ...signatures },
-    });
+    const transaction = await this.kit.solana.deserializeTransaction(txBase64);
+    const signed = await this.kit.solana.signTransactionWithSigners(transaction, [feePayer]);
+    return this.kit.solana.serializeTransaction(signed);
   }
 }
