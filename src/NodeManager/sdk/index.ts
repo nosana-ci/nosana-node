@@ -1,12 +1,12 @@
 import fs from 'fs';
 import os from 'os';
-import path from 'path';
-import { generateKeyPairSync } from 'crypto';
 import chalk from 'chalk';
 import {
   createNosanaClient,
   createWalletFromBase58,
   createWalletFromBytes,
+  generateWalletToFile,
+  loadWalletFromFile,
   type Address,
   type NosanaClient,
   type Wallet,
@@ -18,31 +18,10 @@ import { OUTPUT_EVENTS } from '../../output-formatter/outputEvents.js';
 import { outputFormatSelector } from '../../output-formatter/outputFormatSelector.js';
 import { HostManager } from '../node/market/hostManager.js';
 
+/** One SOL, in lamports: what a devnet airdrop asks for. */
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 let kit: NosanaClient;
-
-/**
- * A wallet from its secret, as the node has always taken it: a keyfile's
- * JSON byte array, or a base58 secret key (`SOLANA_WALLET`).
- */
-async function walletFromSecret(secret: string): Promise<Wallet> {
-  const trimmed = secret.trim();
-  return trimmed.startsWith('[')
-    ? createWalletFromBytes(Uint8Array.from(JSON.parse(trimmed) as number[]))
-    : createWalletFromBase58(trimmed);
-}
-
-/**
- * A new keypair's 64-byte secret key, seed then public key: the layout the
- * Solana CLI and the node's keyfiles have always used.
- */
-function generateSecretKey(): Uint8Array {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const seed = privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32);
-  const key = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-  return Uint8Array.from([...seed, ...key]);
-}
 
 export async function setSDK(
   network: 'mainnet' | 'devnet',
@@ -52,34 +31,37 @@ export async function setSDK(
 ): Promise<NosanaClient> {
   const formatter = outputFormatSelector(options.format);
 
-  const createNewKeyfile = (filePath: string): string => {
+  const createNewKeyfile = (filePath: string): Promise<Wallet> => {
     formatter.output(OUTPUT_EVENTS.CREATE_KEYFILE, { keyfile: keyfile });
-    const secret = JSON.stringify(Array.from(generateSecretKey()));
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, secret);
-    return secret;
+    return generateWalletToFile(filePath);
   };
 
-  // `SOLANA_WALLET` wins over the keyfile.
-  let secret = process.env.SOLANA_WALLET;
-  if (keyfile && !secret) {
+  // `SOLANA_WALLET` wins over the keyfile: a base58 secret key, or a keyfile's
+  // JSON byte array.
+  let wallet: Wallet | undefined;
+  const secret = process.env.SOLANA_WALLET?.trim();
+  if (secret) {
+    wallet = secret.startsWith('[')
+      ? await createWalletFromBytes(JSON.parse(secret) as number[])
+      : await createWalletFromBase58(secret);
+  } else if (keyfile) {
     if (keyfile[0] === '~') {
       keyfile = keyfile.replace('~', os.homedir());
     }
-    if (fs.existsSync(keyfile)) {
-      formatter.output(OUTPUT_EVENTS.READ_KEYFILE, { keyfile: keyfile });
-      secret = fs.readFileSync(keyfile, 'utf8');
-      if (secret === '') {
-        formatter.output(OUTPUT_EVENTS.EMPTY_KEYFILE, { keyfile: keyfile });
-        secret = createNewKeyfile(keyfile);
-      }
+    if (!fs.existsSync(keyfile)) {
+      wallet = await createNewKeyfile(keyfile);
+    } else if (fs.readFileSync(keyfile, 'utf8') === '') {
+      formatter.output(OUTPUT_EVENTS.EMPTY_KEYFILE, { keyfile: keyfile });
+      fs.rmSync(keyfile);
+      wallet = await createNewKeyfile(keyfile);
     } else {
-      secret = createNewKeyfile(keyfile);
+      formatter.output(OUTPUT_EVENTS.READ_KEYFILE, { keyfile: keyfile });
+      wallet = await loadWalletFromFile(keyfile);
     }
   }
 
   let rpcEndpoint = rpc;
-  if (!rpc && network === 'mainnet' && secret) {
+  if (!rpc && network === 'mainnet' && wallet) {
     try {
       const rpcFromHostManager = await HostManager.getRpcUrl();
       if (typeof rpcFromHostManager === 'string') {
@@ -107,7 +89,7 @@ export async function setSDK(
     logLevel: 'error',
     ...(rpcEndpoint ? { solana: { rpcEndpoint } } : {}),
     ...(options.api ? { api: { apiKey: options.api } } : {}),
-    ...(secret ? { wallet: await walletFromSecret(secret) } : {}),
+    ...(wallet ? { wallet } : {}),
   });
 
   if (network) {
@@ -115,20 +97,16 @@ export async function setSDK(
   }
   if (keyfile && kit.wallet) {
     const address = kit.wallet.address;
-    const solBalance = Number(await kit.solana.getBalance(address));
+    const solBalance = await kit.solana.getBalanceInfo(address);
     const nosBalance = await kit.nos.getBalanceInfo(address);
 
     formatter.output(OUTPUT_EVENTS.OUTPUT_WALLET, { publicKey: address });
     formatter.output(OUTPUT_EVENTS.OUTPUT_BALANCES, {
       nos: nosBalance.tokenAccount ? nosBalance.uiAmount.toString() : '0',
-      sol: solBalance / LAMPORTS_PER_SOL,
+      sol: solBalance.uiAmount,
     });
 
-    if (
-      options.airdrop &&
-      network.includes('devnet') &&
-      solBalance < 0.01 * LAMPORTS_PER_SOL
-    ) {
+    if (options.airdrop && network.includes('devnet') && solBalance.uiAmount < 0.01) {
       console.log('\nNot enough SOL, requesting airdrop');
       try {
         await kit.solana.airdrop({ recipient: address, amount: LAMPORTS_PER_SOL });

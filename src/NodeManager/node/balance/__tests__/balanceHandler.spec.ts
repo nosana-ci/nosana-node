@@ -4,16 +4,17 @@ import { BalanceHandler } from '../balanceHandler.js';
 import { randomAddress } from '../../__tests__/kitFakes.js';
 
 /**
- * The kit answers balances in bigint base units; the node keeps SOL in
- * lamports as a number and NOS as the kit's balance info, none while the
- * node has no NOS token account.
+ * The kit answers balances as balance info; the node keeps SOL as its UI
+ * amount and NOS as the kit's balance info, none while the node has no NOS
+ * token account.
  */
 function makeHandler(lamports: bigint, tokenAccount: string | null) {
   const node = randomAddress();
   const nos = { amount: 3_000_000n, decimals: 6, uiAmount: 3, tokenAccount };
+  const sol = { amount: lamports, decimals: 9, uiAmount: Number(lamports) / 1e9, mint: 'SOL' };
   const kit = {
     wallet: { address: node },
-    solana: { getBalance: vi.fn(async () => lamports) },
+    solana: { getBalanceInfo: vi.fn(async () => sol) },
     nos: { getBalanceInfo: vi.fn(async () => nos) },
   };
   return { handler: new BalanceHandler(kit as any), kit, node, nos };
@@ -25,7 +26,7 @@ describe('BalanceHandler', () => {
 
     await expect(handler.balance()).resolves.toBe(true);
 
-    expect(kit.solana.getBalance).toHaveBeenCalledWith(node);
+    expect(kit.solana.getBalanceInfo).toHaveBeenCalledWith(node);
     expect(kit.nos.getBalanceInfo).toHaveBeenCalledWith(node);
     expect(handler.getNosBalance()).toBe(nos);
     await expect(handler.check()).resolves.toBeUndefined();
@@ -51,7 +52,7 @@ describe('BalanceHandler', () => {
 
   it('reports a balance it cannot read', async () => {
     const { handler, kit } = makeHandler(0n, null);
-    kit.solana.getBalance.mockRejectedValue(new Error('rpc down'));
+    kit.solana.getBalanceInfo.mockRejectedValue(new Error('rpc down'));
 
     await expect(handler.balance()).resolves.toBe(false);
   });

@@ -1,6 +1,5 @@
 import WebSocket from 'ws';
 import { address, validate } from '@nosana/kit';
-import { getAddressEncoder } from '@solana/kit';
 
 import { getKit } from '../../../../sdk/index.js';
 import { WSBody } from '../../types/index.js';
@@ -9,11 +8,7 @@ export async function verifyWSJobOwnerSignatureMiddleware(
   ws: WebSocket,
   headers: string,
   body: WSBody,
-  nextFunction: (
-    ws: WebSocket,
-    headers: string,
-    body: WSBody,
-  ) => void,
+  nextFunction: (ws: WebSocket, headers: string, body: WSBody) => void,
 ) {
   const kit = getKit();
   const jobId = body.jobAddress;
@@ -32,13 +27,7 @@ export async function verifyWSJobOwnerSignatureMiddleware(
     }
 
     try {
-      if (
-        validate(
-          headers,
-          new Uint8Array(getAddressEncoder().encode(job.project)),
-          { expected_message: jobId },
-        )
-      ) {
+      if (validate(headers, job.project, { expected_message: jobId })) {
         await nextFunction(ws, headers, body);
       }
     } catch (_) {
