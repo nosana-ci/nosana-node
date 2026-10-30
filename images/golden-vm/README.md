@@ -18,8 +18,8 @@ cloud-init. Design: [`docs/vm-runtime-plan.md`](../../docs/vm-runtime-plan.md).
    `runtime.env` names and runs it as a container: the sidecar a container node
    runs beside itself ([`docs/job-runtime-sidecar.md`](../../docs/job-runtime-sidecar.md)),
    which runs the job's containers in the guest's docker.
-4. When the sidecar exits, the node powers the VM down; failing that, the guest
-   powers itself off 10 minutes later.
+4. When the sidecar exits, the guest powers itself off (the node, holding the final
+   status, powers it down too).
 
 Both units are gated on `seed.json` (`ConditionPathExists`): booted without one,
 the image is a plain box (console login `nosana` / `nosana`).
@@ -149,11 +149,12 @@ the journal and the serial console (kept in the VM's log file by the node), with
    the memory budget they share.
 
 **Self-powerdown.** When the sidecar exits, or the launcher fails before it, the VM
-powers itself off **10 minutes** later. The node, holding the final status,
-normally powers it down within seconds; the grace covers a node restarting during
-the finish. A node that never returns leaves a sidecar that stops the job at its
+powers itself off at once: the sidecar exits only once the node has its final
+status, or after retrying it for 30 minutes with the node gone, so nothing in the
+guest is needed any more, and a launcher failure ends the job without the node
+waiting on it. A node that never returns leaves a sidecar that stops the job at its
 own expiry backstop and exits, so a VM never outlives its job's expiry by more than
-10 minutes. A shutdown already underway does not wait.
+that retry.
 
 **The NVIDIA driver** is baked in because VFIO passes the guest the PCI device, not
 the driver, which is software in whichever OS owns the card: on the host the GPU is

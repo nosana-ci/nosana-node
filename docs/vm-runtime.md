@@ -25,7 +25,7 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
   Ubuntu: `qemu-system-x86 qemu-utils socat genisoimage numactl`; `ovmf` too
   for GPU VMs (several GPUs need UEFI to map their BARs; the node finds it).
 - The IOMMU on (`intel_iommu=on` or `amd_iommu=on` on the kernel command line)
-  and QEMU 8.2 or newer: GPUs pass through by the iommufd backend. The node
+  and QEMU 9.0 or newer: GPUs pass through by the iommufd backend. The node
   moves each VM's GPUs to `vfio-pci` itself as the VM boots (both functions of
   the card, the GPU and its HDMI audio), and refuses a GPU a process still has
   open (a display server, a container) or one whose IOMMU group holds a device
@@ -41,9 +41,9 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
 - `GOLDEN_VM_IMAGE` set in `.env` (an `https://` URL; `images/golden-vm/publish.sh`
   writes it).
 
-The node checks the rest at start and refuses `--vm` with what is missing;
-the GPUs are checked as each VM boots, and a GPU that cannot be taken fails
-that job, naming why.
+The node checks the rest at start, QEMU's iommufd too when the VMs get GPUs,
+and refuses `--vm` with what is missing; the GPUs themselves are checked as
+each VM boots, and a GPU that cannot be taken fails that job, naming why.
 
 ## Flags and environment
 
@@ -117,7 +117,7 @@ after the runtime has stopped the job.
   removes a sidecar.
 - A node that never comes back: the runtime in the guest stops the job at its
   expiry backstop (2 minutes past the deadline), retries its final status for
-  up to 30 minutes, exits, and the guest powers itself off 10 minutes later.
+  up to 30 minutes, exits, and the guest powers itself off.
 
 **A VM is never restarted.** The workload runs in a container in the guest and
 cannot bring the VM down, so a VM that stops before its result (QEMU killed,
@@ -142,6 +142,10 @@ would be started again.
 - `JOB_RUNTIME_IMAGE` bumps need no image work: each VM pulls the tag the node
   names at boot (the image pre-pulls a baseline tag, so only changed layers
   come down).
+- The runtime must send its status as `PUT /status` over `host.sock`, as the
+  one built from this branch does. `nosana/job-runtime:v0.2.5` and older write
+  `status.json` into their own job directory instead, which is the guest's in a
+  VM: the node never sees a result, and the job ends without one.
 
 ## Testing
 
@@ -178,6 +182,6 @@ the GPU is back on `vfio-pci` with nothing holding it):
   status lands once the node is back.
 - **E. Node never comes back.** `kill -9` the node mid-job and leave it down.
   Two minutes past the deadline the runtime stops the job, its final status is
-  retried for 30 minutes, it exits, and the guest powers off 10 minutes after
-  that: QEMU gone, GPU free. The bridge, the work dir and the record wait for
+  retried for 30 minutes, it exits, and the guest powers off: QEMU gone, GPU
+  free. The bridge, the work dir and the record wait for
   the next node start, which releases them.

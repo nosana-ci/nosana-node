@@ -1,3 +1,5 @@
+import { execFileSync } from 'child_process';
+
 import { readPciNumaNode, type PciNumaNodeReader } from './pciNuma.js';
 import type { VmSpec } from './VmSpec.js';
 
@@ -26,4 +28,24 @@ export function requiredHostTools(
   const [gpu] = spec.gpus;
   const isPinned = gpu !== undefined && readNumaNode(gpu) !== undefined;
   return isPinned ? [...VM_HOST_TOOLS, NUMA_TOOL] : [...VM_HOST_TOOLS];
+}
+
+/** Runs a host binary and answers its stdout; throws when it cannot run or fails. */
+export type RunSync = (command: string, args: string[]) => string;
+
+/**
+ * Whether the host's QEMU can pass GPUs through as the VMs do, by its iommufd backend
+ * (QEMU 9.0 or newer): its list of creatable objects names `iommufd`. False when QEMU cannot
+ * run.
+ */
+export function qemuSupportsIommufd(run: RunSync = runSync): boolean {
+  try {
+    return /^\s*iommufd\s*$/m.test(run(QEMU_BINARY, ['-object', 'help']));
+  } catch {
+    return false;
+  }
+}
+
+function runSync(command: string, args: string[]): string {
+  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }

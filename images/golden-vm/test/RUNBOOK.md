@@ -10,7 +10,7 @@ before `publish.sh`. It shows that:
 3. on a GPU box, `nvidia-smi` runs in the job's container (after the power cap,
    if set);
 4. the last status carries `result` (an inline run's `result.state`);
-5. the VM powers itself off 10 minutes after the sidecar exits.
+5. the VM powers itself off as the sidecar exits.
 
 ## Prerequisites
 
@@ -82,14 +82,12 @@ as `nosana` / `nosana`; `Ctrl-a x` quits QEMU. Env knobs: `CID` (default 42),
 6. **Final status**: `FINAL STATUS, result:` with `state` (`status: success`, the
    op's `exitCode: 0`, its logs) on the host, kept in `$WORK/status.json`. The
    console shows `job-runtime-golden-vm-test exited with code 0` and `powering the
-   VM off in 600s unless the host powers it down first`.
+   VM off`.
 7. **The API forward** is not checkable here: an inline run serves no job API.
    With an onchain job, `curl -s http://127.0.0.1:<API_PORT>/` from the host
    answers the job address.
-8. **Self-powerdown**: 10 minutes after the exit the guest runs `systemctl
-   poweroff`, QEMU exits and `boot-test.sh` prints `qemu exited`. To check the
-   node's path instead, send the powerdown within the 10 minutes (QEMU monitor
-   `Ctrl-a c`, then `system_powerdown`): the guest shuts down at once.
+8. **Self-powerdown**: on the exit the guest runs `systemctl poweroff`, QEMU
+   exits and `boot-test.sh` prints `qemu exited`.
 
 ## When it doesn't
 

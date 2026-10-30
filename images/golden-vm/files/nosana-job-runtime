@@ -7,8 +7,9 @@
 # (seed.json; nosana-host-bridge.service serves host.sock there).
 # Output: the container job-runtime-<JOB_ADDRESS>, run in the foreground as the node
 # runs it on a container host (docs/job-runtime-sidecar.md, "What the node starts").
-# When it exits the node powers the VM down; failing that, the VM powers itself off
-# GRACE_SECONDS later, so it never outlives its job by more than that.
+# When it exits the VM powers itself off: the sidecar exits only once the node has
+# its final status (or it gave up on a node gone for 30 minutes), so nothing in the
+# guest is needed any more, and a launcher that fails ends the job at once.
 set -euo pipefail
 
 ENV_FILE=/var/lib/nosana/runtime.env
@@ -17,8 +18,6 @@ DOCKER_SOCKET=/var/run/docker.sock
 NETWORK=NOSANA_GATEWAY
 # The guest port the node forwards to (QEMU hostfwd) for its job API proxy.
 GUEST_API_PORT=8080
-# Covers a node restarting during the finish, or gone.
-GRACE_SECONDS=600
 PULL_ATTEMPTS=5
 PULL_RETRY_SECONDS=10
 
@@ -189,16 +188,15 @@ run_sidecar() {
 }
 
 # The EXIT trap: whatever ends the launcher (the sidecar exiting, or a failure
-# before it started), the VM powers itself off after the grace.
-power_off_after_grace() {
-  log "powering the VM off in ${GRACE_SECONDS}s unless the host powers it down first"
-  sleep "$GRACE_SECONDS"
+# before it started), the VM powers itself off.
+power_off() {
+  log "powering the VM off"
   systemctl poweroff
 }
 
 main() {
-  trap power_off_after_grace EXIT
-  # A stop (SIGTERM: the VM is already shutting down) does not wait out the grace.
+  trap power_off EXIT
+  # A stop (SIGTERM: the VM is already shutting down) needs no second poweroff.
   trap 'trap - EXIT; exit 143' TERM INT
   read_runtime_env
   detect_gpu

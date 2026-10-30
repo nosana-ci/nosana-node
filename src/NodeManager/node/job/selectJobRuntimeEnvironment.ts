@@ -5,6 +5,7 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 import {
   createVmImageResolver,
   QemuHypervisor,
+  qemuSupportsIommufd,
   requiredHostTools,
   VM_IMAGE_CACHE_DIR,
   type VmSpec,
@@ -41,6 +42,8 @@ export interface VmHostSystem {
   exists: (file: string) => boolean;
   /** Whether an executable of that name is on PATH. */
   isOnPath: (binary: string) => boolean;
+  /** Whether the host's QEMU can pass GPUs through (its iommufd backend, QEMU 9.0 or newer). */
+  canPassGpus: () => boolean;
   /** Reads the VM every job boots from the node's limits and the host. */
   readVmSpec: typeof readVmSpec;
   /** Makes the VMs' work root under the node's data directory, refused on a tmpfs. */
@@ -82,6 +85,7 @@ export function selectJobRuntimeEnvironment(
     platform: process.platform,
     exists: fs.existsSync,
     isOnPath,
+    canPassGpus: qemuSupportsIommufd,
     readVmSpec,
     makeVmWorkRoot,
     ...deps.system,
@@ -93,6 +97,7 @@ export function selectJobRuntimeEnvironment(
   }
   const spec = system.readVmSpec(options);
   assertVmToolsOnPath(spec, system);
+  assertQemuCanPassGpus(spec, system);
   const workRoot = system.makeVmWorkRoot(deps.dataDir);
   const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
   return createVmJobRuntime(host, settings, deps);
@@ -127,6 +132,15 @@ function assertVmToolsOnPath(spec: VmSpec, system: VmHostSystem): void {
   if (missing.length > 0) {
     throw new Error(`--vm needs ${missing.join(', ')} on PATH`);
   }
+}
+
+/** A GPU VM needs a QEMU with the iommufd backend its passthrough uses. */
+function assertQemuCanPassGpus(spec: VmSpec, system: VmHostSystem): void {
+  if (spec.gpus.length === 0 || system.canPassGpus()) return;
+  throw new Error(
+    '--vm needs QEMU 9.0 or newer to pass GPUs through (its iommufd backend); this host’s ' +
+      'qemu-system-x86_64 has no iommufd: upgrade QEMU',
+  );
 }
 
 /** What a `--vm` node runs its VMs with, read once at start. */

@@ -142,7 +142,7 @@ USERDATA
 
 boot_vm() {
   echo "==> booting (Ctrl-a x to quit); the runtime's API is on 127.0.0.1:${API_PORT}"
-  echo "    the VM powers itself off 10 minutes after the runtime exits"
+  echo "    the VM powers itself off as the runtime exits"
   qemu-system-x86_64 \
     -machine q35,accel=kvm -cpu "$CPU" -smp "$CPUS" -m "$MEM_MIB" \
     -drive file="$WORK/overlay.qcow2",if=virtio \

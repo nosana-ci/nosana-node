@@ -51,7 +51,7 @@ nvidia runtime default, socat).
 | `host.sock` served by the node in the job dir | node still serves it in the job dir; host `socat VSOCK-LISTEN:<port>,fork UNIX-CONNECT:<jobdir>/host.sock`, guest `socat UNIX-LISTEN:/var/lib/nosana/host/host.sock,fork VSOCK-CONNECT:2:<port>` (VM-POC's signing-plane bridge, reused for the whole socket). `JobRuntimeHost` and `HostClient` unchanged. |
 | sidecar `PUT /status` to `host.sock` (after Phase 0b, below); the node writes `status.json` in the job dir | identical: the runtime's `PUT /status` goes through the bridged socket and the node writes the same file. No second channel, no polling, no grace timers; nothing but what the runtime sends ever leaves the guest. |
 | `resources.json` written back to the node's cache | ignored: the guest's image/volume cache is the ephemeral overlay; `seed.resources` is an empty snapshot |
-| sidecar sends its last status (the one with `result`) and exits 0 | the same; the node, holding a status with `result`, sends ACPI powerdown and then destroys. The guest powers itself off 10 minutes after the container exits if no powerdown came (see Process ownership). |
+| sidecar sends its last status (the one with `result`) and exits 0 | the same; the node, holding a status with `result`, sends ACPI powerdown and then destroys. The guest powers itself off as the container exits, whichever comes first (see Process ownership). |
 | job API published by the sidecar's own frpc at `<job>.<frp>` | same, from the guest's dockerd (frpc and resource-manager tags from the env, as today) |
 | node's legacy `/job/:id/*` proxy → sidecar's gateway IP | QEMU `hostfwd` of guest `8080` to a host port; `jobRuntimeUrl` answers `http://127.0.0.1:<port>` |
 | `GPU` env, nvidia runtime | VFIO passthrough; the guest launcher applies `nvidia-smi -pl <GPU_POWER_LIMIT>` before starting the container |
@@ -119,9 +119,9 @@ every path that would leave a VM dangling is closed: a node stopped with SIGINT/
 (as today's `nodeStop`); a node killed or crashed is replaced by the next
 start, which adopts the live job's VM and reaps any other; a node that never
 comes back leaves a VM whose runtime stops the job at its own expiry backstop
-and exits, after which the guest launcher powers the VM off 10 minutes later
-if the host sent no powerdown (the host normally acknowledges within a
-second, so the grace only covers a node restart during the finish). A VM
+and exits, after which the guest launcher powers the VM off (the runtime
+exits only once the node has its final status, or after retrying it for 30
+minutes, so a node restarting during the finish needs no grace). A VM
 therefore never outlives the job's deadline by more than the runtime's
 2-minute expiry backstop, its 30-minute bound on sending the final status
 (Phase 0b) and the 10-minute grace, about 42 minutes, whoever spawned it. Option 2 stays a possible hardening for hosts that run the node natively,
@@ -282,8 +282,7 @@ resolver:
     /var/lib/nosana/host:/nosana-host -v job-runtime-<job>:/nosana-job-runtime
     -v /var/run/docker.sock:/var/run/docker.sock:ro` with the sidecar's
     security options (cap-drop ALL, no-new-privileges, pids-limit); when the
-    container exits, wait 10 minutes for the host's powerdown, then
-    `poweroff`. `OOMScoreAdjust=-1000`, `MemoryMin` as today.
+    container exits, `poweroff`. `OOMScoreAdjust=-1000`, `MemoryMin` as today.
 - `publish.sh` rewrites `.env` `GOLDEN_VM_IMAGE` instead of the presets.
 - Still to port on the runtime side for parity with VM-POC's guest: the OOM
   kill reporting (`watchOomKills` in `@nosana/container-orchestrator` +

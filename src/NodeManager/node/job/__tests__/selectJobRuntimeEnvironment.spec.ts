@@ -44,6 +44,7 @@ vi.mock('@nosana/vm-orchestrator', () => ({
   createVmImageResolver: vi.fn(() => 'resolver'),
   VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
   requiredHostTools: vi.fn(),
+  qemuSupportsIommufd: vi.fn(),
 }));
 
 describe('selectJobRuntimeEnvironment', () => {
@@ -73,6 +74,7 @@ describe('selectJobRuntimeEnvironment', () => {
       platform: 'linux',
       exists: (file) => file === '/dev/kvm',
       isOnPath: (binary) => onPath.has(binary),
+      canPassGpus: () => true,
       readVmSpec: vi.fn(() => spec),
       makeVmWorkRoot: vi.fn((dataDir: string) => `${dataDir}/vms`),
     };
@@ -167,6 +169,18 @@ describe('selectJobRuntimeEnvironment', () => {
 
       onPath.add('numactl');
       expect(create).not.toThrow();
+    });
+
+    it('with GPUs, when its QEMU has no iommufd (older than 9.0)', () => {
+      system.canPassGpus = () => false;
+      expect(create).toThrow('--vm needs QEMU 9.0 or newer to pass GPUs through');
+    });
+
+    it('but not a VM without GPUs on a QEMU without iommufd', () => {
+      system.canPassGpus = vi.fn(() => false);
+      system.readVmSpec = vi.fn(() => ({ ...spec, gpus: [] }));
+      expect(create).not.toThrow();
+      expect(system.canPassGpus).not.toHaveBeenCalled();
     });
 
     it('builds nothing when it refuses', () => {
