@@ -3,13 +3,13 @@
 #
 # Build from the repo root:
 #   docker build -f packages/job-runtime/Dockerfile -t nosana/job-runtime:local .
-# Run with GPU access and the host pid namespace, which is how the node will
-# start it (the NVIDIA runtime bind-mounts nvidia-smi into the container):
-#   docker run --rm --gpus all --pid=host nosana/job-runtime:local
+# Run with GPU access, which is how the node will start it (the NVIDIA
+# runtime bind-mounts nvidia-smi into the container):
+#   docker run --rm --gpus all nosana/job-runtime:local
 
 # Stage 1: compile the package. The repo's lifecycle scripts (host-manager
 # schema fetch, ts-patch, typia) serve the node's own build and are skipped.
-FROM node:20-bookworm-slim AS build
+FROM node:22.23.4-bookworm-slim AS build
 
 WORKDIR /nosana
 COPY package.json npm-shrinkwrap.json tsconfig.json ./
@@ -27,9 +27,8 @@ RUN npx tsc -p packages/job-runtime/tsconfig.build.json \
   && node scripts/rewrite-dist-imports.mjs packages/job-runtime/dist
 
 # Stage 2: the runtime. A glibc base is the one hard requirement: the mounted
-# nvidia-smi is dynamically linked against it. Nothing else is installed: the
-# GPU stats sampling walks a GPU process up to its container through /proc.
-FROM node:20-bookworm-slim
+# nvidia-smi is dynamically linked against it. Nothing else is installed.
+FROM node:22.23.4-bookworm-slim
 
 # Tell the NVIDIA runtime to mount the management tools (nvidia-smi and
 # libnvidia-ml) and the compute libraries, whatever the daemon's defaults.
@@ -49,5 +48,12 @@ COPY packages/vm-orchestrator/package.json ./packages/vm-orchestrator/
 RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=build /nosana/packages/job-runtime/dist ./packages/job-runtime/dist
+
+# The sidecar runs as the image's unprivileged user (`node`, uid 1000: see
+# JOB_RUNTIME_UID in src/host/contract.ts). The node adds the runtime socket's
+# group so the user can use the socket. The data volume is mounted on a
+# directory the user owns, which a volume created on it takes over.
+RUN mkdir -p /nosana-job-runtime && chown node:node /nosana-job-runtime
+USER node
 
 ENTRYPOINT ["node", "--no-warnings", "packages/job-runtime/dist/packages/job-runtime/src/main.js"]

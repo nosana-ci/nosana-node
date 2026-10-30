@@ -1,9 +1,13 @@
 import type { EventEmitter } from 'events';
-import type { IncomingHttpHeaders } from 'http';
 import type { Duplex } from 'stream';
 import type WebSocket from 'ws';
 import type { Request } from 'express';
-import type { Address, Flow, FlowState } from '@nosana/kit';
+import type {
+  Address,
+  Flow,
+  FlowState,
+  NosanaAuthorization,
+} from '@nosana/kit';
 
 /**
  * The job-facing API surface, extracted behind ports so the same routes,
@@ -26,23 +30,13 @@ export interface JobChainResolver {
   get(jobAddress: string): Promise<JobAccountView | null>;
 }
 
-/** Signature validation (the kit's `validate` and `validateHeaders`), against
- * the signer's public key bytes. Validation-only — the server side never
- * generates headers, so no wallet is required. Both throw on a header that is
- * malformed, signed over another message or expired (`expiry` in seconds),
- * and return whether the signature verifies. */
-export interface AuthValidator {
-  validate(
-    authHeader: string,
-    publicKey: Uint8Array,
-    options?: { expected_message?: string },
-  ): boolean;
-  validateHeaders(
-    headers: IncomingHttpHeaders,
-    publicKey: Uint8Array,
-    options: { key: string; expiry: number; expected_message?: string },
-  ): boolean;
-}
+/** Signature validation: the kit's `validate` and `validateHeaders`.
+ * Validation-only — the server side never generates headers, so no wallet is
+ * required. */
+export type AuthValidator = Pick<
+  NosanaAuthorization,
+  'validate' | 'validateHeaders'
+>;
 
 /** The job's flow records, read-only (the node's `NodeRepository`). */
 export interface FlowReader {

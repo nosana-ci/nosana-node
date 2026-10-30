@@ -1,23 +1,7 @@
-import { JobsClient, type Address, type NosanaClient, type Run } from '@nosana/kit';
-import {
-  getBase58Decoder,
-  parseBase64RpcAccount,
-  type Base58EncodedBytes,
-  type EncodedAccount,
-} from '@solana/kit';
+import type { Address, NosanaClient, Run } from '@nosana/kit';
 
 import type { NodeRepository } from '../../repository/NodeRepository.js';
 import { watch } from '../utils/subscription.js';
-
-/** Where a run account keeps its node. */
-const RUN_NODE_OFFSET = 40n;
-
-/** A run account, as the kit's jobs.runs answers it. */
-function toRun(account: EncodedAccount): Run {
-  const { address, data } = JobsClient.decodeRunAccount(account);
-  const { discriminator: _, ...run } = data;
-  return { address, ...run, time: Number(run.time) };
-}
 
 export class RunHandler {
   private run: Run | undefined;
@@ -99,21 +83,18 @@ export class RunHandler {
         const subscription = new AbortController();
         this.runSubscription = subscription;
         void watch(
-          (abortSignal) =>
-            this.kit.solana.rpcSubscriptions
-              .programNotifications(this.kit.config.programs.jobsAddress, {
-                encoding: 'base64',
-                commitment: 'confirmed',
-                filters: this.runFilters(),
-              })
-              .subscribe({ abortSignal }),
-          ({ value }) => {
-            const run = toRun(parseBase64RpcAccount(value.pubkey, value.account));
+          (abortSignal) => this.kit.jobs.watchRuns({ node: this.address }, { abortSignal }),
+          (run) => {
             if (this.isFinished(run)) return;
             this.setRun(run);
             resolve(run);
           },
           subscription.signal,
+          // a run made while there was no subscription
+          async () => {
+            const run = await this.checkRun();
+            if (run) resolve(run);
+          },
         );
 
         // Set interval to check run status every 5 minutes
@@ -159,26 +140,6 @@ export class RunHandler {
   }
 
   /** The run accounts of this node: their discriminator, and the node. */
-  private runFilters() {
-    const base58 = getBase58Decoder();
-    return [
-      {
-        memcmp: {
-          offset: 0n,
-          bytes: base58.decode(JobsClient.RUN_ACCOUNT_DISCRIMINATOR) as Base58EncodedBytes,
-          encoding: 'base58' as const,
-        },
-      },
-      {
-        memcmp: {
-          offset: RUN_NODE_OFFSET,
-          bytes: this.address as string as Base58EncodedBytes,
-          encoding: 'base58' as const,
-        },
-      },
-    ];
-  }
-
   public async stop(): Promise<void> {
     this.stopRunMonitoring();
 

@@ -91,8 +91,10 @@ journal and the serial console (which the node keeps in the VM's log file):
    with no GPU;
 2. creates `NOSANA_GATEWAY` (`192.168.101.0/24`, as the node does);
 3. `docker pull $JOB_RUNTIME_IMAGE`, 5 tries 10 s apart;
-4. runs `job-runtime-<job>` as the node does on a container host:
-   `--pid=host`, `--gpus all` when the guest has a GPU, on `NOSANA_GATEWAY`
+4. runs `job-runtime-<job>` as the node does on a container host: as the
+   image's unprivileged user with the docker socket's group added (the job's
+   directory opened and its seed made readable first), `--gpus all` when the
+   guest has a GPU, on `NOSANA_GATEWAY`
    with alias `job-runtime-<job>`, the job's directory bound at
    `/nosana-host`, volume `job-runtime-<job>` at `/nosana-job-runtime`, the
    docker socket read-only, `--cap-drop ALL`, `no-new-privileges`,

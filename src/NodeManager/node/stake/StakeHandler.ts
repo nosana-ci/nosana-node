@@ -1,13 +1,11 @@
 import chalk from 'chalk';
 import {
-  RewardsClient,
   type Address,
   type Market,
   type NosanaClient,
   type Stake as StakeAccount,
   type TokenBalanceInfo,
 } from '@nosana/kit';
-import { isSolanaError, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND } from '@solana/kit';
 
 import { SECONDS_PER_DAY, sleep } from '../../utils/utils.js';
 
@@ -54,17 +52,16 @@ export class StakeHandler {
   }
 
   /**
-   * Only an account the RPC answers as not there is a missing one; any other
-   * failure is thrown, so the node never creates a stake it may already have.
+   * Only a stake the kit finds none of is a missing one; any other failure is
+   * thrown, so the node never creates a stake it may already have.
    */
   async nodeHasStakingAccount(): Promise<boolean> {
     try {
-      this.stake = toStake(await this.kit.stake.getByOwner(this.address));
+      const stake = await this.kit.stake.find(this.address);
+      if (!stake) return false;
+      this.stake = toStake(stake);
       return true;
     } catch (error: any) {
-      if (isSolanaError(error, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)) {
-        return false;
-      }
       throw new Error(`error getting node staking account: ${error}`);
     }
   }
@@ -165,21 +162,8 @@ export class StakeHandler {
    * yet: one already there can't be entered again.
    */
   private async enterRewardsInstructions() {
-    const rewards = this.kit.config.programs.rewardsAddress;
-    const [stake, reward, reflection] = await Promise.all([
-      this.kit.stake.getAddress(this.address),
-      this.kit.solana.pda(['reward', this.address], rewards),
-      this.kit.solana.pda(['reflection'], rewards),
-    ]);
-    const account = await RewardsClient.fetchMaybeRewardAccount(this.kit.solana.rpc, reward);
-    if (account.exists) return [];
-
-    return [
-      RewardsClient.getEnterInstruction(
-        { reflection, stake, reward, authority: this.kit.wallet! },
-        { programAddress: rewards },
-      ),
-    ];
+    if (await this.kit.rewards.find(this.address)) return [];
+    return [await this.kit.rewards.enter()];
   }
 
   getStakeActionQuerytext(market: Market): string {

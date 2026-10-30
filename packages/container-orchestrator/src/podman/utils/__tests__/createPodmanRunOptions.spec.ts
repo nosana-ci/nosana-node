@@ -17,18 +17,20 @@ describe('createPodmanRunOptions', () => {
     expect(options.devices).toEqual([]);
   });
 
-  it('shares the host pid namespace when pid_mode is host', () => {
+  it('runs as the given user with the given supplementary groups', () => {
     const options = createPodmanRunOptions(
       'ubuntu',
-      { name: 'test', pid_mode: 'host' },
+      { name: 'test', user: '0:0', group_add: ['999'] },
       'all',
     );
-    expect(options).toHaveProperty('pidns', { nsmode: 'host' });
+    expect(options).toHaveProperty('user', '0:0');
+    expect(options).toHaveProperty('groups', ['999']);
   });
 
-  it('sets no pid namespace by default', () => {
+  it("runs as the image's user with no extra groups by default", () => {
     const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
-    expect(options).not.toHaveProperty('pidns');
+    expect(options).not.toHaveProperty('user');
+    expect(options).not.toHaveProperty('groups');
   });
 
   it('sets no_new_privileges when asked', () => {

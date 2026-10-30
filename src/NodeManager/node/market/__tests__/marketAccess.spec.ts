@@ -1,26 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AccountRole,
-  appendTransactionMessageInstruction,
-  compileTransaction,
-  createTransactionMessage,
-  generateKeyPairSigner,
-  getBase58Decoder,
-  getBase64EncodedWireTransaction,
-  getBase64Encoder,
-  getTransactionDecoder,
-  partiallySignTransaction,
-  pipe,
-  setTransactionMessageFeePayer,
-  setTransactionMessageLifetimeUsingBlockhash,
-  verifySignature,
-  type Blockhash,
-  type KeyPairSigner,
-} from '@solana/kit';
 
 import { MarketAccessHandler } from '../marketAccess.js';
 import { HostManager } from '../hostManager.js';
-import { randomAddress } from '../../__tests__/kitFakes.js';
 
 vi.mock('../hostManager.js', () => ({
   HostManager: { submitAccessKeyTx: vi.fn() },
@@ -29,100 +10,62 @@ vi.mock('../hostManager.js', () => ({
 const submit = vi.mocked(HostManager.submitAccessKeyTx);
 
 /**
- * The access key transaction as the host-manager hands it over: the node as
- * fee payer, signed by the mint authority only, as base64 wire bytes.
+ * The kit does the signing: the node decodes the host-manager's base64 wire
+ * transaction with it, adds its wallet's signature and encodes it back.
  */
-async function hostTransaction(node: KeyPairSigner, mintAuthority: KeyPairSigner) {
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayer(node.address, m),
-    (m) =>
-      setTransactionMessageLifetimeUsingBlockhash(
-        {
-          blockhash: getBase58Decoder().decode(
-            crypto.getRandomValues(new Uint8Array(32)),
-          ) as Blockhash,
-          lastValidBlockHeight: 100n,
-        },
-        m,
-      ),
-    (m) =>
-      appendTransactionMessageInstruction(
-        {
-          programAddress: randomAddress(),
-          accounts: [{ address: mintAuthority.address, role: AccountRole.READONLY_SIGNER }],
-          data: new Uint8Array([1, 2, 3]),
-        },
-        m,
-      ),
-  );
-  const transaction = await partiallySignTransaction(
-    [mintAuthority.keyPair],
-    compileTransaction(message),
-  );
-  return getBase64EncodedWireTransaction(transaction);
+function makeHandler() {
+  const wallet = { address: 'node', signTransactions: vi.fn() };
+  const decoded = { messageBytes: 'message', signatures: { mint: 'mint signature' } };
+  const signed = { ...decoded, signatures: { ...decoded.signatures, node: 'node signature' } };
+  const kit = {
+    wallet,
+    solana: {
+      deserializeTransaction: vi.fn(async () => decoded),
+      signTransactionWithSigners: vi.fn(async () => signed),
+      serializeTransaction: vi.fn(() => 'signed base64'),
+    },
+  };
+  return { handler: new MarketAccessHandler(kit as any), kit, wallet, decoded, signed };
 }
 
-const decode = (base64: string) =>
-  getTransactionDecoder().decode(getBase64Encoder().encode(base64));
-
 describe('MarketAccessHandler', () => {
-  let node: KeyPairSigner;
-  let mintAuthority: KeyPairSigner;
-
-  beforeEach(async () => {
-    node = await generateKeyPairSigner();
-    mintAuthority = await generateKeyPairSigner();
+  beforeEach(() => {
     submit.mockResolvedValue({ status: 'confirmed', signature: 'signature' } as any);
   });
 
   it('signs the host’s transaction as fee payer and hands it back as base64', async () => {
-    const received = await hostTransaction(node, mintAuthority);
+    const { handler, kit, wallet, decoded, signed } = makeHandler();
 
-    await expect(
-      new MarketAccessHandler({ wallet: node } as any).submitAccessKey(received),
-    ).resolves.toBe('signature');
+    await expect(handler.submitAccessKey('received base64')).resolves.toBe('signature');
 
-    const [signed] = submit.mock.calls[0];
-    const before = decode(received);
-    const after = decode(signed);
-
-    // the same message, the mint authority's signature kept, the node's added
-    expect(after.messageBytes).toEqual(before.messageBytes);
-    expect(Object.keys(after.signatures)).toEqual(Object.keys(before.signatures));
-    expect(after.signatures[mintAuthority.address]).toEqual(
-      before.signatures[mintAuthority.address],
-    );
-    expect(before.signatures[node.address]).toBeNull();
-    expect(
-      await verifySignature(
-        node.keyPair.publicKey,
-        after.signatures[node.address]!,
-        after.messageBytes,
-      ),
-    ).toBe(true);
-
-    // round-trips: what it sends is the wire form of what it decoded
-    expect(getBase64EncodedWireTransaction(after)).toBe(signed);
+    expect(kit.solana.deserializeTransaction).toHaveBeenCalledWith('received base64');
+    expect(kit.solana.signTransactionWithSigners).toHaveBeenCalledWith(decoded, [wallet]);
+    expect(kit.solana.serializeTransaction).toHaveBeenCalledWith(signed);
+    expect(submit).toHaveBeenCalledWith('signed base64');
   });
 
-  it('refuses a transaction the node is not a signer of', async () => {
-    const other = await generateKeyPairSigner();
-    const received = await hostTransaction(other, mintAuthority);
+  it('refuses a transaction the node cannot sign', async () => {
+    const { handler, kit } = makeHandler();
+    kit.solana.signTransactionWithSigners.mockRejectedValue(new Error('not a signer'));
 
-    await expect(
-      new MarketAccessHandler({ wallet: node } as any).submitAccessKey(received),
-    ).rejects.toThrow();
+    await expect(handler.submitAccessKey('received base64')).rejects.toThrow('not a signer');
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('needs a wallet', async () => {
+    const { handler, kit } = makeHandler();
+    (kit as { wallet: unknown }).wallet = undefined;
+
+    await expect(handler.submitAccessKey('received base64')).rejects.toThrow(
+      'The node wallet cannot sign the access key transaction',
+    );
   });
 
   it('fails when the host-manager does not confirm it', async () => {
     submit.mockResolvedValue({ status: 'failed', reason: 'expired' } as any);
 
-    await expect(
-      new MarketAccessHandler({ wallet: node } as any).submitAccessKey(
-        await hostTransaction(node, mintAuthority),
-      ),
-    ).rejects.toThrow('Access key transaction failed: expired');
+    await expect(makeHandler().handler.submitAccessKey('received base64')).rejects.toThrow(
+      'Access key transaction failed: expired',
+    );
   });
 });

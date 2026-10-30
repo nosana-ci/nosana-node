@@ -1,23 +1,18 @@
 import EventEmitter from 'events';
 import {
   address,
-  JobsClient,
-  solBytesArrayToIpfsHash,
   type FlowState,
   type Job,
   type NosanaClient,
   type Run,
+  type Address,
+  isRunClosedError,
 } from '@nosana/kit';
-import { parseBase64RpcAccount, type EncodedAccount } from '@solana/kit';
 import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import { applyLoggingProxyToClass } from '@nosana/common';
-import {
-  outcomeOnlyResult,
-  StopReason,
-  StopReasons,
-} from '@nosana/job-runtime/host';
+import { outcomeOnlyResult, StopReason, StopReasons } from '@nosana/job-runtime/host';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
-import { isRunClosedError, JobRegistry } from './JobRegistry.js';
+import { JobRegistry } from './JobRegistry.js';
 import { JobRuntimeSession } from './JobRuntimeSession.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 import type { ResourceManager } from '../resource/resourceManager.js';
@@ -29,28 +24,6 @@ import { watch } from '../utils/subscription.js';
  * exit before the node finishes the job on what the sidecar last wrote.
  */
 const STOP_GRACE_MS = 5 * 60 * 1000;
-
-/** An IPFS hash onchain, or null where none is set yet (all zeros). */
-function ipfsHashOrNull(bytes: ArrayLike<number>): string | null {
-  const array = Array.from(bytes);
-  return array.every((byte) => byte === 0) ? null : solBytesArrayToIpfsHash(array);
-}
-
-/** A job account, as the kit's jobs.get answers it. */
-function toJob(account: EncodedAccount): Job {
-  const { address, data } = JobsClient.decodeJobAccount(account);
-  const { discriminator: _, ...job } = data;
-  return {
-    ...job,
-    address,
-    ipfsJob: ipfsHashOrNull(job.ipfsJob),
-    ipfsResult: ipfsHashOrNull(job.ipfsResult),
-    price: Number(job.price),
-    timeEnd: Number(job.timeEnd),
-    timeStart: Number(job.timeStart),
-    timeout: Number(job.timeout),
-  };
-}
 
 /**
  * The node's side of a job: claiming it, watching it onchain, and finishing
@@ -190,13 +163,8 @@ export class JobHandler {
     this.accountSubscription = subscription;
 
     void watch(
-      (abortSignal) =>
-        this.kit.solana.rpcSubscriptions
-          .accountNotifications(jobAddress, { encoding: 'base64', commitment: 'confirmed' })
-          .subscribe({ abortSignal }),
-      ({ value }) => {
-        const job = toJob(parseBase64RpcAccount(jobAddress, value));
-
+      (abortSignal) => this.kit.jobs.watch(jobAddress, { abortSignal }),
+      (job) => {
         if (job.state >= 2) {
           this.finishing = true;
           this.accountEmitter.emit('stopped', job);
@@ -206,6 +174,8 @@ export class JobHandler {
         this.accountEmitter.emit('changed', job);
       },
       subscription.signal,
+      // what the job came to while there was no subscription
+      () => this.readAccount(jobAddress, () => this.accountSubscription === subscription),
     );
   }
 
@@ -219,26 +189,32 @@ export class JobHandler {
 
     const interval = setInterval(async () => {
       try {
-        // the job as it is onchain: a queued job is not looked up as running
-        const jobAccount = await this.kit.jobs.get(jobAddress, false);
-
-        // stopped or replaced by the next job while the request was out
-        if (this.accountPollInterval !== interval) return;
-
-        if (jobAccount.state >= 2) {
-          this.stopPollingForAccountChanges();
-          this.finishing = true;
-          this.accountEmitter.emit('stopped', jobAccount);
-          return;
-        }
-
-        this.accountEmitter.emit('changed', jobAccount);
+        await this.readAccount(jobAddress, () => this.accountPollInterval === interval);
       } catch {
         // an RPC failure says nothing about the job, the next poll retries
       }
     }, 60000);
 
     this.accountPollInterval = interval;
+  }
+
+  /**
+   * The job as it is onchain, passed on as a notification would be: a queued
+   * job is not looked up as running. Not when `current` finds the job
+   * stopped, or replaced by the next job, while the request was out.
+   */
+  private async readAccount(jobAddress: Address, current: () => boolean) {
+    const jobAccount = await this.kit.jobs.get(jobAddress, false);
+    if (!current()) return;
+
+    if (jobAccount.state >= 2) {
+      this.stopPollingForAccountChanges();
+      this.finishing = true;
+      this.accountEmitter.emit('stopped', jobAccount);
+      return;
+    }
+
+    this.accountEmitter.emit('changed', jobAccount);
   }
 
   private stopPollingForAccountChanges() {
@@ -279,7 +255,7 @@ export class JobHandler {
         error_type: 'jobRuntimeStart',
         error_name: error instanceof Error ? error.name : 'Error',
         error_message: this.formatErrorDetails(error),
-        error_stack: error instanceof Error ? (error.stack ?? '') : '',
+        error_stack: error instanceof Error ? error.stack ?? '' : '',
       });
       return false;
     }
@@ -397,9 +373,7 @@ export class JobHandler {
     const status = this.runtime?.status;
     if (status?.result?.ipfsHash) return status.result.ipfsHash;
 
-    return IpfsClientSingleton.pin(
-      status ? outcomeOnlyResult(status) : this.unstartedResult(),
-    );
+    return IpfsClientSingleton.pin(status ? outcomeOnlyResult(status) : this.unstartedResult());
   }
 
   /** The result of a job that never got a runtime. */

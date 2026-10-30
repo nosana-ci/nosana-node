@@ -35,18 +35,20 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig?.Runtime).toBeUndefined();
   });
 
-  it('shares the host pid namespace when pid_mode is host', () => {
+  it('runs as the given user with the given supplementary groups', () => {
     const options = createDockerRunOptions(
       'ubuntu',
-      { name: 'test', pid_mode: 'host' },
+      { name: 'test', user: '0:0', group_add: ['999'] },
       'all',
     );
-    expect(options.HostConfig?.PidMode).toBe('host');
+    expect(options.User).toBe('0:0');
+    expect(options.HostConfig?.GroupAdd).toEqual(['999']);
   });
 
-  it('sets no pid mode by default', () => {
+  it("runs as the image's user with no extra groups by default", () => {
     const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
-    expect(options.HostConfig).not.toHaveProperty('PidMode');
+    expect(options.User).toBe('');
+    expect(options.HostConfig).not.toHaveProperty('GroupAdd');
   });
 
   it('sets no-new-privileges when asked', () => {

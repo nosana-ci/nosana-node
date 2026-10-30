@@ -139,6 +139,14 @@ if [ "$has_gpu" = 1 ]; then gpu_args=(--gpus all); fi
 # keep its volume, from which the new one takes the job up.
 docker rm -f "$name" >/dev/null 2>&1 || true
 
+# The sidecar runs as its image's unprivileged user (uid 1000), never root,
+# so the job's directory is left as the node leaves it on a container host
+# (the directory open, the seed readable) and the docker socket's group is
+# added, as ContainerJobRuntime.start does.
+chmod 0777 "$HOST_DIR"
+chmod 0644 "${HOST_DIR}/seed.json"
+socket_group="$(stat -c %g /var/run/docker.sock)"
+
 # As the node runs the sidecar (ContainerJobRuntime.start), plus:
 # - the env the guest knows better than the host: this VM's docker socket and
 #   runtime, and every GPU in it (the passed-through cards, renumbered from 0);
@@ -149,7 +157,7 @@ docker rm -f "$name" >/dev/null 2>&1 || true
 log "starting ${name} from ${JOB_RUNTIME_IMAGE}"
 code=0
 docker run --name "$name" \
-  --pid=host \
+  --group-add "$socket_group" \
   ${gpu_args[@]+"${gpu_args[@]}"} \
   --network NOSANA_GATEWAY \
   --network-alias "$name" \

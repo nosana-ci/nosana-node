@@ -30,6 +30,7 @@ export function fakeSubscription<T>() {
   const signals: AbortSignal[] = [];
   const pending: T[] = [];
   let wake: (() => void) | undefined;
+  let dropped = false;
 
   const subscribe = vi.fn(async ({ abortSignal }: { abortSignal: AbortSignal }) => {
     signals.push(abortSignal);
@@ -37,6 +38,10 @@ export function fakeSubscription<T>() {
     return {
       async *[Symbol.asyncIterator]() {
         while (!abortSignal.aborted) {
+          if (dropped) {
+            dropped = false;
+            throw new Error('websocket closed');
+          }
           if (pending.length) {
             yield pending.shift()!;
             continue;
@@ -52,6 +57,11 @@ export function fakeSubscription<T>() {
     signals,
     push(notification: T) {
       pending.push(notification);
+      wake?.();
+    },
+    /** Ends the subscription with an error, as a dropped websocket does. */
+    drop() {
+      dropped = true;
       wake?.();
     },
   };

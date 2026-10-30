@@ -221,10 +221,13 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
 `GET /` answers the job address, unauthenticated.
 
 - `/stats` carries a `gpu` block on GPU containers: one reading per 5 s shared by
-  every container of the job, two `nvidia-smi` runs (`--query-gpu` for the
-  per-device totals, `pmon -c 1 -s um` for each GPU process's sm% and
-  framebuffer MiB), each GPU pid walked up to the container's init pid through
-  `/proc/<pid>/status` (host pids, thanks to `--pid=host`).
+  every container of the job, one `nvidia-smi --query-gpu` run for the
+  per-device totals, every device reported in whole. The container's own share
+  (its GPU processes, mapped to it through the host pid namespace) is not
+  attributed: that needs the sidecar to run with `--pid=host`, which a rootless
+  or user-namespaced runtime refuses (crun: ``mount `proc` to `proc`: operation
+  not permitted``), and a sidecar that cannot start is worse than an
+  overestimate on a shared device.
 - `/log` streams the job's phases (pulls and their progress, resource downloads,
   containers, workload stdout, the sidecar's own phases) in the node's frames,
   and `/status` the flow's status. `/endpoints` reports a service `ONLINE` once
@@ -283,12 +286,20 @@ job), with these differences:
 **`job-runtime-<jobId>`** from `JOB_RUNTIME_IMAGE`, tracked like any job
 container:
 
-- `--pid=host`, and GPU access on a node with GPUs, for the GPU stats.
+- As the image's unprivileged user (`node`, uid 1000), never root, with the
+  runtime socket's group added so it can use the socket. The node opens a
+  socket that is root's alone (podman's) to its group first; where the socket
+  can be neither read nor changed the sidecar runs as root, with a warning,
+  rather than not at all.
+- GPU access on a node with GPUs, for the GPU stats.
 - The runtime socket mounted read-only at `/var/run/docker.sock`
   (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
   read-only mount still allows API calls over the socket.
 - Named volume `job-runtime-<jobId>` at `/nosana-job-runtime`: the job's records
-  (`job.json`), so a sidecar that is recreated takes the job up from them.
+  (`job.json`), so a sidecar that is recreated takes the job up from them. A
+  new volume takes the user's ownership from the image's mount point; one a
+  previous sidecar left (possibly one that ran as root) is chowned first by a
+  one-shot `job-runtime-<jobId>-chown` container on the same image.
 - The job's directory bound at `/nosana-host`.
 - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
   node starts it again, and starts a new one on the same volume when the
@@ -340,16 +351,24 @@ docker build --platform linux/amd64 -f packages/job-runtime/Dockerfile -t nosana
 The node pulls whatever `JOB_RUNTIME_IMAGE` names at the start of each job
 loop, before it requests a market and so before any benchmark (a cached image
 needs no registry call). Like `FRP_SERVER_IMAGE` it is set in `.env`. The
-manual `job runtime patch`, `minor` and `major` CI jobs push
-`nosana/job-runtime:<short sha>` and tag it with the next such version after
-the highest `vX.Y.Z` on Docker Hub. The matching bump job then commits that
-version to `.env` on the branch it ran for. To run a local build instead, set
-`JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds it cached. **A
-node needs an image built from this change**: an older sidecar image serves the
-API only and never runs the job.
+`job runtime build` CI job builds the image on every merge request and main
+pipeline, into the project's registry. On main, the manual `job runtime
+patch`, `minor` and `major` jobs tag that build on Docker Hub with the next
+such version after the highest `vX.Y.Z` there, and the matching bump job
+commits the version to `.env` on main; that commit's pipeline is the one that
+releases. The `sidecar up to date` job holds a main pipeline's release while
+what the image is built from changed since `.env` last named one, and warns
+on a merge request that a bump is due after the merge. `npm publish dev` on a
+merge request names the request's own build, which the manual `job runtime
+dev` job it waits on tags `dev-mr<iid>-<sha>`. To run a local build instead,
+set `JOB_RUNTIME_IMAGE=nosana/job-runtime:local`; the pull finds it cached.
+**A node needs an image built from this change**: an older sidecar image
+serves the API only and never runs the job. The node records the image in
+its image cache when it pulls it and at every sidecar start, so the resync
+between jobs ages a bump's predecessor out like any other unused image.
 
-Passing `--probe` (`docker run --rm --gpus all --pid=host nosana/job-runtime:local --probe`)
-prints the GPU and host-pid readiness report instead of running a job.
+Passing `--probe` (`docker run --rm --gpus all nosana/job-runtime:local --probe`)
+prints the GPU readiness report instead of running a job.
 
 Tests:
 
@@ -385,10 +404,11 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   limits that: every route checks the owner's signature first; the only onchain
   lookup an unauthenticated client can trigger is the sidecar's own job (cached
   30 s); WS frames are capped at 1 MiB; the container runs with every capability
-  dropped, `no-new-privileges` and a pid limit. It also shares the host pid
-  namespace (to map GPU processes to containers) and the GPU. Not done: a socket
-  proxy that allows only the calls the sidecar makes, a non-root user in the
-  image, and a way to attribute GPU processes without the host pid namespace.
+  dropped, `no-new-privileges` and a pid limit, as an unprivileged user. It
+  also gets the GPU. Not done: a socket proxy that allows only the calls the
+  sidecar makes, and a way to attribute GPU processes to the job's containers
+  without the host pid namespace (the whole device stands in for the job, see
+  `/stats` above).
 - **The job's socket and directory are reachable by anyone who can reach the
   node's data directory**: the socket is mode `0666` and the directory `0777`,
   so a sidecar running as another user than the node can use them. Under

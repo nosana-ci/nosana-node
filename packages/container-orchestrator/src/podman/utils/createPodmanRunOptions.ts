@@ -48,7 +48,8 @@ export function createPodmanRunOptions(
     labels,
     security,
     runtime,
-    pid_mode,
+    user,
+    group_add,
   } = args;
 
   const devices = gpu
@@ -108,6 +109,7 @@ export function createPodmanRunOptions(
       ? { resource_limits: { pids: { limit: security.pidsLimit } } }
       : {}),
     ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
-    ...(pid_mode ? { pidns: { nsmode: pid_mode } } : {}),
+    ...(user ? { user } : {}),
+    ...(group_add ? { groups: group_add } : {}),
   };
 }
