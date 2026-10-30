@@ -180,6 +180,32 @@ describe('QemuHypervisor.boot', () => {
     await inst.destroy();
   });
 
+  it('moves the spec’s GPUs to vfio-pci before QEMU starts', async () => {
+    const { host, bootOptions, hv } = await harness();
+    const bindGpusToVfio = vi.fn(async () => {
+      expect(host.spawns).toHaveLength(0);
+    });
+    const inst = await hv({}, { bindGpusToVfio }).boot(gpuSpec(['0000:01:00.0']), bootOptions());
+    expect(bindGpusToVfio).toHaveBeenCalledWith(['0000:01:00.0']);
+    await inst.destroy();
+  });
+
+  it('fails the boot and frees the GPU when it cannot be moved to vfio-pci', async () => {
+    const { host, bootOptions, hv } = await harness();
+    const bindGpusToVfio = vi
+      .fn<QemuHypervisorSystem['bindGpusToVfio']>()
+      .mockRejectedValueOnce(new Error('GPU 0000:01:00.0 is in use by 812 (Xorg)'))
+      .mockResolvedValue();
+    const hypervisor = hv({}, { bindGpusToVfio });
+    const gpuVm = gpuSpec(['0000:01:00.0']);
+
+    await expect(hypervisor.boot(gpuVm, bootOptions())).rejects.toThrow('in use by 812 (Xorg)');
+    expect(host.spawns).toHaveLength(0);
+    const retried = await hypervisor.boot(gpuVm, bootOptions());
+    expect(retried.record.gpus).toEqual(['0000:01:00.0']);
+    await retried.destroy();
+  });
+
   it('boots GPU VMs side by side when their GPUs differ', async () => {
     const { bootOptions, hv } = await harness();
     const hypervisor = hv();

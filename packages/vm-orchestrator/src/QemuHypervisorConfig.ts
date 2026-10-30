@@ -17,6 +17,7 @@ import {
 } from './processes.js';
 import type { QmpClient } from './QmpClient.js';
 import { allocateFreePort, connectQmpWithRetry, connectSerialWithRetry } from './sockets.js';
+import { bindGpusToVfio, type VfioBinder } from './vfioBinding.js';
 import type { CommandLinesLike } from './workDirs.js';
 
 /** Delay between boot retries while a VFIO GPU is still held by a previous VM. */
@@ -55,6 +56,8 @@ export interface QemuHypervisorSystem {
   discoverUefiBios: () => string | undefined;
   /** Read the NUMA node of a GPU, which its VM is pinned to (default: sysfs). */
   readPciNumaNode: PciNumaNodeReader;
+  /** Move a VM's GPUs to vfio-pci before it boots (default: sysfs, see bindGpusToVfio). */
+  bindGpusToVfio: VfioBinder;
   /** Is a pid alive? */
   isPidAlive: (pid: number) => boolean;
   /** A pid's command line, to tell a recorded process from a recycled pid (default: procfs). */
@@ -98,6 +101,7 @@ export function resolveQemuHypervisorSystem(
     freeSpace: statfsCapacity,
     discoverUefiBios,
     readPciNumaNode,
+    bindGpusToVfio: (gpus) => bindGpusToVfio(gpus),
     isPidAlive,
     pidCommand: procCmdline,
     commandLines: procCommandLines,

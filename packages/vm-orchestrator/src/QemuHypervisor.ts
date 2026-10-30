@@ -43,8 +43,9 @@ interface RetryState {
  * Boots VMs with QEMU. QEMU and the vsock bridge are spawned detached (own
  * session, output to files in the work dir), so they outlive the node
  * process; the {@link VmRecord} a boot returns is how a later process attaches
- * to them. A boot is retried when the kernel reports a vsock CID or host port
- * taken, and while a previous VM still holds the GPU.
+ * to them. A boot first moves the VM's GPUs to vfio-pci, and is retried when
+ * the kernel reports a vsock CID or host port taken, and while a previous VM
+ * still holds the GPU.
  */
 export class QemuHypervisor implements Hypervisor {
   private readonly config: ResolvedQemuHypervisorConfig;
@@ -71,6 +72,7 @@ export class QemuHypervisor implements Hypervisor {
     // previous VM still holds them.
     this.gpus.reserve(spec.gpus);
     try {
+      await this.system.bindGpusToVfio(spec.gpus);
       return await this.bootWithRetries(spec, opts);
     } catch (error) {
       this.gpus.release(spec.gpus);

@@ -1,7 +1,7 @@
 import type { VmSpec } from '@nosana/vm-orchestrator';
 
 import { detectVmCapacity } from './capacity.js';
-import { resolveGpuSelection, type DetectHostGpusOptions } from './gpus.js';
+import { resolveGpuSelection, type GpuSelectionOptions } from './gpus.js';
 import type { VmNodeOptions } from './VmNodeOptions.js';
 import { readVmHostEnv } from './vmHostEnv.js';
 
@@ -10,13 +10,13 @@ const MIB_PER_GIB = 1024;
 /**
  * The VM every job of a `--vm` node boots, read once at start from its CLI limits
  * (`options`), their `VM_*` fallbacks and the host: the vCPUs and memory (see
- * detectVmCapacity), the `--gpu` selection resolved to vfio-pci BDFs (see
- * resolveGpuSelection), and the `--disk` size. Throws when `--gpu` names a GPU it cannot pass
- * through. `gpuSources` is where the GPUs are looked up; the host's by default.
+ * detectVmCapacity), the `--gpu` selection resolved to BDFs (see resolveGpuSelection), and the
+ * `--disk` size. Throws when `--gpu` names no GPU on the host. `gpuSources` is where the GPUs
+ * are looked up; the host's by default.
  */
 export function readVmSpec(
   options: VmNodeOptions = {},
-  gpuSources: DetectHostGpusOptions = {},
+  gpuSources: GpuSelectionOptions = {},
 ): VmSpec {
   return {
     ...detectVmCapacity(options, readVmHostEnv()),

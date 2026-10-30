@@ -201,6 +201,9 @@ export async function harness(
     freeSpace: async () => ({ freeMiB: 0, totalMiB: 0 }), // no auto disk resize
     discoverUefiBios: () => undefined,
     readPciNumaNode: () => undefined,
+    bindGpusToVfio: async () => {
+      // The host's GPUs are already on vfio-pci.
+    },
     isPidAlive: host.isPidAlive,
     pidCommand: host.pidCommand,
     killPid: host.killPid,

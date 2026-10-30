@@ -24,10 +24,13 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
   `numactl` when the VMs' GPU reports a NUMA node (the VM is pinned to it). On
   Ubuntu: `qemu-system-x86 qemu-utils socat genisoimage numactl`; `ovmf` too
   for GPU VMs (several GPUs need UEFI to map their BARs; the node finds it).
-- GPUs to pass through bound to `vfio-pci` (kernel command line or modprobe
-  config). With the default `--gpu all` a GPU still on `nvidia` is the host's
-  and is left out; one named in `--gpu` that is not on `vfio-pci` stops the
-  node at start.
+- The IOMMU on (`intel_iommu=on` or `amd_iommu=on` on the kernel command line)
+  and QEMU 8.2 or newer: GPUs pass through by the iommufd backend. The node
+  moves each VM's GPUs to `vfio-pci` itself as the VM boots (both functions of
+  the card, the GPU and its HDMI audio), and refuses a GPU a process still has
+  open (a display server, a container) or one whose IOMMU group holds a device
+  the host uses. A GPU stays on `vfio-pci` after its VM, until the host
+  reboots or an operator binds it back.
 - The node run natively on the host, as root (or a user with `/dev/kvm`,
   `/dev/vfio/*` and an unlimited memlock limit): not in the node's container,
   which cannot reach KVM or VFIO. The host still needs the node's container
@@ -38,15 +41,16 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
 - `GOLDEN_VM_IMAGE` set in `.env` (an `https://` URL; `images/golden-vm/publish.sh`
   writes it).
 
-The node checks all but the GPUs at start and refuses `--vm` with what is
-missing.
+The node checks the rest at start and refuses `--vm` with what is missing;
+the GPUs are checked as each VM boots, and a GPU that cannot be taken fails
+that job, naming why.
 
 ## Flags and environment
 
 | Flag | Env fallback | What |
 | --- | --- | --- |
 | `--vm` | | Run jobs in VMs. On `nosana node start` and `nosana node run`. |
-| `--gpu <list\|all>` | | The GPUs the VMs get, each an NVIDIA index or a PCI address (`0000:07:00.0`), all on `vfio-pci`; default all that are. |
+| `--gpu <list\|all>` | | The GPUs the VMs get, each an NVIDIA index (PCI-bus order, as `nvidia-smi` numbers them) or a PCI address (`0000:07:00.0`); default every NVIDIA GPU on the host. |
 | `--cores <n>` | `VM_NODE_CPUS` | vCPUs per VM; default all but `VM_HOST_RESERVE_CPUS` (1). |
 | `--ram <gib>` | `VM_NODE_MEMORY` | Memory per VM; default all but `VM_HOST_RESERVE_MEMORY` (max 2 GiB, 10%). |
 | `--disk <gib>` | | Disk per VM, capped by the space free; default the free space less max(10 GiB, 10%). |
@@ -62,7 +66,8 @@ Several nodes can share a host by splitting it with these flags, one
 ## How a job runs
 
 The node makes the job's directory and writes its seed there, as for a
-container, and serves `host.sock` in it. It then creates a qcow2 overlay over
+container, and serves `host.sock` in it. It moves the VM's GPUs to `vfio-pci`
+where they are not yet (unbinding them from `nvidia` and `snd_hda_intel`), then creates a qcow2 overlay over
 the cached golden image in `<data dir>/vms/nosana-vm-<random>`, and boots QEMU
 on it with the job's GPUs, a vsock device and a forward from a free host port
 to the guest's port 8080. Cloud-init writes the seed and the runtime's
