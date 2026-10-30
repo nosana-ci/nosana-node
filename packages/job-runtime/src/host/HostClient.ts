@@ -137,6 +137,11 @@ export class HostClient {
           path,
           method,
           signal,
+          // A connection of its own, closed after it. A large status can be
+          // answered before its last write completes; on a pooled keep-alive
+          // socket, a node closing the connection then fails that write where
+          // no listener is left (an uncaught EPIPE). Here it reaches `req`.
+          agent: false,
           headers: payload
             ? {
                 'content-type': 'application/json',
