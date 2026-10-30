@@ -49,11 +49,12 @@ packer init .
 
 # --- stage 1: base (cached) ------------------------------------------------
 # Cache key = hash of the files that define the base — the base scripts, base.pkr.hcl,
-# and variables.pkr.hcl (which carries the pinned source_image_url + literal
-# source_image_checksum digest). Change any of them — including re-pinning the base
-# image — and the base rebuilds; otherwise an existing base artifact is reused as-is.
+# source.pkr.hcl (the build VM) and variables.pkr.hcl (which carries the pinned
+# source_image_url + literal source_image_checksum digest). Change any of them —
+# including re-pinning the base image — and the base rebuilds; otherwise an
+# existing base artifact is reused as-is.
 base_hash="$(cat scripts/00-base.sh scripts/10-docker.sh scripts/20-nvidia.sh \
-                 base.pkr.hcl variables.pkr.hcl | shasum -a 256 | cut -c1-12)"
+                 base.pkr.hcl source.pkr.hcl variables.pkr.hcl | shasum -a 256 | cut -c1-12)"
 base_img="${here}/output/base/${base_hash}/nosana-base-${base_hash}.qcow2"
 
 if [ -f "$base_img" ] && [ "${FORCE_BASE:-0}" != "1" ]; then
@@ -61,11 +62,11 @@ if [ -f "$base_img" ] && [ "${FORCE_BASE:-0}" != "1" ]; then
 else
   echo "==> base cache MISS (${base_hash}) — building base (docker + nvidia)…"
   rm -rf "${here}/output/base/${base_hash}"
-  packer build -only=base.qemu.base -var "base_version=${base_hash}" "$@" .
+  packer build -only=base.qemu.nosana -var "base_version=${base_hash}" "$@" .
 fi
 
 # --- stage 2: launcher (on the base) ---------------------------------------
 # The .env images come first so a -var in "$@" overrides them.
 echo "==> building golden image (launcher layer) from base ${base_hash}"
-packer build -force -only=launcher.qemu.launcher -var "base_image=${base_img}" \
+packer build -force -only=launcher.qemu.nosana -var "base_image=${base_img}" \
   "${image_args[@]}" "$@" .

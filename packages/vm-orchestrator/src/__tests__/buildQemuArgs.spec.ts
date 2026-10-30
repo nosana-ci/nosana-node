@@ -5,8 +5,6 @@ import { buildQemuArgs, type QemuPaths } from '../buildQemuArgs.js';
 const spec: VmSpec = {
   vcpus: 2,
   memoryMiB: 2048,
-  gpu: false,
-  expose: [],
 };
 
 const paths: QemuPaths = {
@@ -43,16 +41,12 @@ describe('buildQemuArgs', () => {
     expect(args.join(' ')).toContain(
       'socket,id=serial0,path=/run/vm/serial.sock,server=on,wait=off',
     );
-    expect(flagValue(args, '-qmp')).toBe(
-      'unix:/run/vm/qmp.sock,server=on,wait=off',
-    );
+    expect(flagValue(args, '-qmp')).toBe('unix:/run/vm/qmp.sock,server=on,wait=off');
   });
 
   it('attaches a virtio-vsock device when a guest CID is given', () => {
     const args = buildQemuArgs(spec, paths, { guestCid: 42 });
-    expect(flagValues(args, '-device')).toContain(
-      'vhost-vsock-pci,guest-cid=42',
-    );
+    expect(flagValues(args, '-device')).toContain('vhost-vsock-pci,guest-cid=42');
   });
 
   it('attaches no vsock device by default', () => {
@@ -63,13 +57,6 @@ describe('buildQemuArgs', () => {
     expect(flagValues(buildQemuArgs(spec, paths), '-drive')).toContain(
       'file=/run/vm/seed.iso,if=virtio,format=raw,readonly=on',
     );
-  });
-
-  it('omits the seed drive when no seed ISO is given', () => {
-    const { seedIso, ...noSeed } = paths;
-    const drives = flagValues(buildQemuArgs(spec, noSeed), '-drive');
-    expect(drives).toHaveLength(1);
-    expect(drives[0]).toContain('overlay.qcow2');
   });
 
   it('uses kvm + no-reboot + headless display by default', () => {
@@ -84,20 +71,15 @@ describe('buildQemuArgs', () => {
     expect(flagValue(args, '-machine')).toBe('q35,accel=tcg');
   });
 
-  it('uses a plain IPv4-only user-net device when nothing is exposed', () => {
+  it('uses a plain IPv4-only user-net device when no API port is given', () => {
     expect(flagValue(buildQemuArgs(spec, paths), '-netdev')).toBe('user,id=net0,ipv6=off');
   });
 
-  it('adds a hostfwd per port forward to the user-net device', () => {
-    const args = buildQemuArgs(spec, paths, {
-      portForwards: [
-        { hostPort: 50000, guestPort: 80 },
-        { hostPort: 50001, guestPort: 443 },
-      ],
-    });
-    const netdev = flagValue(args, '-netdev');
-    expect(netdev).toContain('hostfwd=tcp:127.0.0.1:50000-:80');
-    expect(netdev).toContain('hostfwd=tcp:127.0.0.1:50001-:443');
+  it('forwards the API host port to the job runtime in the guest', () => {
+    const args = buildQemuArgs(spec, paths, { apiHostPort: 50000 });
+    expect(flagValue(args, '-netdev')).toBe(
+      'user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:50000-:8080',
+    );
   });
 
   it('passes through GPUs via iommufd + a pcie-root-port per device', () => {
@@ -109,15 +91,11 @@ describe('buildQemuArgs', () => {
     expect(flagValues(args, '-object')).toContain('iommufd,id=iommufd0');
     // ...and a dedicated root port (with a unique chassis) + vfio-pci (romfile
     // suppressed) per GPU.
-    expect(joined).toContain(
-      '-device pcie-root-port,id=pcie.gpu0,bus=pcie.0,chassis=1',
-    );
+    expect(joined).toContain('-device pcie-root-port,id=pcie.gpu0,bus=pcie.0,chassis=1');
     expect(joined).toContain(
       '-device vfio-pci,host=0000:01:00.0,bus=pcie.gpu0,iommufd=iommufd0,romfile=',
     );
-    expect(joined).toContain(
-      '-device pcie-root-port,id=pcie.gpu1,bus=pcie.0,chassis=2',
-    );
+    expect(joined).toContain('-device pcie-root-port,id=pcie.gpu1,bus=pcie.0,chassis=2');
     expect(joined).toContain(
       '-device vfio-pci,host=0000:02:00.0,bus=pcie.gpu1,iommufd=iommufd0,romfile=',
     );

@@ -8,7 +8,6 @@ import { QmpClient } from '../QmpClient.js';
 
 interface FakeQmp {
   path: string;
-  connection: () => net.Socket | undefined;
   close: () => Promise<void>;
 }
 
@@ -17,10 +16,7 @@ interface FakeQmp {
  * `query-status`, and deliberately never answers `hang` (to exercise the
  * connection-closed rejection path).
  */
-function startFakeQmp(
-  name: string,
-  opts: { failCapabilities?: boolean } = {},
-): Promise<FakeQmp> {
+function startFakeQmp(name: string, opts: { failCapabilities?: boolean } = {}): Promise<FakeQmp> {
   const sockPath = path.join(os.tmpdir(), `nos-qmp-${name}-${process.pid}.sock`);
   try {
     fs.unlinkSync(sockPath);
@@ -49,9 +45,7 @@ function startFakeQmp(
             ) + '\n',
           );
         } else if (msg.execute === 'query-status') {
-          socket.write(
-            JSON.stringify({ return: { status: 'running', running: true } }) + '\n',
-          );
+          socket.write(JSON.stringify({ return: { status: 'running', running: true } }) + '\n');
         } else if (msg.execute === 'hang') {
           /* intentionally no reply */
         } else {
@@ -65,7 +59,6 @@ function startFakeQmp(
     server.listen(sockPath, () =>
       resolve({
         path: sockPath,
-        connection: () => connection,
         close: () =>
           new Promise((r) => {
             connection?.destroy();
@@ -111,19 +104,6 @@ describe('QmpClient', () => {
     await expect(client.execute('query-status')).resolves.toMatchObject({
       status: 'running',
     });
-    client.close();
-  });
-
-  it('emits async events by name', async () => {
-    const f = await fake('event');
-    const client = new QmpClient();
-    await client.connect(f.path);
-
-    const shutdown = new Promise((resolve) => client.once('SHUTDOWN', resolve));
-    f.connection()!.write(
-      JSON.stringify({ event: 'SHUTDOWN', data: { guest: true } }) + '\n',
-    );
-    await expect(shutdown).resolves.toMatchObject({ event: 'SHUTDOWN' });
     client.close();
   });
 

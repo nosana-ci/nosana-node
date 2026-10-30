@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
-import { CidRegistry, isPidAlive } from '../CidRegistry.js';
+import { CidRegistry } from '../CidRegistry.js';
 
 const freshDir = () => fs.mkdtemp(path.join(os.tmpdir(), 'cid-registry-'));
 
@@ -86,10 +86,9 @@ describe('CidRegistry', () => {
     const dir = await freshDir();
     const qemuPid = 4242;
     let qemuAlive = true;
-    const isAlive = (pid: number) =>
-      pid === process.pid || (pid === qemuPid && qemuAlive);
-    const a = new CidRegistry({ dir, isPidAlive: isAlive });
-    const b = new CidRegistry({ dir, isPidAlive: isAlive });
+    const isAlive = (pid: number) => pid === process.pid || (pid === qemuPid && qemuAlive);
+    const a = new CidRegistry({ dir }, { isPidAlive: isAlive });
+    const b = new CidRegistry({ dir }, { isPidAlive: isAlive });
 
     const cid = await a.claim();
     await a.transfer(cid, qemuPid);
@@ -132,12 +131,5 @@ describe('CidRegistry', () => {
     await registry.claim();
     const entries = await fs.readdir(dir);
     expect(entries.sort()).toEqual(['3', '4']);
-  });
-});
-
-describe('isPidAlive', () => {
-  it('sees the current process as alive and a beyond-pid_max PID as dead', () => {
-    expect(isPidAlive(process.pid)).toBe(true);
-    expect(isPidAlive(DEAD_PID)).toBe(false);
   });
 });

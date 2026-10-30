@@ -102,9 +102,7 @@ describe('HostClient.reportStatus', () => {
   it('gives the result up once its bound is past', async () => {
     const started = Date.now();
 
-    await expect(
-      client({ finalStatusTimeoutMs: 150 }).reportStatus(finished()),
-    ).rejects.toThrow();
+    await expect(client({ finalStatusTimeoutMs: 150 }).reportStatus(finished())).rejects.toThrow();
 
     expect(Date.now() - started).toBeGreaterThanOrEqual(140);
     expect(Date.now() - started).toBeLessThan(1_000);
@@ -113,9 +111,7 @@ describe('HostClient.reportStatus', () => {
   it('gives the result up at its bound when the node never answers', async () => {
     await serve('hang');
 
-    await expect(
-      client({ finalStatusTimeoutMs: 150 }).reportStatus(finished()),
-    ).rejects.toThrow();
+    await expect(client({ finalStatusTimeoutMs: 150 }).reportStatus(finished())).rejects.toThrow();
 
     expect(requests).toBe(1);
   });

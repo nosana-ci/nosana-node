@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs/promises';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
 
 import { ContainerJobRuntime } from '../ContainerJobRuntime.js';
 
@@ -111,6 +114,8 @@ describe('ContainerJobRuntime', () => {
     resourceManager = {
       volumes: { resourceManagerImage: 'test-resource-manager:latest' },
       images: { setImage: vi.fn().mockResolvedValue(undefined) },
+      jobCacheSnapshot: vi.fn(() => ({ images: {}, volumes: {}, marketImages: ['m:1'], marketVolumes: [] })),
+      applyJobCacheChanges: vi.fn(),
     };
     repository = { getNodeInfo: () => ({ gpus: { devices: gpus } }) };
     runtime = new ContainerJobRuntime(orchestration, repository, resourceManager);
@@ -580,6 +585,44 @@ describe('ContainerJobRuntime', () => {
       });
 
       expect(await runtime.output(TEST_JOB, vi.fn())).toBeUndefined();
+    });
+  });
+
+  describe('cache', () => {
+    let dir: string;
+    const changes = (version: number) => ({ version, images: { 'img:1': { usage: 1 } }, volumes: {} });
+
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(os.tmpdir(), 'cjr-'));
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('seeds the sidecar with the node’s records', () => {
+      expect(runtime.cacheSnapshot()).toEqual(resourceManager.jobCacheSnapshot());
+    });
+
+    it('takes back what the job changed in them', () => {
+      writeFileSync(path.join(dir, 'resources.json'), JSON.stringify(changes(1)));
+
+      runtime.writeBackCache(dir, TEST_JOB);
+
+      expect(resourceManager.applyJobCacheChanges).toHaveBeenCalledWith(changes(1));
+    });
+
+    it('leaves out changes of a version it does not know, and a job that left none', () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      writeFileSync(path.join(dir, 'resources.json'), JSON.stringify(changes(2)));
+
+      runtime.writeBackCache(dir, TEST_JOB);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('version 2'));
+
+      rmSync(path.join(dir, 'resources.json'));
+      runtime.writeBackCache(dir, TEST_JOB);
+
+      expect(resourceManager.applyJobCacheChanges).not.toHaveBeenCalled();
     });
   });
 

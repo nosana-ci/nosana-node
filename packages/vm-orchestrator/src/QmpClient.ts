@@ -1,11 +1,17 @@
-import { EventEmitter } from 'events';
 import net from 'net';
 
+/** A QMP error reply's body. */
+export interface QmpError {
+  class?: string;
+  desc?: string;
+}
+
+/** One message from QEMU: a greeting, a command reply, or an async event. */
 export interface QmpMessage {
   event?: string;
   data?: unknown;
   return?: unknown;
-  error?: { class?: string; desc?: string };
+  error?: QmpError;
   [key: string]: unknown;
 }
 
@@ -20,120 +26,105 @@ interface PendingReply {
  * QMP is newline-delimited JSON. On connect, QEMU sends a greeting
  * (`{"QMP": …}`); the client must answer with `qmp_capabilities` before issuing
  * commands, which {@link connect} does before resolving. Command replies arrive
- * in order (events may interleave), so replies are correlated FIFO.
- *
- * Emits the QEMU event name (e.g. `'SHUTDOWN'`) and a generic `'event'` for
- * every async event, plus `'close'` when the socket goes away. This is the
- * control channel the hypervisor uses to power the guest down.
+ * in order (async events interleave and are ignored), so replies are
+ * correlated FIFO. This is the control channel the hypervisor uses to power
+ * the guest down.
  */
-export class QmpClient extends EventEmitter {
-  private socket: net.Socket | null = null;
+export class QmpClient {
+  private socket?: net.Socket;
   private buffer = '';
-  private greeted = false;
-  private closed = false;
+  private isGreeted = false;
+  private isClosed = false;
   private readonly pending: PendingReply[] = [];
+  /** Settles {@link connect} once the capabilities handshake is done. */
+  private ready?: PendingReply;
 
+  /** Connect to QEMU's QMP socket and negotiate capabilities. */
   connect(socketPath: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = net.createConnection(socketPath);
       this.socket = socket;
-
-      const onReady = () => resolve();
-      const onReadyError = (err: Error) => reject(err);
-      this.once('_ready', onReady);
-      this.once('_ready:error', onReadyError);
+      this.ready = { resolve: () => resolve(), reject };
 
       socket.on('data', (chunk) => this.onData(chunk));
-      socket.once('error', (err) => {
-        if (!this.greeted) reject(err);
-        else this.safeEmitError(err);
+      // After the greeting a socket error surfaces as 'close', which rejects
+      // the commands in flight.
+      socket.on('error', (error) => {
+        if (!this.isGreeted) reject(error);
       });
       socket.on('close', () => this.onClose());
     });
   }
 
-  private onData(chunk: Buffer): void {
-    this.buffer += chunk.toString('utf8');
-
-    let newline: number;
-    while ((newline = this.buffer.indexOf('\n')) !== -1) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      if (!line) continue;
-
-      let message: QmpMessage;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        continue; // ignore partial/garbage lines
-      }
-      this.dispatch(message);
-    }
-  }
-
-  private dispatch(message: QmpMessage): void {
-    // Greeting -> negotiate capabilities, then the client is ready.
-    if (!this.greeted && 'QMP' in message) {
-      this.greeted = true;
-      this.execute('qmp_capabilities').then(
-        () => this.emit('_ready'),
-        (err) => this.emit('_ready:error', err),
-      );
-      return;
-    }
-
-    if (message.event) {
-      this.emit('event', message);
-      this.emit(message.event, message);
-      return;
-    }
-
-    if ('return' in message || 'error' in message) {
-      const reply = this.pending.shift();
-      if (!reply) return;
-      if (message.error) {
-        reply.reject(new Error(message.error.desc ?? 'QMP command failed'));
-      } else {
-        reply.resolve(message.return);
-      }
-    }
-  }
-
+  /** Run a QMP command; resolves with its `return`, rejects with its error. */
   execute(command: string, args?: object): Promise<unknown> {
-    if (!this.socket || this.closed) {
+    const { socket } = this;
+    if (!socket || this.isClosed) {
       return Promise.reject(new Error('QMP not connected'));
     }
     return new Promise((resolve, reject) => {
       this.pending.push({ resolve, reject });
-      const payload = args
-        ? { execute: command, arguments: args }
-        : { execute: command };
-      this.socket!.write(JSON.stringify(payload) + '\n');
+      const payload = args ? { execute: command, arguments: args } : { execute: command };
+      socket.write(JSON.stringify(payload) + '\n');
     });
   }
 
+  /** Close the connection; commands in flight are rejected. */
   close(): void {
-    this.closed = true;
+    this.isClosed = true;
     this.socket?.destroy();
-    this.socket = null;
+    this.socket = undefined;
+  }
+
+  private onData(chunk: Buffer): void {
+    this.buffer += chunk.toString('utf8');
+    let newline: number;
+    while ((newline = this.buffer.indexOf('\n')) !== -1) {
+      const message = parseMessage(this.buffer.slice(0, newline));
+      this.buffer = this.buffer.slice(newline + 1);
+      if (message) this.dispatch(message);
+    }
+  }
+
+  private dispatch(message: QmpMessage): void {
+    if (!this.isGreeted && 'QMP' in message) {
+      this.negotiateCapabilities();
+      return;
+    }
+    if (!('return' in message || 'error' in message)) return;
+    const reply = this.pending.shift();
+    if (!reply) return;
+    if (message.error) {
+      reply.reject(new Error(message.error.desc ?? 'QMP command failed'));
+    } else {
+      reply.resolve(message.return);
+    }
+  }
+
+  /** Answer the greeting: once QEMU accepts `qmp_capabilities`, the client is ready. */
+  private negotiateCapabilities(): void {
+    this.isGreeted = true;
+    this.execute('qmp_capabilities').then(
+      (value) => this.ready?.resolve(value),
+      (error) => this.ready?.reject(error),
+    );
   }
 
   private onClose(): void {
-    if (this.closed && this.pending.length === 0) {
-      this.emit('close');
-      return;
+    this.isClosed = true;
+    for (const reply of this.pending.splice(0)) {
+      reply.reject(new Error('QMP connection closed'));
     }
-    this.closed = true;
-    while (this.pending.length) {
-      this.pending.shift()!.reject(new Error('QMP connection closed'));
-    }
-    this.emit('close');
   }
+}
 
-  /** Emit 'error' only when observed, so an unhandled error never crashes. */
-  private safeEmitError(err: Error): void {
-    if (this.listenerCount('error') > 0) {
-      this.emit('error', err);
-    }
+/** A line of QMP as a message; undefined for a blank, partial or garbage line. */
+function parseMessage(line: string): QmpMessage | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return undefined;
   }
 }

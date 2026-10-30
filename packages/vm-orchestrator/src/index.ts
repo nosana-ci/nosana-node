@@ -1,36 +1,19 @@
-export {
-  QemuHypervisor,
-  VmNotRunningError,
-  removeWorkDir,
-  HOST_VSOCK_PORT_BASE,
-  JOB_RUNTIME_GUEST_PORT,
-  VM_CONSOLE_LOG,
-} from './QemuHypervisor.js';
+export { QemuHypervisor } from './QemuHypervisor.js';
 export type {
-  Hypervisor,
-  VmInstance,
-  VmRecord,
-  BootOptions,
+  QemuHypervisorConfig,
   QemuHypervisorOptions,
-} from './QemuHypervisor.js';
-export { VmStateManager } from './VmStateManager.js';
-export { waitAtMost } from './util.js';
-export { resolveVmSpec, parseMemoryToMiB } from './VmSpec.js';
-export type { VmSpec, VmSpecOptions, VmResourceCapacity } from './VmSpec.js';
-export type { PortForward } from './buildQemuArgs.js';
-export {
-  buildCloudInitSeed,
-  GUEST_HOST_DIR,
-  GUEST_SEED_PATH,
-  GUEST_RUNTIME_ENV_PATH,
-} from './buildCloudInit.js';
-export type { CloudInitOptions } from './buildCloudInit.js';
-export {
-  createVmImageResolver,
-  lockVmImage,
-  sweepVmImageCache,
-} from './vmImageResolver.js';
-export type {
-  VmImageResolverOptions,
-  SweepVmImageCacheOptions,
-} from './vmImageResolver.js';
+  QemuHypervisorSystem,
+} from './QemuHypervisorConfig.js';
+export { VmNotRunningError } from './Hypervisor.js';
+export type { Hypervisor, VmInstance, VmRecord, BootOptions } from './Hypervisor.js';
+export { HOST_VSOCK_PORT_BASE } from './vsockBridge.js';
+export { VM_HOST_TOOLS, NUMA_TOOL } from './hostTools.js';
+export { removeWorkDir, WORK_DIR_PREFIX, OVERLAY_FILE, VM_CONSOLE_LOG } from './workDirs.js';
+export { JOB_RUNTIME_GUEST_PORT } from './buildQemuArgs.js';
+export { waitAtMost, sleep } from './util.js';
+export { parseMemoryToMiB } from './VmSpec.js';
+export type { VmSpec } from './VmSpec.js';
+export { createVmImageResolver } from './vmImageResolver.js';
+export type { VmImageResolverOptions } from './vmImageResolver.js';
+export { sweepVmImageCache } from './sweepVmImageCache.js';
+export { VM_IMAGE_CACHE_DIR } from './imageCache.js';

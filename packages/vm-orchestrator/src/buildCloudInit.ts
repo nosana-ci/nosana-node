@@ -5,53 +5,30 @@ export const GUEST_SEED_PATH = `${GUEST_HOST_DIR}/seed.json`;
 /** The sidecar's environment, read by the guest launcher (`--env-file`). */
 export const GUEST_RUNTIME_ENV_PATH = '/var/lib/nosana/runtime.env';
 
+/** NoCloud meta-data, the same for every VM. */
+const META_DATA = 'instance-id: nosana-vm\nlocal-hostname: nosana-vm\n';
+/** A variable name Docker and systemd both accept. */
+const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The two files of a cloud-init NoCloud seed. */
 export interface CloudInitFiles {
+  /** `#cloud-config` that writes the job's directory into the guest. */
   userData: string;
+  /** The instance id and hostname. */
   metaData: string;
 }
 
+/** What cloud-init writes into the guest. */
 export interface CloudInitOptions {
   /** The job-runtime seed, as the JSON text the node wrote to the job dir. */
   seed: string;
-  /** The sidecar environment (see docs/job-runtime-sidecar.md). */
+  /**
+   * The sidecar environment (see docs/job-runtime-sidecar.md), with the guest's
+   * own keys (`JOB_RUNTIME_IMAGE`, `GPU_POWER_LIMIT`) set by the node.
+   */
   env: Record<string, string>;
-  /** The `nosana/job-runtime` image the guest pulls and runs. */
-  jobRuntimeImage: string;
   /** The host vsock port the guest bridges its `host.sock` to. */
   hostVsockPort: number;
-  /** Power cap (watts) the guest applies to each GPU before the runtime starts. */
-  gpuPowerLimit?: number;
-  instanceId?: string;
-  hostname?: string;
-}
-
-const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * `KEY=value` lines, one per variable, as Docker's `--env-file` and systemd's
- * `EnvironmentFile` both read them. Docker takes the value literally (no
- * quoting), so a value cannot carry a newline: refused, as is a bad key.
- */
-function envFile(env: Record<string, string>): string {
-  return Object.entries(env)
-    .map(([key, value]) => {
-      if (!ENV_KEY.test(key)) throw new Error(`invalid env name: "${key}"`);
-      if (/[\r\n]/.test(value)) {
-        throw new Error(`env ${key} must not contain a newline`);
-      }
-      return `${key}=${value}\n`;
-    })
-    .join('');
-}
-
-/** A cloud-init `write_files` entry, its content base64 so no payload needs YAML escaping. */
-function writeFile(path: string, content: string): string[] {
-  return [
-    `  - path: ${path}`,
-    "    permissions: '0600'",
-    '    encoding: b64',
-    `    content: ${Buffer.from(content, 'utf8').toString('base64')}`,
-  ];
 }
 
 /**
@@ -62,28 +39,41 @@ function writeFile(path: string, content: string): string[] {
  * packaging them into the seed ISO is the hypervisor's job.
  */
 export function buildCloudInitSeed(opts: CloudInitOptions): CloudInitFiles {
-  const env: Record<string, string> = {
-    ...opts.env,
-    JOB_RUNTIME_IMAGE: opts.jobRuntimeImage,
-    HOST_VSOCK_PORT: String(opts.hostVsockPort),
-  };
-  if (opts.gpuPowerLimit !== undefined) {
-    env.GPU_POWER_LIMIT = String(opts.gpuPowerLimit);
-  }
-
+  const { seed, env, hostVsockPort } = opts;
+  const runtimeEnv = { ...env, HOST_VSOCK_PORT: String(hostVsockPort) };
   const userData = [
     '#cloud-config',
     'write_files:',
-    ...writeFile(GUEST_SEED_PATH, opts.seed),
-    ...writeFile(GUEST_RUNTIME_ENV_PATH, envFile(env)),
+    ...writeFileEntry(GUEST_SEED_PATH, seed),
+    ...writeFileEntry(GUEST_RUNTIME_ENV_PATH, formatEnvFile(runtimeEnv)),
     '',
   ].join('\n');
+  return { userData, metaData: META_DATA };
+}
 
-  const metaData = [
-    `instance-id: ${opts.instanceId ?? 'nosana-vm'}`,
-    `local-hostname: ${opts.hostname ?? 'nosana-vm'}`,
-    '',
-  ].join('\n');
+/** A cloud-init `write_files` entry, its content base64 so no payload needs YAML escaping. */
+function writeFileEntry(path: string, content: string): string[] {
+  return [
+    `  - path: ${path}`,
+    "    permissions: '0600'",
+    '    encoding: b64',
+    `    content: ${Buffer.from(content, 'utf8').toString('base64')}`,
+  ];
+}
 
-  return { userData, metaData };
+/**
+ * `KEY=value` lines, one per variable, as Docker's `--env-file` and systemd's
+ * `EnvironmentFile` both read them. Docker takes the value literally (no
+ * quoting), so a value cannot carry a newline: refused, as is a bad name.
+ */
+function formatEnvFile(env: Record<string, string>): string {
+  return Object.entries(env)
+    .map(([name, value]) => formatEnvLine(name, value))
+    .join('');
+}
+
+function formatEnvLine(name: string, value: string): string {
+  if (!ENV_NAME_PATTERN.test(name)) throw new Error(`invalid env name: "${name}"`);
+  if (/[\r\n]/.test(value)) throw new Error(`env ${name} must not contain a newline`);
+  return `${name}=${value}\n`;
 }

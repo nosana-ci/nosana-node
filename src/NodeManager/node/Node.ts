@@ -6,7 +6,7 @@ import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
 import { JobHandler } from './job/jobHandler.js';
 import type { JobRuntimeEnvironment } from './job/JobRuntimeEnvironment.js';
-import { createJobRuntimeEnvironment } from './job/selectJobRuntimeEnvironment.js';
+import { selectJobRuntimeEnvironment } from './job/selectJobRuntimeEnvironment.js';
 import { DB } from '../db/index.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { Provider } from '../provider/Provider.js';
@@ -81,7 +81,7 @@ export class BasicNode {
       this.resourceManager,
     );
 
-    this.environment = createJobRuntimeEnvironment(options, {
+    this.environment = selectJobRuntimeEnvironment(options, {
       containerOrchestration: this.containerOrchestration,
       repository: this.repository,
       resourceManager: this.resourceManager,
@@ -97,8 +97,8 @@ export class BasicNode {
     );
     this.balanceHandler = new BalanceHandler(this.kit);
 
-    this.jobHandler = new JobHandler(this.kit, this.environment, this.resourceManager, this.repository, store.dir);
-    this.marketHandler = new MarketHandler(this.kit, this.environment, this.resourceManager, store.dir);
+    this.jobHandler = new JobHandler(this.kit, this.environment, this.repository, store.dir);
+    this.marketHandler = new MarketHandler(this.kit, this.environment, store.dir);
     this.runHandler = new RunHandler(this.kit, this.repository);
 
     this.keyHandler = new KeyHandler(this.kit);

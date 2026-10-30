@@ -27,6 +27,16 @@ const STATUS_TIMEOUT_MS = 60_000;
  */
 const DEFAULT_FINAL_STATUS_TIMEOUT_MS = 30 * 60_000;
 
+/** How the client retries; each defaults to the constant of its name. */
+export interface HostClientOptions {
+  /** How long to wait between tries of a node that does not answer. */
+  retryDelayMs?: number;
+  /** How many times a request the node does not answer is tried. */
+  retryAttempts?: number;
+  /** How long the last status, the result, is tried for. */
+  finalStatusTimeoutMs?: number;
+}
+
 /** The node answered, with a failure: not something a retry fixes. */
 export class HostRequestError extends Error {}
 
@@ -40,18 +50,10 @@ export class HostClient {
   private readonly retryAttempts: number;
   private readonly finalStatusTimeoutMs: number;
 
-  constructor(
-    private readonly socketPath: string,
-    options: {
-      retryDelayMs?: number;
-      retryAttempts?: number;
-      finalStatusTimeoutMs?: number;
-    } = {},
-  ) {
+  constructor(private readonly socketPath: string, options: HostClientOptions = {}) {
     this.retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
     this.retryAttempts = options.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS;
-    this.finalStatusTimeoutMs =
-      options.finalStatusTimeoutMs ?? DEFAULT_FINAL_STATUS_TIMEOUT_MS;
+    this.finalStatusTimeoutMs = options.finalStatusTimeoutMs ?? DEFAULT_FINAL_STATUS_TIMEOUT_MS;
   }
 
   /** An authorization header the node signed for the job address. */
@@ -74,15 +76,14 @@ export class HostClient {
    * refused it.
    */
   async reportStatus(status: JobRuntimeStatus, signal?: AbortSignal): Promise<void> {
-    const final = status.result !== undefined;
-    const bound = AbortSignal.any([
-      AbortSignal.timeout(final ? this.finalStatusTimeoutMs : STATUS_TIMEOUT_MS),
-      ...(signal ? [signal] : []),
-    ]);
+    const isFinal = status.result !== undefined;
+    const timeoutMs = isFinal ? this.finalStatusTimeoutMs : STATUS_TIMEOUT_MS;
+    const attempts = isFinal ? Infinity : STATUS_RETRY_ATTEMPTS;
+    const bound = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     await this.retry(
       () => this.json('PUT', JOB_RUNTIME_HOST_PATHS.status, status, bound),
       bound,
-      final ? Infinity : STATUS_RETRY_ATTEMPTS,
+      attempts,
     );
   }
 

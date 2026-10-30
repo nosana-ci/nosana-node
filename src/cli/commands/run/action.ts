@@ -10,7 +10,7 @@ import { nodeOrchestrationHooks } from '../../../NodeManager/provider/orchestrat
 import { log } from '../../../NodeManager/monitoring/log/NodeLog.js';
 import { ConsoleLogger } from '../../../NodeManager/monitoring/log/console/ConsoleLogger.js';
 import { JobRuntimeSession } from '../../../NodeManager/node/job/JobRuntimeSession.js';
-import { createJobRuntimeEnvironment } from '../../../NodeManager/node/job/selectJobRuntimeEnvironment.js';
+import { selectJobRuntimeEnvironment } from '../../../NodeManager/node/job/selectJobRuntimeEnvironment.js';
 import { loadJobDefinitionFromFile } from '../../../NodeManager/utils/jobDefinitionParser.js';
 import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsTable.js';
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
@@ -64,7 +64,7 @@ export async function runJob(
       repository,
     );
 
-    const environment = createJobRuntimeEnvironment(options, {
+    const environment = selectJobRuntimeEnvironment(options, {
       containerOrchestration,
       repository,
       resourceManager,
@@ -78,7 +78,6 @@ export async function runJob(
     const session = new JobRuntimeSession({
       sdk: getKit(),
       environment,
-      resourceManager,
       dataDir: store.dir,
       jobAddress: job,
       project: node,

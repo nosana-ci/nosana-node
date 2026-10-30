@@ -1,4 +1,11 @@
 import type { JobRuntimeConsole, JobRuntimeKind } from '@nosana/job-runtime/host';
+import type { ResourceCacheSnapshot } from '@nosana/job-runtime/resources';
+
+/** How a job's runtime exited. */
+export interface JobRuntimeExit {
+  /** Its exit code; 0 is a clean end. */
+  exitCode: number;
+}
 
 /**
  * Where a job's runtime runs, as the node sees it: it starts the runtime on
@@ -10,17 +17,17 @@ import type { JobRuntimeConsole, JobRuntimeKind } from '@nosana/job-runtime/host
  */
 export interface JobRuntimeEnvironment {
   /**
-   * Whether the runtime shares the node's image and volume cache, so what it
-   * changed there (`resources.json`) is written back to the node's records.
+   * The cache records a job's runtime starts from: the node's, where the
+   * runtime shares its image and volume cache; none where it has its own.
    */
-  readonly keepsCache: boolean;
+  cacheSnapshot(): ResourceCacheSnapshot;
 
   /**
-   * Whether a runtime that exits before its result is started again (a
-   * sidecar container), or its exit is the job's end (a VM: the workload
-   * cannot bring the VM down from its container).
+   * Takes up what the job's runtime changed in the shared cache records
+   * (`resources.json` in `hostDir`, the job's directory), however the job
+   * ended; nothing where the runtime shares none.
    */
-  readonly restartsRuntime: boolean;
+  writeBackCache(hostDir: string, jobAddress: string): void;
 
   /**
    * Readies what the next job's runtime starts from (the runtime image),
@@ -48,14 +55,27 @@ export interface JobRuntimeEnvironment {
   /** Whether the job has a runtime, running or exited, to take over. */
   has(jobAddress: string): Promise<boolean>;
 
-  /** Whether the job's running runtime is older than the one the node starts. */
-  isOutdated(jobAddress: string): Promise<boolean>;
+  /**
+   * Whether the job's running runtime is older than the one the node starts,
+   * where a runtime can be replaced mid-job (a sidecar container); a VM runs
+   * out on what it booted.
+   */
+  isOutdated?(jobAddress: string): Promise<boolean>;
 
-  /** Waits for the job's runtime to exit: its exit code, undefined once gone. */
-  wait(jobAddress: string): Promise<{ exitCode: number } | undefined>;
+  /**
+   * Waits for the job's runtime to exit: its exit code, undefined once gone.
+   * `result` resolves once the job's status carries its result, for a
+   * runtime that does not end by itself on it (a VM is powered down then).
+   */
+  wait(jobAddress: string, result: Promise<void>): Promise<JobRuntimeExit | undefined>;
 
-  /** Starts the job's exited runtime again, as it was. */
-  restart(jobAddress: string): Promise<void>;
+  /**
+   * Starts the job's exited runtime again, as it was, where a runtime that
+   * exits before its result is started again (a sidecar container); absent,
+   * the runtime's exit is the job's end (a VM: the workload cannot bring the
+   * VM down from its container).
+   */
+  restart?(jobAddress: string): Promise<void>;
 
   /** Removes the job's runtime and whatever else of the job is left. */
   remove(jobAddress: string): Promise<void>;

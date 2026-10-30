@@ -225,21 +225,15 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   const reportNow = (): Promise<void> => {
     clearTimeout(reportTimer);
     reportTimer = undefined;
-    const queued = waiting !== undefined;
+    const isQueued = waiting !== undefined;
     waiting = deriveJobRuntimeStatus(store.getFlowState(job), result);
-    if (!queued) sending = sending.then(sendWaiting);
+    if (!isQueued) sending = sending.then(sendWaiting);
     return sending;
   };
   const sendWaiting = async () => {
-    const status = waiting!;
+    const status = waiting;
     waiting = undefined;
-    await host.reportStatus(status).catch((error) =>
-      console.error(
-        status.result
-          ? `The node did not take the result of job ${job}; exiting all the same: ${describeError(error)}`
-          : `Could not send the status of job ${job} to the node: ${describeError(error)}`,
-      ),
-    );
+    if (status) await sendStatus(host, job, status);
   };
   const reportSoon = () => {
     reportTimer ??= setTimeout(() => void reportNow(), STATUS_REPORT_INTERVAL_MS);
@@ -660,6 +654,20 @@ async function refuseSeed(host: HostClient, job: string, version: unknown): Prom
       console.error(`The node did not take the refusal of job ${job}: ${describeError(error)}`),
     );
   throw new Error(message);
+}
+
+/** Hands the node a status; one it does not take is logged, not thrown. */
+async function sendStatus(host: HostClient, job: string, status: JobRuntimeStatus): Promise<void> {
+  try {
+    await host.reportStatus(status);
+  } catch (error) {
+    const reason = describeError(error);
+    console.error(
+      status.result
+        ? `The node did not take the result of job ${job}; exiting all the same: ${reason}`
+        : `Could not send the status of job ${job} to the node: ${reason}`,
+    );
+  }
 }
 
 /** A job completed or stopped onchain. */

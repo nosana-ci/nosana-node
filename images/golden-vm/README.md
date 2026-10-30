@@ -64,7 +64,7 @@ without one is a plain interactive box.
 
 The launcher reads `JOB_ADDRESS`, `NODE_ADDRESS`, `JOB_RUNTIME_IMAGE`,
 `JOB_RUNTIME_PORT` and `GPU_POWER_LIMIT` itself and passes the whole file to
-the container, overriding what only the guest knows: `CONTAINER_RUNTIME=docker`,
+the container, adding what only the guest knows: `CONTAINER_RUNTIME=docker`,
 `DOCKER_SOCKET=/var/run/docker.sock` and `GPU=all` (the VM's GPUs are exactly
 the job's, renumbered from 0).
 
@@ -162,7 +162,8 @@ launcher-only change doesn't re-run docker + the (slow) NVIDIA driver build:
 
 - **Stage 1 — base** (`base.pkr.hcl`): Ubuntu + docker + NVIDIA + socat
   (`scripts/00`, `10`, `20`). Expensive but stable. `build.sh` caches it by a
-  content hash of the base scripts + `base.pkr.hcl` + `variables.pkr.hcl` and
+  content hash of the base scripts + `base.pkr.hcl` + `source.pkr.hcl` +
+  `variables.pkr.hcl` and
   reuses `output/base/<hash>/nosana-base-<hash>.qcow2` until that changes.
 - **Stage 2 — launcher** (`launcher.pkr.hcl`): boots the cached base, installs
   the units and the launcher, pre-pulls the baseline images, then

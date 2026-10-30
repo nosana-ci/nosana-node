@@ -3,12 +3,10 @@ import path from 'path';
 import type { JobDefinition, NosanaClient } from '@nosana/kit';
 import { describeError } from '@nosana/common';
 import {
-  isKnownVersion,
   isReadableStatus,
   JOB_RUNTIME_FILES,
   JOB_RUNTIME_HOST_SOCKET,
   JOB_RUNTIME_SEED_VERSION,
-  RESOURCE_CHANGES_VERSION,
   readJson,
   writeJsonAtomic,
   type JobRuntimeConsole,
@@ -16,9 +14,7 @@ import {
   type JobRuntimeStatus,
   type StopReason,
 } from '@nosana/job-runtime/host';
-import type { ResourceCacheChanges } from '@nosana/job-runtime/resources';
 
-import type { ResourceManager } from '../resource/resourceManager.js';
 import { JobRuntimeHost } from './JobRuntimeHost.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 
@@ -35,8 +31,6 @@ export interface JobRuntimeSessionOptions {
   sdk: NosanaClient;
   /** Where the job's runtime runs. */
   environment: JobRuntimeEnvironment;
-  /** The node's image and resource cache: the seed's records, and what the job changed in them. */
-  resourceManager: ResourceManager;
   /** The node's data directory; the job's directory is made under it. */
   dataDir: string;
   jobAddress: string;
@@ -53,6 +47,14 @@ export interface JobRuntimeSessionOptions {
   console?: JobRuntimeConsole;
 }
 
+/** A promise, and what resolves it. */
+interface Signal {
+  /** Resolves once `resolve` is called. */
+  promise: Promise<void>;
+  /** Resolves `promise`; a later call does nothing. */
+  resolve: () => void;
+}
+
 /**
  * One job's runtime from the node's side: the job's directory (the seed in,
  * the status and the cache changes out), the socket served in it, and the
@@ -65,6 +67,8 @@ export class JobRuntimeSession {
   private readonly dir: string;
   private exited: Promise<JobRuntimeStatus | undefined> | undefined;
   private removing = false;
+  /** Resolves once the sidecar's status carries the job's result. */
+  private readonly result = createSignal();
 
   constructor(private readonly options: JobRuntimeSessionOptions) {
     this.dir = path.join(options.dataDir, 'jobs', options.jobAddress);
@@ -78,7 +82,10 @@ export class JobRuntimeSession {
         return headers.get('Authorization') ?? '';
       },
       statusFile: path.join(this.dir, JOB_RUNTIME_FILES.status),
-      onStatus: options.onStatus,
+      onStatus: (status) => {
+        if (status.result) this.result.resolve();
+        options.onStatus?.(status);
+      },
     });
   }
 
@@ -113,14 +120,10 @@ export class JobRuntimeSession {
       // sees this one.
       await fs.chmod(this.dir, 0o777);
 
-      const { resourceManager, inline, project } = this.options;
+      const { environment, inline, project } = this.options;
       const seed: JobRuntimeSeed = {
         version: JOB_RUNTIME_SEED_VERSION,
-        // A runtime that keeps no cache (a VM's dies with its overlay) starts
-        // from none.
-        resources: this.options.environment.keepsCache
-          ? resourceManager.jobCacheSnapshot()
-          : { images: {}, volumes: {}, marketImages: [], marketVolumes: [] },
+        resources: environment.cacheSnapshot(),
         ...(inline ? { inline: { definition: inline, project, host: project } } : {}),
       };
       writeJsonAtomic(path.join(this.dir, JOB_RUNTIME_FILES.seed), seed);
@@ -154,7 +157,7 @@ export class JobRuntimeSession {
 
   private async renew(): Promise<void> {
     const { environment, jobAddress } = this.options;
-    if (!(await environment.isOutdated(jobAddress))) return;
+    if (!(await environment.isOutdated?.(jobAddress))) return;
 
     console.log(
       `The runtime of job ${jobAddress} is on an older job runtime image; replacing it with the node's`,
@@ -190,7 +193,7 @@ export class JobRuntimeSession {
    */
   private async startAgain(): Promise<void> {
     const { environment, jobAddress } = this.options;
-    if (await environment.has(jobAddress)) {
+    if (environment.restart && (await environment.has(jobAddress))) {
       await environment.restart(jobAddress);
     } else {
       await this.startSidecar();
@@ -209,13 +212,11 @@ export class JobRuntimeSession {
    */
   async remove(): Promise<void> {
     this.removing = true;
+    const { environment, jobAddress } = this.options;
 
-    if (this.options.environment.keepsCache) {
-      writeBackCacheChanges(this.dir, this.options.resourceManager, this.options.jobAddress);
-    }
-
+    environment.writeBackCache(this.dir, jobAddress);
     try {
-      await this.options.environment.remove(this.options.jobAddress);
+      await environment.remove(jobAddress);
     } catch (error) {
       console.error(
         `Failed to remove the runtime of job ${this.options.jobAddress}: ${describeError(error)}`,
@@ -245,7 +246,6 @@ export class JobRuntimeSession {
   static async removeLeftovers(
     dataDir: string,
     environment: JobRuntimeEnvironment,
-    resourceManager: ResourceManager,
     liveJob?: string,
   ): Promise<void> {
     const jobs = path.join(dataDir, 'jobs');
@@ -253,7 +253,7 @@ export class JobRuntimeSession {
     for (const job of entries) {
       if (job === liveJob) continue;
       const dir = path.join(jobs, job);
-      if (environment.keepsCache) writeBackCacheChanges(dir, resourceManager, job);
+      environment.writeBackCache(dir, job);
       await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -272,10 +272,12 @@ export class JobRuntimeSession {
    */
   private async waitForExit(): Promise<JobRuntimeStatus | undefined> {
     const { environment, jobAddress } = this.options;
-    const maxRestarts = environment.restartsRuntime ? MAX_RUNTIME_RESTARTS : 0;
+    const maxRestarts = environment.restart ? MAX_RUNTIME_RESTARTS : 0;
+    // A result a sidecar sent before this process took the job over.
+    if (this.status?.result) this.result.resolve();
 
     for (let restarts = 0; ; restarts++) {
-      const exit = await environment.wait(jobAddress);
+      const exit = await environment.wait(jobAddress, this.result.promise);
       const status = this.status;
       if (
         this.removing ||
@@ -300,23 +302,8 @@ export class JobRuntimeSession {
   }
 }
 
-/**
- * Writes what the job in `dir` changed in the cache records back to the
- * node's. Whole or not at all: changes of a version the node does not know
- * are left out of the records rather than half applied.
- */
-function writeBackCacheChanges(
-  dir: string,
-  resourceManager: ResourceManager,
-  jobAddress: string,
-): void {
-  const changes = readJson<ResourceCacheChanges>(path.join(dir, JOB_RUNTIME_FILES.resources));
-  if (changes && isKnownVersion(changes.version, RESOURCE_CHANGES_VERSION)) {
-    resourceManager.applyJobCacheChanges(changes);
-  } else if (changes) {
-    console.error(
-      `Ignoring the cache changes of job ${jobAddress}: version ` +
-        `${String(changes.version)}, this node reads up to ${RESOURCE_CHANGES_VERSION}`,
-    );
-  }
+function createSignal(): Signal {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
 }

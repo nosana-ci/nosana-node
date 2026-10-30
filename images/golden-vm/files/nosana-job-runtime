@@ -148,8 +148,8 @@ chmod 0644 "${HOST_DIR}/seed.json"
 socket_group="$(stat -c %g /var/run/docker.sock)"
 
 # As the node runs the sidecar (ContainerJobRuntime.start), plus:
-# - the env the guest knows better than the host: this VM's docker socket and
-#   runtime, and every GPU in it (the passed-through cards, renumbered from 0);
+# - the env only the guest knows: this VM's docker socket and runtime, and
+#   every GPU in it (the passed-through cards, renumbered from 0);
 # - its API published on the guest port the node forwards to;
 # - --oom-score-adj: it shares the containers' memory budget with the job
 #   (nosana-containers.slice), and must not be what the kernel kills when the

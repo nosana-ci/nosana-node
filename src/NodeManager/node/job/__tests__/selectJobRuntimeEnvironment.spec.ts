@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { createVmImageResolver, QemuHypervisor } from '@nosana/vm-orchestrator';
 
 import { pkg } from '../../../../static/index.js';
-import type { VmHostConfig } from '../../../provider/vmHostConfig.js';
+import type { VmHostConfig } from '../../../provider/vmHost/index.js';
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
+import type { ResourceManager } from '../../resource/resourceManager.js';
 import { ContainerJobRuntime } from '../ContainerJobRuntime.js';
 import { VmJobRuntime } from '../VmJobRuntime.js';
-import {
-  createJobRuntimeEnvironment,
-  type VmHostSystem,
-} from '../selectJobRuntimeEnvironment.js';
+import { selectJobRuntimeEnvironment, type VmHostSystem } from '../selectJobRuntimeEnvironment.js';
 
 let goldenImage = 'https://images.example.com/golden-20261027.qcow2';
 
@@ -36,13 +36,18 @@ vi.mock('../VmJobRuntime.js', () => ({ VmJobRuntime: vi.fn() }));
 vi.mock('@nosana/vm-orchestrator', () => ({
   QemuHypervisor: vi.fn(),
   createVmImageResolver: vi.fn(() => 'resolver'),
+  VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
+  VM_HOST_TOOLS: ['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage'],
+  NUMA_TOOL: 'numactl',
 }));
 
-describe('createJobRuntimeEnvironment', () => {
+describe('selectJobRuntimeEnvironment', () => {
   const deps = {
-    containerOrchestration: { name: 'docker' } as any,
-    repository: { name: 'repository' } as any,
-    resourceManager: { volumes: { resourceManagerImage: 'resource-manager:1' } } as any,
+    containerOrchestration: { name: 'docker' } as unknown as ContainerOrchestrationInterface,
+    repository: { name: 'repository' } as unknown as NodeRepository,
+    resourceManager: {
+      volumes: { resourceManagerImage: 'resource-manager:1' },
+    } as unknown as ResourceManager,
   };
   let host: VmHostConfig;
   let system: VmHostSystem;
@@ -66,13 +71,13 @@ describe('createJobRuntimeEnvironment', () => {
     system = {
       platform: 'linux',
       exists: (file) => file === '/dev/kvm',
-      onPath: (binary) => onPath.has(binary),
+      isOnPath: (binary) => onPath.has(binary),
       readVmHostConfig: vi.fn(() => host),
     };
   });
 
   it('runs the runtime in a container by default', () => {
-    const environment = createJobRuntimeEnvironment({}, { ...deps, system });
+    const environment = selectJobRuntimeEnvironment({}, { ...deps, system });
 
     expect(environment).toBeInstanceOf(ContainerJobRuntime);
     expect(ContainerJobRuntime).toHaveBeenCalledWith(
@@ -86,7 +91,7 @@ describe('createJobRuntimeEnvironment', () => {
   it('runs it in a VM with --vm, from the host config and the node’s', () => {
     const options = { vm: true, cores: 16, ram: 58, disk: 800, gpu: '0', gpuPowerLimit: 450 };
 
-    const environment = createJobRuntimeEnvironment(options, { ...deps, system });
+    const environment = selectJobRuntimeEnvironment(options, { ...deps, system });
 
     expect(environment).toBeInstanceOf(VmJobRuntime);
     expect(system.readVmHostConfig).toHaveBeenCalledWith(options);
@@ -103,15 +108,11 @@ describe('createJobRuntimeEnvironment', () => {
       cacheDir: '/mnt/md1/vm/nosana-vm-images',
     });
     expect(VmJobRuntime).toHaveBeenCalledWith(
-      vi.mocked(QemuHypervisor).mock.instances[0],
-      deps.repository,
       {
         image: goldenImage,
-        resolveImage: 'resolver',
         cacheDir: '/mnt/md1/vm/nosana-vm-images',
         workRoot: '/mnt/md1/vm',
         capacity: { vcpus: 16, memoryMiB: 59392 },
-        gpu: true,
         gpuPowerLimitWatts: 450,
         runtimeImage: 'nosana/job-runtime:1.2.3',
         nodeAddress: 'node-xyz',
@@ -121,19 +122,16 @@ describe('createJobRuntimeEnvironment', () => {
         resourceManagerImage: 'resource-manager:1',
         nodeVersion: pkg.version,
       },
+      {
+        hypervisor: vi.mocked(QemuHypervisor).mock.instances[0],
+        repository: deps.repository,
+        resolveImage: 'resolver',
+      },
     );
   });
 
-  it('passes no GPU to a VM when no GPU is bound to vfio-pci', () => {
-    host.vfioGpus = [];
-
-    createJobRuntimeEnvironment({ vm: true }, { ...deps, system });
-
-    expect(vi.mocked(VmJobRuntime).mock.calls[0][2].gpu).toBe(false);
-  });
-
   describe('refuses --vm on a host that cannot boot a VM', () => {
-    const create = () => createJobRuntimeEnvironment({ vm: true }, { ...deps, system });
+    const create = () => selectJobRuntimeEnvironment({ vm: true }, { ...deps, system });
 
     it('when it is not Linux', () => {
       system.platform = 'darwin';

@@ -15,7 +15,6 @@ import type { NodeRepository } from '../../repository/NodeRepository.js';
 import { JobRegistry } from './JobRegistry.js';
 import { JobRuntimeSession } from './JobRuntimeSession.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
-import type { ResourceManager } from '../resource/resourceManager.js';
 import { reportError } from '../../monitoring/reportError.js';
 import { watch } from '../utils/subscription.js';
 
@@ -51,7 +50,6 @@ export class JobHandler {
   constructor(
     private kit: NosanaClient,
     private environment: JobRuntimeEnvironment,
-    private resourceManager: ResourceManager,
     /** Keeps the last job submitted, whose run the node must not take again. */
     private repository: Pick<NodeRepository, 'setFinishedJob'>,
     /** Holds each running job's directory. */
@@ -286,7 +284,6 @@ export class JobHandler {
     return new JobRuntimeSession({
       sdk: this.kit,
       environment: this.environment,
-      resourceManager: this.resourceManager,
       dataDir: this.dataDir,
       jobAddress: this.jobId(),
       project: job.project,
@@ -412,11 +409,6 @@ export class JobHandler {
    * `liveJob`'s (see JobRuntimeSession.removeLeftovers).
    */
   async removeLeftoverJobs(liveJob?: string): Promise<void> {
-    await JobRuntimeSession.removeLeftovers(
-      this.dataDir,
-      this.environment,
-      this.resourceManager,
-      liveJob,
-    );
+    await JobRuntimeSession.removeLeftovers(this.dataDir, this.environment, liveJob);
   }
 }

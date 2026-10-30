@@ -9,17 +9,17 @@ import type { Readable } from 'stream';
 export class VmStateManager {
   private file?: WriteStream;
 
-  constructor(
-    private readonly serial: Readable,
-    private readonly logPath: string,
-  ) {}
+  constructor(private readonly serial: Readable, private readonly logPath: string) {}
 
+  /** Start streaming the console to the log file. */
   start(): void {
     this.file = createWriteStream(this.logPath, { flags: 'a' });
     this.file.on('error', () => {
       // a log that cannot be written must not take the VM down with it
     });
-    this.serial.on('error', () => undefined);
+    this.serial.on('error', () => {
+      // the console connection dies with the VM; nothing to report
+    });
     this.serial.pipe(this.file);
   }
 

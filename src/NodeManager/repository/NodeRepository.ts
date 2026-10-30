@@ -198,6 +198,7 @@ export class NodeRepository {
     this.persist();
   }
 
+  /** Every job's VM record, by job address. */
   public listVms(): { [jobAddress: string]: VmRecord } {
     return this.db.data.resources.vms;
   }

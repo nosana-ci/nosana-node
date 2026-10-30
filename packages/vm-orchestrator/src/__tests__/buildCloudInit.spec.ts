@@ -14,7 +14,6 @@ const seed = JSON.stringify({
 const base: CloudInitOptions = {
   seed,
   env: { JOB_ADDRESS: 'Job111', JOB_KIND: 'onchain', NOSANA_NETWORK: 'devnet' },
-  jobRuntimeImage: 'nosana/job-runtime:1.2.3',
   hostVsockPort: 9503,
 };
 
@@ -33,10 +32,7 @@ describe('buildCloudInitSeed', () => {
   it('writes the seed and the runtime env, and nothing else', () => {
     const { userData } = buildCloudInitSeed(base);
     expect(userData.startsWith('#cloud-config\nwrite_files:\n')).toBe(true);
-    expect(Object.keys(writtenFiles(userData))).toEqual([
-      GUEST_SEED_PATH,
-      GUEST_RUNTIME_ENV_PATH,
-    ]);
+    expect(Object.keys(writtenFiles(userData))).toEqual([GUEST_SEED_PATH, GUEST_RUNTIME_ENV_PATH]);
     expect(GUEST_SEED_PATH).toBe('/var/lib/nosana/host/seed.json');
     expect(GUEST_RUNTIME_ENV_PATH).toBe('/var/lib/nosana/runtime.env');
     // The guest's units run the job; the seed only writes files.
@@ -49,26 +45,17 @@ describe('buildCloudInitSeed', () => {
     expect(files[GUEST_SEED_PATH]).toBe(seed);
   });
 
-  it('writes the caller env plus the image, the host vsock port and the power cap', () => {
-    const files = writtenFiles(
-      buildCloudInitSeed({ ...base, gpuPowerLimit: 300 }).userData,
-    );
+  it('writes the caller env plus the host vsock port', () => {
+    const files = writtenFiles(buildCloudInitSeed(base).userData);
     expect(files[GUEST_RUNTIME_ENV_PATH]).toBe(
       [
         'JOB_ADDRESS=Job111',
         'JOB_KIND=onchain',
         'NOSANA_NETWORK=devnet',
-        'JOB_RUNTIME_IMAGE=nosana/job-runtime:1.2.3',
         'HOST_VSOCK_PORT=9503',
-        'GPU_POWER_LIMIT=300',
         '',
       ].join('\n'),
     );
-  });
-
-  it('leaves GPU_POWER_LIMIT out without a power cap', () => {
-    const files = writtenFiles(buildCloudInitSeed(base).userData);
-    expect(files[GUEST_RUNTIME_ENV_PATH]).not.toContain('GPU_POWER_LIMIT');
   });
 
   it('writes values literally, as docker --env-file reads them', () => {
@@ -84,21 +71,11 @@ describe('buildCloudInitSeed', () => {
   });
 
   it('refuses a value with a newline or a bad name', () => {
-    expect(() =>
-      buildCloudInitSeed({ ...base, env: { A: 'x\nB=y' } }),
-    ).toThrow(/newline/);
-    expect(() => buildCloudInitSeed({ ...base, env: { 'A B': 'x' } })).toThrow(
-      /invalid env name/,
-    );
+    expect(() => buildCloudInitSeed({ ...base, env: { A: 'x\nB=y' } })).toThrow(/newline/);
+    expect(() => buildCloudInitSeed({ ...base, env: { 'A B': 'x' } })).toThrow(/invalid env name/);
   });
 
-  it('sets instance-id and hostname in meta-data', () => {
-    const { metaData } = buildCloudInitSeed({
-      ...base,
-      instanceId: 'job-1',
-      hostname: 'host-a',
-    });
-    expect(metaData).toBe('instance-id: job-1\nlocal-hostname: host-a\n');
+  it('writes a fixed meta-data', () => {
     expect(buildCloudInitSeed(base).metaData).toBe(
       'instance-id: nosana-vm\nlocal-hostname: nosana-vm\n',
     );

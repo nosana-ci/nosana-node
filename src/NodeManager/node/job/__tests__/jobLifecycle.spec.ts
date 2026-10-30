@@ -65,7 +65,6 @@ describe('JobHandler with a job runtime', () => {
   let dataDir: string;
   let kit: any;
   let environment: any;
-  let resourceManager: any;
   let repository: { setFinishedJob: ReturnType<typeof vi.fn> };
   let handler: JobHandler;
   let sidecar: HostClient;
@@ -116,8 +115,8 @@ describe('JobHandler with a job runtime', () => {
       },
     };
     environment = {
-      keepsCache: true,
-      restartsRuntime: true,
+      cacheSnapshot: vi.fn(() => SNAPSHOT),
+      writeBackCache: vi.fn(),
       has: vi.fn(async () => false),
       isOutdated: vi.fn(async () => false),
       start: vi.fn(async () => undefined),
@@ -127,14 +126,10 @@ describe('JobHandler with a job runtime', () => {
       ),
       restart: vi.fn(async () => undefined),
     };
-    resourceManager = {
-      jobCacheSnapshot: vi.fn(() => SNAPSHOT),
-      applyJobCacheChanges: vi.fn(),
-    };
     vi.spyOn(IpfsClientSingleton, 'pin').mockResolvedValue(NODE_HASH);
 
     repository = { setFinishedJob: vi.fn() };
-    handler = new JobHandler(kit, environment, resourceManager, repository, dataDir);
+    handler = new JobHandler(kit, environment, repository, dataDir);
     await handler.claim(JOB);
     sidecar = new HostClient(socketPath(), { retryDelayMs: 10, retryAttempts: 50 });
   });
@@ -166,8 +161,6 @@ describe('JobHandler with a job runtime', () => {
     await handler.start(job);
     const completed = vi.fn();
     handler.accountEmitter.on('completed', completed);
-    const changes = { version: 1, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(jobDir(), 'resources.json'), JSON.stringify(changes));
 
     const running = handler.runWithErrorHandling();
     await exitWith({ ipfsHash: RUNTIME_HASH });
@@ -180,44 +173,8 @@ describe('JobHandler with a job runtime', () => {
     expect(IpfsClientSingleton.pin).not.toHaveBeenCalled();
     // Its run, should an RPC still answer it, is not taken again.
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
-    expect(resourceManager.applyJobCacheChanges).toHaveBeenCalledWith(changes);
-    expect(environment.remove).toHaveBeenCalledWith(JOB);
-    expect(fs.existsSync(jobDir())).toBe(false);
-  });
-
-  it('leaves out cache changes of a version it does not know', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await handler.start(job);
-    const changes = { version: 2, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(jobDir(), 'resources.json'), JSON.stringify(changes));
-
-    const running = handler.runWithErrorHandling();
-    await exitWith({ ipfsHash: RUNTIME_HASH });
-    await running;
-    await handler.finish(StopReasons.COMPLETED);
-
-    expect(resourceManager.applyJobCacheChanges).not.toHaveBeenCalled();
-    expect(environment.remove).toHaveBeenCalledWith(JOB);
-    expect(fs.existsSync(jobDir())).toBe(false);
-  });
-
-  it('takes back no cache changes from an environment that keeps none', async () => {
-    environment.keepsCache = false;
-    const changes = { version: 1, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    const left = path.join(dataDir, 'jobs', 'old-job');
-    fs.mkdirSync(left, { recursive: true });
-    fs.writeFileSync(path.join(left, 'resources.json'), JSON.stringify(changes));
-    await handler.removeLeftoverJobs(JOB);
-    expect(fs.existsSync(left)).toBe(false);
-
-    await handler.start(job);
-    fs.writeFileSync(path.join(jobDir(), 'resources.json'), JSON.stringify(changes));
-    const running = handler.runWithErrorHandling();
-    await exitWith({ ipfsHash: RUNTIME_HASH });
-    await running;
-    await handler.finish(StopReasons.COMPLETED);
-
-    expect(resourceManager.applyJobCacheChanges).not.toHaveBeenCalled();
+    // Before the directory goes, whatever the environment keeps of the cache.
+    expect(environment.writeBackCache).toHaveBeenCalledWith(jobDir(), JOB);
     expect(environment.remove).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
   });
@@ -317,20 +274,9 @@ describe('JobHandler with a job runtime', () => {
     expect(environment.restart).toHaveBeenCalledTimes(5);
   });
 
-  it('seeds a runtime that keeps no cache with none of the node’s records', async () => {
-    environment.keepsCache = false;
-    await handler.start(job);
-
-    expect(resourceManager.jobCacheSnapshot).not.toHaveBeenCalled();
-    expect(readJson<JobRuntimeSeed>(path.join(jobDir(), 'seed.json'))).toEqual({
-      version: 1,
-      resources: { images: {}, volumes: {}, marketImages: [], marketVolumes: [] },
-    });
-  });
-
   it('finishes at once on a runtime its environment does not restart (a VM) that stopped before its result', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    environment.restartsRuntime = false;
+    environment.restart = undefined;
     environment.has.mockResolvedValue(true);
     await handler.start(job);
     environment.start.mockClear();
@@ -340,7 +286,6 @@ describe('JobHandler with a job runtime', () => {
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
-    expect(environment.restart).not.toHaveBeenCalled();
     expect(environment.start).not.toHaveBeenCalled();
     expect(environment.wait).toHaveBeenCalledOnce();
     // No result: the node pins the outcome itself.
@@ -482,7 +427,7 @@ describe('JobHandler with a job runtime', () => {
     await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
     // The next node process: the sidecar is there, exited with its result.
-    const next = new JobHandler(kit, environment, resourceManager, repository, dataDir);
+    const next = new JobHandler(kit, environment, repository, dataDir);
     await next.claim(JOB);
     environment.has.mockResolvedValue(true);
     environment.wait.mockResolvedValue({ exitCode: 0 });
@@ -528,15 +473,14 @@ describe('JobHandler with a job runtime', () => {
   it('sweeps the directories of jobs nothing comes back for, keeping their cache changes', async () => {
     const left = path.join(dataDir, 'jobs', 'old-job');
     fs.mkdirSync(left, { recursive: true });
-    const changes = { version: 1, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(left, 'resources.json'), JSON.stringify(changes));
     fs.mkdirSync(jobDir(), { recursive: true });
 
     await handler.removeLeftoverJobs(JOB);
 
     expect(fs.existsSync(left)).toBe(false);
     expect(fs.existsSync(jobDir())).toBe(true);
-    expect(resourceManager.applyJobCacheChanges).toHaveBeenCalledWith(changes);
+    expect(environment.writeBackCache).toHaveBeenCalledWith(left, 'old-job');
+    expect(environment.writeBackCache).not.toHaveBeenCalledWith(jobDir(), JOB);
   });
 
   it('pins the outcome itself when the runtime published no result', async () => {

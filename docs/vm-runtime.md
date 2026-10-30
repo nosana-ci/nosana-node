@@ -13,7 +13,7 @@ Plain VMs only: confidential VMs (`--cvm`) are a later stage.
 
 Code: `src/NodeManager/node/job/VmJobRuntime.ts` (the node's side),
 `src/NodeManager/node/job/selectJobRuntimeEnvironment.ts` (where `--vm` is
-chosen, and the host checked), `src/NodeManager/provider/vmHostConfig.ts`
+chosen, and the host checked), `src/NodeManager/provider/vmHost/`
 (the host's GPUs, limits and work root), `packages/vm-orchestrator` (QEMU,
 cloud-init, the image cache) and `images/golden-vm` (the guest).
 
@@ -21,17 +21,20 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
 
 - Linux with KVM (`/dev/kvm`).
 - On PATH: `qemu-system-x86_64`, `qemu-img`, `socat`, `genisoimage`, and
-  `numactl` when VMs are pinned to a NUMA node (a GPU that reports one, or
-  `VM_NUMA_NODE`). On Ubuntu: `qemu-system-x86 qemu-utils socat genisoimage
-  numactl`; `ovmf` too for GPU VMs (several GPUs need UEFI to map their BARs).
+  `numactl` when the VMs' GPU reports a NUMA node (the VM is pinned to it). On
+  Ubuntu: `qemu-system-x86 qemu-utils socat genisoimage numactl`; `ovmf` too
+  for GPU VMs (several GPUs need UEFI to map their BARs; the node finds it).
 - GPUs to pass through bound to `vfio-pci` (kernel command line or modprobe
-  config). A GPU still on `nvidia` is the host's and is skipped.
+  config). With the default `--gpu all` a GPU still on `nvidia` is the host's
+  and is left out; one named in `--gpu` that is not on `vfio-pci` stops the
+  node at start.
 - The node run natively on the host, as root (or a user with `/dev/kvm`,
   `/dev/vfio/*` and an unlimited memlock limit): not in the node's container,
   which cannot reach KVM or VFIO. The host still needs the node's container
   runtime (docker, or podman), which runs the node's own API proxy.
-- `VM_WORK_ROOT` on a real disk with room for an overlay per VM and the image
-  cache: the node refuses a tmpfs (the default, the OS tmpdir, may be one).
+- The node's data directory (`--config`, default `~/.nosana`) on a real disk
+  with room for an overlay per VM and the golden image: the VMs live in its
+  `vms` folder, and the node refuses one on a tmpfs.
 - `GOLDEN_VM_IMAGE` set in `.env` (an `https://` URL; `images/golden-vm/publish.sh`
   writes it).
 
@@ -43,13 +46,15 @@ missing.
 | Flag | Env fallback | What |
 | --- | --- | --- |
 | `--vm` | | Run jobs in VMs. On `nosana node start` and `nosana node run`. |
-| `--gpu <indices\|all>` | `VM_VFIO_GPUS` (BDFs, overrides) | Which vfio-bound GPUs the VMs get; default all. |
+| `--gpu <list\|all>` | | The GPUs the VMs get, each an NVIDIA index or a PCI address (`0000:07:00.0`), all on `vfio-pci`; default all that are. |
 | `--cores <n>` | `VM_NODE_CPUS` | vCPUs per VM; default all but `VM_HOST_RESERVE_CPUS` (1). |
 | `--ram <gib>` | `VM_NODE_MEMORY` | Memory per VM; default all but `VM_HOST_RESERVE_MEMORY` (max 2 GiB, 10%). |
-| `--disk <gib>` | `VM_NODE_DISK` | Disk per VM; default the work root's free space less `VM_HOST_RESERVE_DISK`. |
-| `--gpu-power-limit <watts>` | `VM_GPU_POWER_LIMIT` | Power cap the guest sets on each GPU. |
-| | `VM_WORK_ROOT` | Overlays, the image cache (`nosana-vm-images`). |
-| | `VM_NUMA_NODE` | Pin every VM to a node, rather than to its GPU's. |
+| `--disk <gib>` | | Disk per VM, capped by the space free; default the free space less max(10 GiB, 10%). |
+| `--gpu-power-limit <watts>` | | Power cap the guest sets on each GPU. |
+| `--config <path>` | | The node's data directory; the VMs and the golden image live in its `vms` folder. |
+
+The rest is found on the host: the UEFI firmware for GPU VMs, and the GPU's
+NUMA node, which its VM's cores and memory are pinned to.
 
 Several nodes can share a host by splitting it with these flags, one
 `nosana node start --vm` per slice with its own `--config` and GPUs.
@@ -58,7 +63,7 @@ Several nodes can share a host by splitting it with these flags, one
 
 The node makes the job's directory and writes its seed there, as for a
 container, and serves `host.sock` in it. It then creates a qcow2 overlay over
-the cached golden image in `<VM_WORK_ROOT>/nosana-vm-<random>`, and boots QEMU
+the cached golden image in `<data dir>/vms/nosana-vm-<random>`, and boots QEMU
 on it with the job's GPUs, a vsock device and a forward from a free host port
 to the guest's port 8080. Cloud-init writes the seed and the runtime's
 environment (the sidecar's, plus the runtime image, the vsock port and the GPU
@@ -121,8 +126,8 @@ would be started again.
   by hand on a KVM host (`images/golden-vm/README.md`), and commit the `.env`
   bump.
 - Before each job loop the node downloads it into
-  `<VM_WORK_ROOT>/nosana-vm-images` if missing (verified against the published
-  `.sha256`, under a per-image lock co-tenants share). A failure is logged and
+  `<data dir>/vms/nosana-vm-images` if missing (verified against the published
+  `.sha256`, under a per-image lock). A failure is logged and
   the node goes on; the job's start tries again and fails the job with the
   image's name if it still cannot.
 - After every VM is removed, and at start, every cached image that is not the

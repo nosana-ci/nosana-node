@@ -39,9 +39,7 @@ describe('VmStateManager', () => {
     await settle();
     manager.stop();
     await settle();
-    expect(await fs.readFile(logPath, 'utf8')).toBe(
-      'before restart\nafter restart\n',
-    );
+    expect(await fs.readFile(logPath, 'utf8')).toBe('before restart\nafter restart\n');
   });
 
   it('survives a log file that cannot be written', async () => {

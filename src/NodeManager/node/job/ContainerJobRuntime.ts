@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import path from 'path';
 
 import { configs } from '../../configs/configs.js';
 import { NodeRepository } from '../../repository/NodeRepository.js';
@@ -15,18 +16,27 @@ import {
   SERVICE_LABEL,
 } from '@nosana/container-orchestrator';
 import {
+  isKnownVersion,
   JOB_RUNTIME_CONTAINER_PREFIX,
   JOB_RUNTIME_DATA_DIR,
+  JOB_RUNTIME_FILES,
   JOB_RUNTIME_GID,
   JOB_RUNTIME_HOST_DIR,
   JOB_RUNTIME_PORT,
   JOB_RUNTIME_UID,
+  readJson,
+  RESOURCE_CHANGES_VERSION,
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from '@nosana/job-runtime/host';
+import type {
+  ResourceCacheChanges,
+  ResourceCacheSnapshot,
+} from '@nosana/job-runtime/resources';
 import { getKit, nodeAddress } from '../../sdk/index.js';
 import { pkg } from '../../../static/index.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
+import { buildJobRuntimeEnv } from './buildJobRuntimeEnv.js';
 
 /** How long a job runtime's address is used before it is looked up again. */
 const JOB_RUNTIME_URL_TTL_MS = 5_000;
@@ -58,11 +68,6 @@ function sleep(ms: number): Promise<void> {
  * job's own containers.
  */
 export class ContainerJobRuntime implements JobRuntimeEnvironment {
-  /** The sidecar writes its cache changes into the node's own cache. */
-  readonly keepsCache = true;
-  /** A sidecar that exits before its result is started again. */
-  readonly restartsRuntime = true;
-  private readonly frpcImage = configs().frp.containerImage;
   private jobRuntimeVolumesSwept = false;
   private readonly jobRuntimeUrls = new Map<string, { url: string; at: number }>();
   constructor(
@@ -72,6 +77,31 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
     private resourceManager: ResourceManager,
   ) {
     applyLoggingProxyToClass(this);
+  }
+
+  /** The sidecar shares the node's cache: it starts from the node's records. */
+  public cacheSnapshot(): ResourceCacheSnapshot {
+    return this.resourceManager.jobCacheSnapshot();
+  }
+
+  /**
+   * Writes what the job's sidecar changed in the cache records back to the
+   * node's. Whole or not at all: changes of a version the node does not know
+   * are left out of the records rather than half applied.
+   */
+  public writeBackCache(hostDir: string, jobAddress: string): void {
+    const changes = readJson<ResourceCacheChanges>(
+      path.join(hostDir, JOB_RUNTIME_FILES.resources),
+    );
+    if (!changes) return;
+    if (!isKnownVersion(changes.version, RESOURCE_CHANGES_VERSION)) {
+      console.error(
+        `Ignoring the cache changes of job ${jobAddress}: version ` +
+          `${String(changes.version)}, this node reads up to ${RESOURCE_CHANGES_VERSION}`,
+      );
+      return;
+    }
+    this.resourceManager.applyJobCacheChanges(changes);
   }
 
   /**
@@ -145,25 +175,21 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
       networks: { NOSANA_GATEWAY: {} },
       aliases: [name],
       env: {
-        JOB_ADDRESS: jobAddress,
-        JOB_KIND: kind,
-        NODE_ADDRESS: node,
-        NOSANA_NETWORK: network,
-        ...(rpc ? { SOLANA_RPC: rpc } : {}),
+        ...buildJobRuntimeEnv({
+          jobAddress,
+          kind,
+          consoleOutput,
+          nodeAddress: node,
+          network,
+          rpc,
+          frp,
+          resourceManagerImage: this.resourceManager.volumes.resourceManagerImage,
+          nodeVersion: pkg.version,
+        }),
         CONTAINER_RUNTIME: this.containerOrchestration.name,
         DOCKER_SOCKET: socketDest,
         GPU: gpu,
         ...(teeRuntime ? { TEE_RUNTIME: teeRuntime } : {}),
-        FRP_SERVER_ADDR: frp.serverAddr,
-        FRP_SERVER_PORT: frp.serverPort.toString(),
-        FRP_SERVER_IMAGE: this.frpcImage,
-        RESOURCE_MANAGER_IMAGE: this.resourceManager.volumes.resourceManagerImage,
-        NOSANA_NODE_VERSION: pkg.version,
-        JOB_RUNTIME_PORT: JOB_RUNTIME_PORT.toString(),
-        // The entries carry their colours; the container has no terminal.
-        ...(consoleOutput === 'entries'
-          ? { JOB_RUNTIME_CONSOLE: 'entries', FORCE_COLOR: '1' }
-          : {}),
       },
       volumes: [
         {

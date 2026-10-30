@@ -2,78 +2,74 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
+import { isPidAlive } from './processes.js';
+import { describeError } from './util.js';
+
 /**
  * Candidate directories for the host-global lock registry, tried in order.
  * `/run` is the canonical runtime dir (cleared on reboot, so no lock survives a
  * host restart); the tmpdir fallback keeps unprivileged nodes working. All
  * co-tenant node processes must resolve the same directory for the registry to
- * be host-global — which holds when they run with equal privilege, the normal
+ * be host-global, which holds when they run with equal privilege, the normal
  * fleet setup (one launcher, N identical services).
  */
-const DEFAULT_LOCK_DIRS = [
-  '/run/nosana/vsock-cids',
-  path.join(os.tmpdir(), 'nosana-vsock-cids'),
-];
-
+const DEFAULT_LOCK_DIRS = ['/run/nosana/vsock-cids', path.join(os.tmpdir(), 'nosana-vsock-cids')];
+/** The lowest CID handed out: vsock reserves CIDs 0-2. */
+const DEFAULT_BASE_CID = 3;
 /** Upper bound on the CID scan so a pathological registry can't loop forever. */
 const MAX_CID_SCAN = 4096;
 
-/** Is a process with this PID alive? EPERM means "alive, just not ours". */
-export function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
+/** Where the registry keeps its locks and which CIDs it hands out. */
+export interface CidRegistryConfig {
+  /** The shared lock directory (default: the first writable of {@link DEFAULT_LOCK_DIRS}). */
+  dir?: string;
+  /** Lowest CID handed out (default 3). */
+  baseCid?: number;
 }
 
-export interface CidRegistryOptions {
-  /** Override the shared lock directory (tests, non-standard hosts). */
-  dir?: string;
-  /** Lowest CID handed out; CIDs 0–2 are reserved by vsock (default 3). */
-  baseCid?: number;
-  /** Liveness probe for recorded owner PIDs (injectable for tests). */
-  isPidAlive?: (pid: number) => boolean;
+/** How the registry probes the host; injectable for tests. */
+export interface CidRegistrySystem {
+  /** Is a lock's recorded owner pid alive? */
+  isPidAlive: (pid: number) => boolean;
 }
 
 /**
- * Host-global vsock guest-CID allocator. A guest CID — and the host vsock
- * port derived from it — is a *host*-scoped resource, but N co-tenant node
- * processes each boot VMs, so reservations live as lockfiles in a directory
- * every node process resolves identically, not in per-process memory.
+ * Host-global vsock guest-CID allocator. A guest CID, and the host vsock port
+ * derived from it, is a host-scoped resource, but N co-tenant node processes
+ * each boot VMs, so reservations live as lockfiles in a directory every node
+ * process resolves identically, not in per-process memory.
  *
- * A claim is a file named after the CID recording the owner PID, created
+ * A claim is a file named after the CID recording the owner pid, created
  * atomically (write-to-temp + link(2), which fails EEXIST when the CID is
- * taken). A lock whose recorded PID is dead is a crash leftover and is
+ * taken). A lock whose recorded pid is dead is a crash leftover and is
  * reclaimed in place; reclaim races are settled by an atomic rename. The
  * kernel stays the ultimate arbiter regardless: QEMU refuses a duplicate
  * guest-cid, which the hypervisor treats as a retriable allocation failure.
  */
 export class CidRegistry {
-  private readonly explicitDir?: string;
   private readonly baseCid: number;
-  private readonly alive: (pid: number) => boolean;
+  private readonly isPidAlive: (pid: number) => boolean;
   private readonly owned = new Set<number>();
-  private dirPromise?: Promise<string>;
+  private dir?: Promise<string>;
   private seq = 0;
 
-  constructor(opts: CidRegistryOptions = {}) {
-    this.explicitDir = opts.dir;
-    this.baseCid = opts.baseCid ?? 3;
-    this.alive = opts.isPidAlive ?? isPidAlive;
+  constructor(
+    private readonly config: CidRegistryConfig = {},
+    system: Partial<CidRegistrySystem> = {},
+  ) {
+    this.baseCid = config.baseCid ?? DEFAULT_BASE_CID;
+    this.isPidAlive = system.isPidAlive ?? isPidAlive;
   }
 
   /** Claim the lowest free CID, skipping any the caller has blacklisted. */
   async claim(skip?: (cid: number) => boolean): Promise<number> {
     const dir = await this.resolveDir();
-    for (let cid = this.baseCid; cid < this.baseCid + MAX_CID_SCAN; cid++) {
+    const endCid = this.baseCid + MAX_CID_SCAN;
+    for (let cid = this.baseCid; cid < endCid; cid++) {
       if (skip?.(cid)) continue;
       if (await this.tryClaim(dir, cid)) return cid;
     }
-    throw new Error(
-      `no free vsock guest CID in [${this.baseCid}, ${this.baseCid + MAX_CID_SCAN})`,
-    );
+    throw new Error(`no free vsock guest CID in [${this.baseCid}, ${endCid})`);
   }
 
   /**
@@ -85,7 +81,7 @@ export class CidRegistry {
   async transfer(cid: number, pid: number): Promise<void> {
     if (!this.owned.delete(cid)) return;
     const dir = await this.resolveDir();
-    const tmp = path.join(dir, `.claim-${process.pid}-${++this.seq}`);
+    const tmp = this.tempPath(dir, 'claim');
     await fs.writeFile(tmp, JSON.stringify({ pid }));
     await fs.rename(tmp, path.join(dir, String(cid)));
   }
@@ -97,65 +93,48 @@ export class CidRegistry {
    */
   async release(cid: number, owner?: number): Promise<void> {
     if (owner === undefined && !this.owned.delete(cid)) return;
-    const dir = await this.resolveDir();
-    const lockPath = path.join(dir, String(cid));
+    const lockPath = path.join(await this.resolveDir(), String(cid));
     // Only remove a lock that still records its owner: if another node
     // misjudged it dead and reclaimed the slot, it is no longer ours to free.
-    if ((await this.readOwner(lockPath)) === (owner ?? process.pid)) {
+    if ((await readOwner(lockPath)) === (owner ?? process.pid)) {
       await fs.unlink(lockPath).catch(() => undefined);
     }
   }
 
   private resolveDir(): Promise<string> {
-    return (this.dirPromise ??= (async () => {
-      const candidates = this.explicitDir ? [this.explicitDir] : DEFAULT_LOCK_DIRS;
-      for (const candidate of candidates) {
-        try {
-          await fs.mkdir(candidate, { recursive: true });
-          await fs.access(candidate, fs.constants.W_OK);
-          return candidate;
-        } catch {
-          continue;
-        }
-      }
-      throw new Error(
-        `no writable directory for the vsock CID registry (tried ${candidates.join(', ')})`,
-      );
-    })());
+    const candidates = this.config.dir ? [this.config.dir] : DEFAULT_LOCK_DIRS;
+    this.dir ??= firstWritableDir(candidates);
+    return this.dir;
   }
 
   private async tryClaim(dir: string, cid: number): Promise<boolean> {
     const lockPath = path.join(dir, String(cid));
-    if (await this.writeLock(dir, lockPath)) {
-      this.owned.add(cid);
-      return true;
-    }
+    const isClaimed =
+      (await this.writeLock(dir, lockPath)) || (await this.reclaimStale(dir, cid, lockPath));
+    if (isClaimed) this.owned.add(cid);
+    return isClaimed;
+  }
 
-    // Taken. Honour a live owner; a dead PID (or an unreadable file) is a
-    // crash leftover to reclaim.
-    const owner = await this.readOwner(lockPath);
-    if (owner !== undefined && this.alive(owner)) return false;
-
-    // Reclaim: atomically rename the stale lock aside — exactly one contender
-    // wins the rename — then re-verify it really is stale (a fresh claim could
-    // have replaced it since we read it) before taking the slot ourselves.
-    const aside = path.join(dir, `.stale-${cid}-${process.pid}-${++this.seq}`);
-    try {
-      await fs.rename(lockPath, aside);
-    } catch {
-      return false; // another contender got there first
-    }
-    const asideOwner = await this.readOwner(aside);
-    if (asideOwner !== undefined && this.alive(asideOwner)) {
+  /**
+   * Take over a taken CID whose owner is dead (or whose lock is unreadable): a
+   * crash leftover. The stale lock is renamed aside, which exactly one
+   * contender wins, then re-verified stale (a fresh claim could have replaced
+   * it since it was read) before the slot is taken.
+   */
+  private async reclaimStale(dir: string, cid: number, lockPath: string): Promise<boolean> {
+    if (this.isLiveOwner(await readOwner(lockPath))) return false;
+    const aside = this.tempPath(dir, `stale-${cid}`);
+    const isRenamed = await fs.rename(lockPath, aside).then(
+      () => true,
+      () => false, // another contender got there first
+    );
+    if (!isRenamed) return false;
+    if (this.isLiveOwner(await readOwner(aside))) {
       await fs.rename(aside, lockPath).catch(() => undefined);
       return false;
     }
     await fs.unlink(aside).catch(() => undefined);
-    if (await this.writeLock(dir, lockPath)) {
-      this.owned.add(cid);
-      return true;
-    }
-    return false;
+    return this.writeLock(dir, lockPath);
   }
 
   /**
@@ -164,25 +143,54 @@ export class CidRegistry {
    * ever sees a half-written (reclaimable-looking) lock.
    */
   private async writeLock(dir: string, lockPath: string): Promise<boolean> {
-    const tmp = path.join(dir, `.claim-${process.pid}-${++this.seq}`);
+    const tmp = this.tempPath(dir, 'claim');
     await fs.writeFile(tmp, JSON.stringify({ pid: process.pid }));
     try {
       await fs.link(tmp, lockPath);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      if (describeError(error).code === 'EEXIST') return false;
       throw error;
     } finally {
       await fs.unlink(tmp).catch(() => undefined);
     }
   }
 
-  private async readOwner(lockPath: string): Promise<number | undefined> {
-    try {
-      const parsed = JSON.parse(await fs.readFile(lockPath, 'utf8'));
-      return typeof parsed?.pid === 'number' ? parsed.pid : undefined;
-    } catch {
-      return undefined;
-    }
+  private isLiveOwner(pid: number | undefined): boolean {
+    return pid !== undefined && this.isPidAlive(pid);
+  }
+
+  /** A temp file name in the lock dir, unique to this process and call. */
+  private tempPath(dir: string, kind: string): string {
+    return path.join(dir, `.${kind}-${process.pid}-${++this.seq}`);
+  }
+}
+
+async function firstWritableDir(candidates: string[]): Promise<string> {
+  for (const candidate of candidates) {
+    if (await makeWritableDir(candidate)) return candidate;
+  }
+  throw new Error(
+    `no writable directory for the vsock CID registry (tried ${candidates.join(', ')})`,
+  );
+}
+
+async function makeWritableDir(dir: string): Promise<boolean> {
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.access(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The pid a lock records; undefined when it is missing or unreadable. */
+async function readOwner(lockPath: string): Promise<number | undefined> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(lockPath, 'utf8'));
+    return typeof parsed?.pid === 'number' ? parsed.pid : undefined;
+  } catch {
+    return undefined;
   }
 }

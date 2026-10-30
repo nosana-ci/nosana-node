@@ -73,7 +73,7 @@ describe('Benchmark', () => {
   });
 
   const run = () =>
-    new Benchmark('bench-1', definition(), h.kit, {} as any, {} as any, '/data').run();
+    new Benchmark('bench-1', definition(), h.kit, {} as any, '/data').run();
 
   it('runs the benchmark inline in a runtime, signed by the node, and submits its state', async () => {
     const state = { status: 'success', startTime: 1, endTime: 2, opStates: [] };

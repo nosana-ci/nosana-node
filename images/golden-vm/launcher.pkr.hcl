@@ -26,56 +26,24 @@ variable "resource_manager_image" {
   description = "resource-manager image pre-pulled for the layer cache (.env RESOURCE_MANAGER_IMAGE)."
 }
 
-source "qemu" "launcher" {
-  # Boot the cached base image instead of the Ubuntu cloud image. iso_checksum
-  # is "none" because the base is a local build artifact, not a pinned download.
-  iso_url      = var.base_image
-  iso_checksum = "none"
-  disk_image   = true
-  disk_size    = var.disk_size
-  format       = "qcow2"
-
-  accelerator = var.accelerator
-  cpus        = var.cpus
-  memory      = var.memory
-  headless    = true
-
-  # Re-seed the build user (idempotent — it already exists in the base). The same
-  # credential is the console login of the produced golden image.
-  cd_label = "cidata"
-  cd_content = {
-    "meta-data" = "instance-id: nosana-golden\nlocal-hostname: nosana-golden\n"
-    "user-data" = <<-EOF
-      #cloud-config
-      users:
-        - name: ${var.ssh_username}
-          groups: [sudo]
-          sudo: "ALL=(ALL) NOPASSWD:ALL"
-          shell: /bin/bash
-          lock_passwd: false
-      ssh_pwauth: true
-      chpasswd:
-        expire: false
-        users:
-          - name: ${var.ssh_username}
-            password: ${var.ssh_password}
-            type: text
-      EOF
-  }
-
-  communicator     = "ssh"
-  ssh_username     = var.ssh_username
-  ssh_password     = var.ssh_password
-  ssh_timeout      = "30m"
-  shutdown_command = "sudo shutdown -P now"
-
-  vm_name          = "nosana-golden-${var.image_version}.qcow2"
-  output_directory = "${var.output_directory}/${var.image_version}"
-}
-
 build {
-  name    = "launcher"
-  sources = ["source.qemu.launcher"]
+  name = "launcher"
+
+  source "source.qemu.nosana" {
+    # Boot the cached base image instead of the Ubuntu cloud image. iso_checksum
+    # is "none" because the base is a local build artifact, not a pinned download.
+    iso_url      = var.base_image
+    iso_checksum = "none"
+
+    # A new instance to cloud-init, so the build user is seeded again.
+    cd_content = {
+      "meta-data" = "instance-id: nosana-golden\nlocal-hostname: nosana-golden\n"
+      "user-data" = local.cloud_config
+    }
+
+    vm_name          = "nosana-golden-${var.image_version}.qcow2"
+    output_directory = "${var.output_directory}/${var.image_version}"
+  }
 
   # Everything in files/ lands in /tmp; 30-nosana-launcher.sh installs it.
   provisioner "file" {

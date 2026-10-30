@@ -78,9 +78,10 @@ nvidia runtime default, socat).
   boot, which only happens during a staggered rollout.
 - The runtime tag changes without any image work: `JOB_RUNTIME_IMAGE` bumps
   in `.env` as today, and the next VM pulls it at boot.
-- The work root (overlays, cache, CID registry) is `VM_WORK_ROOT`, default
-  `os.tmpdir()`; the node refuses a tmpfs work root (the fleet launcher's
-  preflight moves into the node).
+- The work root (overlays, image cache) is the node's data directory's `vms`
+  folder (`--config`, default `~/.nosana`); the node refuses a tmpfs work root
+  (the fleet launcher's preflight moves into the node). Each node keeps its own
+  copy of the golden image there.
 
 ## Process ownership: who holds QEMU while the node restarts
 
@@ -136,10 +137,13 @@ of `JobRuntimeSession`.
 
 - New `src/NodeManager/node/job/JobRuntimeEnvironment.ts`: the port
   `JobRuntimeEnvironment` = `start(job, dir, kind, console)`, `has(job)`,
-  `isOutdated(job)`, `wait(job)` → `{exitCode} | undefined`, `restart(job)`,
-  `remove(job)`, `url(job)`, `prepare()` (today's image pull),
-  `sweep(liveJob)` (today's `removeOrphanedJobContainers`), `keepsCache:
-  boolean` (whether `resources.json` is written back).
+  `isOutdated?(job)`, `wait(job, result)` → `{exitCode} | undefined`
+  (`result` resolves once the status carries the result), `restart?(job)`
+  (absent where a runtime is never restarted), `remove(job)`, `url(job)`,
+  `prepare()` (today's image pull), `sweep(liveJob)` (today's
+  `removeOrphanedJobContainers`), `cacheSnapshot()` and `writeBackCache(dir,
+  job)` (the node's records where the runtime shares the cache, none
+  otherwise).
 - `ContainerJobRuntime` = the `*JobRuntime*` methods moved out of
   `src/NodeManager/provider/Provider.ts` verbatim (plus
   `removeOrphanedJobRuntimeVolumes` and the `jobRuntimeUrl` cache). `Provider`
@@ -207,7 +211,8 @@ Port from VM-POC into a workspace package `@nosana/vm-orchestrator` (deps:
   registry's dead-owner takeover already covers the host-global lock.
 - Drop: `VmOrchestrator.ts`, `EngineControlClient.ts`, `AuthSigningServer.ts`,
   `VmReverseProxy.ts`, and all of `contracts` and `vm-service`.
-- Node side, same phase: `src/NodeManager/provider/vmHostConfig.ts` without
+- Node side, same phase: VM-POC's `vmHostConfig.ts` (now
+  `src/NodeManager/provider/vmHost/`) without
   the SEV detection, and the CLI options `--vm`, `--cores`, `--ram`, `--disk`,
   `--gpu-power-limit` on `start` and `run`.
 - Tests: port the `vm-orchestrator` specs and `vmHostConfig.spec.ts`,
@@ -220,8 +225,8 @@ Port from VM-POC into a workspace package `@nosana/vm-orchestrator` (deps:
 resolver:
 
 - `prepare()`: resolve `GOLDEN_VM_IMAGE`, then sweep the cache.
-- `start(job, dir, kind, console)`: `resolveVmSpec` from node capacity,
-  workdir `<VM_WORK_ROOT>/nosana-vm-<job>`, overlay, cloud-init seed from the
+- `start(job, dir, kind, console)`: the node's vCPUs and memory as the spec,
+  workdir `<data dir>/vms/nosana-vm-<job>`, overlay, cloud-init seed from the
   job dir's `seed.json` plus the env, allocate the host vsock port and the API
   hostfwd port, spawn the host `socat` for `host.sock`, boot, and store the
   `VmRecord` under the job in `NodeRepository` (new `vms` section of the
@@ -250,10 +255,11 @@ resolver:
 - `url(job)`: the API hostfwd port from the database record.
 - `sweep(liveJob)`: every `VmRecord` in the database but `liveJob`'s is
   destroyed (kill if alive, workdir removed, CID and GPU released, record
-  deleted); then any `nosana-vm-*` workdir under `VM_WORK_ROOT` with no record
+  deleted); then any `nosana-vm-*` workdir under the work root with no record
   and no live QEMU naming it is removed. Run from `Node.setup`, so the node
   that comes back after a crash reaps its own leftovers first.
-- `keepsCache: false`; the seed carries an empty resource snapshot.
+- `cacheSnapshot()` is empty and `writeBackCache` does nothing: the seed
+  carries no records, and none come back.
 - Tests: unit, with a fake `Hypervisor` and a fake status server over a unix
   socket; the session and job-handler specs run against both implementations.
 
@@ -326,7 +332,7 @@ The CC fleet runs `--cvm`, so it is not a target of this stage; rollout
 there comes with the confidential stage. This stage is validated on a
 VFIO-capable plain host (the box the June 2026 RTX 3070 passthrough ran on,
 or one node of the fleet taken out of `--cvm`, if Matthew wants). The
-launcher changes that do apply later: `VM_WORK_ROOT` replaces `TMPDIR`, and
+launcher changes that do apply later: `--config` on the RAID replaces `TMPDIR`, and
 the warm script goes (the node warms itself before the job loop).
 
 ## Decisions
