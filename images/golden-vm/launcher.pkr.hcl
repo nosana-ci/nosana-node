@@ -1,13 +1,10 @@
-# Stage 2 of the two-stage build: layer the Nosana launcher on top of the cached
-# BASE image (base.pkr.hcl). Boots the base qcow2 (var.base_image, set by
-# build.sh), drops in the systemd units and the launcher script, pre-pulls the
-# baseline images into the guest's docker, then de-identifies — producing the
-# final golden image. No Node.js and no repo in the image: the job runtime is
-# the nosana/job-runtime image, pulled at boot from the tag the node names.
+# Stage 2: the golden image. Boots the cached base (var.base_image), installs
+# files/ with scripts/30-nosana-launcher.sh, pre-pulls the baseline images, then
+# de-identifies with scripts/99-cleanup.sh.
 
-# Declared here, not in variables.pkr.hcl, so they stay out of the base cache
-# key (build.sh hashes variables.pkr.hcl). build.sh sets all three from the
-# repo's .env; the empty defaults only let the base build parse.
+# Declared here, not in variables.pkr.hcl, to stay out of the base cache key.
+# build.sh sets them from the repo's .env; the empty defaults let the base build
+# parse.
 variable "job_runtime_image" {
   type        = string
   default     = ""
@@ -30,8 +27,7 @@ build {
   name = "launcher"
 
   source "source.qemu.nosana" {
-    # Boot the cached base image instead of the Ubuntu cloud image. iso_checksum
-    # is "none" because the base is a local build artifact, not a pinned download.
+    # The base is a local build artifact, not a pinned download: no checksum.
     iso_url      = var.base_image
     iso_checksum = "none"
 
@@ -45,7 +41,7 @@ build {
     output_directory = "${var.output_directory}/${var.image_version}"
   }
 
-  # Everything in files/ lands in /tmp; 30-nosana-launcher.sh installs it.
+  # Lands in /tmp, where 30-nosana-launcher.sh installs it from.
   provisioner "file" {
     sources = [
       "files/nosana-host-bridge.service",
@@ -59,8 +55,6 @@ build {
     destination = "/tmp/"
   }
 
-  # The cheap launcher layer (units + baseline pulls), then de-identify/shrink
-  # for the final image.
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     environment_vars = [

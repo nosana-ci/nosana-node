@@ -2,10 +2,11 @@ import fs from 'fs/promises';
 import type net from 'net';
 import path from 'path';
 import { PassThrough } from 'stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { harness, qmpStub, spec, vmDirs } from './hypervisorHarness.js';
-import type { QemuHypervisorConfig, QemuHypervisorSystem } from '../QemuHypervisorConfig.js';
+import { gpuSpec, harness, qmpStub, spec, vmDirs } from './hypervisorHarness.js';
+import type { QemuHypervisorSystem } from '../QemuHypervisorConfig.js';
+import type { VmSpec } from '../VmSpec.js';
 
 describe('QemuHypervisor.boot', () => {
   it('creates an overlay and the seed ISO, spawns QEMU and the bridge detached, and returns its record', async () => {
@@ -154,23 +155,24 @@ describe('QemuHypervisor.boot', () => {
     await instance.destroy();
   });
 
-  it('passes through an available VFIO GPU and releases it on destroy', async () => {
+  it('passes through the spec’s VFIO GPU and releases it on destroy', async () => {
     const { host, bootOptions, hv } = await harness();
-    const hypervisor = hv({ vfioGpus: ['0000:01:00.0'] });
+    const hypervisor = hv();
+    const gpuVm = gpuSpec(['0000:01:00.0']);
 
-    const first = await hypervisor.boot(spec, bootOptions());
+    const first = await hypervisor.boot(gpuVm, bootOptions());
     expect(host.qemus()[0].args.join(' ')).toContain('vfio-pci,host=0000:01:00.0');
     expect(first.record.gpus).toEqual(['0000:01:00.0']);
 
     await first.destroy();
-    const second = await hypervisor.boot(spec, bootOptions());
+    const second = await hypervisor.boot(gpuVm, bootOptions());
     expect(second.record.gpus).toEqual(['0000:01:00.0']);
     await second.destroy();
   });
 
-  it('passes through ALL pooled VFIO GPUs to a GPU VM', async () => {
+  it('passes through every GPU the spec names', async () => {
     const { host, bootOptions, hv } = await harness();
-    const inst = await hv({ vfioGpus: ['0000:06:00.0', '0000:07:00.0'] }).boot(spec, bootOptions());
+    const inst = await hv().boot(gpuSpec(['0000:06:00.0', '0000:07:00.0']), bootOptions());
     const joined = host.qemus()[0].args.join(' ');
     expect(joined).toContain('vfio-pci,host=0000:06:00.0');
     expect(joined).toContain('vfio-pci,host=0000:07:00.0');
@@ -178,79 +180,93 @@ describe('QemuHypervisor.boot', () => {
     await inst.destroy();
   });
 
-  it('boots OVMF for a GPU VM only', async () => {
-    const { host, bootOptions, hv } = await harness({ uefiBios: '/usr/share/ovmf/OVMF.fd' });
-    const gpuVm = await hv({ vfioGpus: ['0000:01:00.0'] }).boot(spec, bootOptions());
-    const plainVm = await hv().boot(spec, bootOptions());
-    expect(host.qemus()[0].args.join(' ')).toContain('-bios /usr/share/ovmf/OVMF.fd');
-    expect(host.qemus()[1].args).not.toContain('-bios');
-    await gpuVm.destroy();
-    await plainVm.destroy();
+  it('boots GPU VMs side by side when their GPUs differ', async () => {
+    const { bootOptions, hv } = await harness();
+    const hypervisor = hv();
+    const a = await hypervisor.boot(gpuSpec(['0000:06:00.0']), bootOptions());
+    const b = await hypervisor.boot(gpuSpec(['0000:07:00.0']), bootOptions());
+    expect(b.record.gpus).toEqual(['0000:07:00.0']);
+    await a.destroy();
+    await b.destroy();
+  });
+
+  describe('UEFI firmware', () => {
+    it('is discovered once, and booted by a GPU VM only', async () => {
+      const discoverUefiBios = vi.fn(() => '/usr/share/ovmf/OVMF.fd');
+      const { host, bootOptions, hv } = await harness({}, { discoverUefiBios });
+      const hypervisor = hv();
+      const gpuVm = await hypervisor.boot(gpuSpec(['0000:01:00.0']), bootOptions());
+      const plainVm = await hypervisor.boot(spec, bootOptions());
+      expect(discoverUefiBios).toHaveBeenCalledTimes(1);
+      expect(host.qemus()[0].args.join(' ')).toContain('-bios /usr/share/ovmf/OVMF.fd');
+      expect(host.qemus()[1].args).not.toContain('-bios');
+      await gpuVm.destroy();
+      await plainVm.destroy();
+    });
+
+    it('leaves a GPU VM on the default firmware when none is found', async () => {
+      const { host, bootOptions, hv } = await harness();
+      const gpuVm = await hv().boot(gpuSpec(['0000:01:00.0']), bootOptions());
+      expect(host.qemus()[0].args).not.toContain('-bios');
+      await gpuVm.destroy();
+    });
   });
 
   describe('disk auto-sizing', () => {
-    async function bootWith(
-      config: Partial<QemuHypervisorConfig>,
-      system: Partial<QemuHypervisorSystem>,
-    ) {
-      const { runCalls, bootOptions, hv } = await harness(config, system);
-      const instance = await hv().boot(spec, bootOptions());
+    async function bootWith(system: Partial<QemuHypervisorSystem>, vmSpec: VmSpec = spec) {
+      const { runCalls, bootOptions, hv } = await harness({}, system);
+      const instance = await hv().boot(vmSpec, bootOptions());
       await instance.destroy();
       return runCalls.find(([, args]) => args[0] === 'resize')?.[1];
     }
+    const roomy = { freeSpace: async () => ({ freeMiB: 500_000, totalMiB: 1_000_000 }) };
 
-    it('grows the overlay to the auto-sized disk', async () => {
+    it('grows an unsized disk to the free space less the reserve', async () => {
       // total 1,000,000 MiB: the 10% reserve (100,000) beats the 10 GiB floor.
-      const resize = await bootWith(
-        {},
-        { freeSpace: async () => ({ freeMiB: 500_000, totalMiB: 1_000_000 }) },
-      );
+      const resize = await bootWith(roomy);
       expect(resize).toEqual(['resize', expect.stringMatching(/overlay\.qcow2$/), '400000M']);
     });
 
     it('leaves the overlay at base size when nothing is free to claim', async () => {
-      const resize = await bootWith(
-        {},
-        { freeSpace: async () => ({ freeMiB: 5_000, totalMiB: 1_000_000 }) },
-      );
+      const resize = await bootWith({
+        freeSpace: async () => ({ freeMiB: 5_000, totalMiB: 1_000_000 }),
+      });
       expect(resize).toBeUndefined();
     });
 
-    it('sizes the disk to the node budget', async () => {
-      const resize = await bootWith(
-        { diskCapacityMiB: 100_000 },
-        { freeSpace: async () => ({ freeMiB: 500_000, totalMiB: 1_000_000 }) },
-      );
+    it('sizes the disk to the spec’s diskMiB', async () => {
+      const resize = await bootWith(roomy, { ...spec, diskMiB: 100_000 });
       expect(resize?.[2]).toBe('100000M');
     });
 
+    it('caps the spec’s diskMiB at the space free', async () => {
+      const resize = await bootWith(roomy, { ...spec, diskMiB: 800_000 });
+      expect(resize?.[2]).toBe('500000M');
+    });
+
     it('boots on at base size when an auto-resize fails (qemu-img refuses shrink)', async () => {
-      const resize = bootWith(
-        {},
-        {
-          freeSpace: async () => ({ freeMiB: 500_000, totalMiB: 1_000_000 }),
-          run: async (_command, args) => {
-            if (args[0] === 'resize') throw new Error('Use the --shrink option');
-          },
+      const resize = bootWith({
+        ...roomy,
+        run: async (_command, args) => {
+          if (args[0] === 'resize') throw new Error('Use the --shrink option');
         },
-      );
+      });
       await expect(resize).resolves.toBeUndefined();
     });
   });
 
   describe('NUMA pinning', () => {
-    async function pinBoot(config: Partial<QemuHypervisorConfig>) {
-      const { host, bootOptions, hv } = await harness(config);
-      const instance = await hv().boot(spec, bootOptions());
+    async function pinBoot(vmSpec: VmSpec, readPciNumaNode: (bdf: string) => number | undefined) {
+      const { host, bootOptions, hv } = await harness({}, { readPciNumaNode });
+      const instance = await hv().boot(vmSpec, bootOptions());
       await instance.destroy();
       return host.qemus()[0];
     }
 
-    it('pins cores+memory to the passed-through GPU’s NUMA node via numactl', async () => {
-      const qemu = await pinBoot({
-        vfioGpus: ['0000:01:00.0'],
-        gpuNumaByBdf: { '0000:01:00.0': 1 },
-      });
+    it('reads the first GPU’s NUMA node at boot and pins cores+memory there via numactl', async () => {
+      const readPciNumaNode = vi.fn((bdf: string) => (bdf === '0000:01:00.0' ? 1 : 0));
+      const qemu = await pinBoot(gpuSpec(['0000:01:00.0', '0000:81:00.0']), readPciNumaNode);
+      expect(readPciNumaNode).toHaveBeenCalledWith('0000:01:00.0');
       expect(qemu.command).toBe('numactl');
       expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=1', '--membind=1']);
       expect(qemu.args[2]).toContain('qemu-system'); // the wrapped qemu binary
@@ -258,24 +274,16 @@ describe('QemuHypervisor.boot', () => {
       expect(qemu.options.detached).toBe(true);
     });
 
-    it('an explicit numaNode overrides the GPU’s node', async () => {
-      const qemu = await pinBoot({
-        vfioGpus: ['0000:01:00.0'],
-        gpuNumaByBdf: { '0000:01:00.0': 1 },
-        numaNode: 0,
-      });
-      expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=0', '--membind=0']);
-    });
-
-    it('does not pin when there is no GPU node and no explicit node', async () => {
-      const qemu = await pinBoot({});
+    it('does not pin when the GPU has no NUMA node (single-node host)', async () => {
+      const qemu = await pinBoot(gpuSpec(['0000:01:00.0']), () => undefined);
       expect(qemu.command).toContain('qemu-system');
     });
 
-    it('pins a GPU-less VM when an explicit numaNode is set', async () => {
-      const qemu = await pinBoot({ numaNode: 1 });
-      expect(qemu.command).toBe('numactl');
-      expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=1', '--membind=1']);
+    it('does not pin, nor read NUMA, for a VM without GPUs', async () => {
+      const readPciNumaNode = vi.fn(() => 1);
+      const qemu = await pinBoot(spec, readPciNumaNode);
+      expect(qemu.command).toContain('qemu-system');
+      expect(readPciNumaNode).not.toHaveBeenCalled();
     });
   });
 });

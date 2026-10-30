@@ -1,3 +1,5 @@
-/** How a `--vm` node runs its VMs on this host: read once at start (see readVmHostConfig). */
-export { readVmHostConfig } from './readVmHostConfig.js';
-export type { VmHostConfig, VmNodeOptions } from './VmHostConfig.js';
+/** How a `--vm` node runs its VMs on this host: read once at start. */
+export { readVmSpec } from './readVmSpec.js';
+export type { VmNodeOptions } from './VmNodeOptions.js';
+export { hasPciAddress } from './gpus.js';
+export { makeVmWorkRoot } from './workRoot.js';

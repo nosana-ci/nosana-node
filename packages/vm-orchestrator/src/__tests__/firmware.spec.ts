@@ -1,16 +1,14 @@
-import fs from 'fs';
+import fs from 'fs/promises';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 
 import { discoverUefiBios } from '../firmware.js';
-import { useTmpDirs } from './fixtures.js';
-
-const tmpDir = useTmpDirs();
+import { tempRoot } from './hypervisorHarness.js';
 
 describe('discoverUefiBios', () => {
-  it('returns the first candidate that exists on disk', () => {
-    const present = path.join(tmpDir('nos-vmhost-'), 'OVMF.fd');
-    fs.writeFileSync(present, '');
+  it('returns the first candidate that exists on disk', async () => {
+    const present = path.join(await tempRoot('ovmf-'), 'OVMF.fd');
+    await fs.writeFile(present, '');
     expect(discoverUefiBios(['/nope/OVMF.fd', present])).toBe(present);
   });
 

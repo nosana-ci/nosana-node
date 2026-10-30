@@ -26,18 +26,19 @@ import type { VmSpec } from './VmSpec.js';
 import { hostVsockPort, spawnBridge } from './vsockBridge.js';
 import { makeWorkDir, type WorkDirPaths } from './workDirs.js';
 
-/** What a boot attempt runs on: the hypervisor's config, host and CID registry. */
+/** What a boot attempt runs on: the hypervisor's config, host, CID registry and firmware. */
 export interface BootContext {
   config: ResolvedQemuHypervisorConfig;
   system: QemuHypervisorSystem;
   cids: CidRegistry;
+  /** The OVMF firmware a GPU VM boots; undefined: the default firmware. */
+  biosPath?: string;
 }
 
-/** One boot attempt's inputs: the VM, and the GPUs and CID reserved for it. */
+/** One boot attempt's inputs: the VM (its GPUs reserved for it) and the CID claimed for it. */
 export interface BootRequest {
   spec: VmSpec;
   options: BootOptions;
-  gpus: string[];
   cid: number;
 }
 
@@ -56,7 +57,6 @@ interface SpawnedProcesses {
 /** What QEMU is given besides the VM spec. */
 interface QemuDevices {
   apiHostPort: number;
-  gpus: string[];
   cid: number;
 }
 
@@ -69,17 +69,17 @@ type BootLog = BootOptions['log'];
  */
 export async function bootAttempt(context: BootContext, request: BootRequest): Promise<BootedVm> {
   const { config, system, cids } = context;
-  const { spec, options, gpus, cid } = request;
-  const { imagePath, hostSocket, cloudInit, log } = options;
+  const { spec, options, cid } = request;
+  const { hostSocket, cloudInit, log } = options;
   const hostPort = hostVsockPort(cid);
   const paths = await makeWorkDir(config.workRoot);
   const spawned: SpawnedProcesses = {};
   try {
-    await createDisk(context, imagePath, paths.overlay, log);
+    await createDisk(context, request, paths.overlay);
     await writeSeedIso(system.run, paths, { ...cloudInit, hostVsockPort: hostPort }, log);
     log?.('Starting QEMU');
     const apiHostPort = await system.allocatePort();
-    const qemu = spawnQemu(context, spec, paths, { apiHostPort, gpus, cid }, log);
+    const qemu = spawnQemu(context, spec, paths, { apiHostPort, cid }, log);
     spawned.qemu = qemu;
     const qemuEarlyExit = watchForEarlyExit(qemu, paths.qemuLog);
     const bridge = startBridge(system, paths, hostPort, hostSocket, log);
@@ -91,6 +91,7 @@ export async function bootAttempt(context: BootContext, request: BootRequest): P
     // long as this node process.
     await cids.transfer(cid, qemu.pid);
     const { workdir } = paths;
+    const { gpus } = spec;
     const record = { workdir, qemuPid: qemu.pid, bridgePid, cid, apiHostPort, hostSocket, gpus };
     return { ...connection, record, qemu };
   } catch (error) {
@@ -101,13 +102,13 @@ export async function bootAttempt(context: BootContext, request: BootRequest): P
 
 async function createDisk(
   context: BootContext,
-  imagePath: string,
+  request: BootRequest,
   overlay: string,
-  log: BootLog,
 ): Promise<void> {
+  const { imagePath, log } = request.options;
   log?.('Creating disk overlay');
   await createOverlay(context.system.run, imagePath, overlay);
-  await growDisk(context, overlay, log);
+  await growDisk(context, request, overlay);
 }
 
 /**
@@ -126,9 +127,15 @@ async function createOverlay(run: RunLike, imagePath: string, overlay: string): 
 }
 
 /** Grow the overlay to the auto-sized disk (see resolveAutoDiskMiB). */
-async function growDisk(context: BootContext, overlay: string, log: BootLog): Promise<void> {
+async function growDisk(
+  context: BootContext,
+  request: BootRequest,
+  overlay: string,
+): Promise<void> {
   const { config, system } = context;
-  const diskMiB = await resolveAutoDiskMiB(system.freeSpace, config.workRoot, config);
+  const { spec, options } = request;
+  const { log } = options;
+  const diskMiB = await resolveAutoDiskMiB(system.freeSpace, config.workRoot, spec.diskMiB);
   if (!diskMiB) return;
   try {
     await system.run(QEMU_IMG_BINARY, ['resize', overlay, `${diskMiB}M`]);
@@ -162,7 +169,7 @@ async function writeSeedIso(
   ]);
 }
 
-/** Spawn QEMU detached, wrapped in numactl when a NUMA node is in play. */
+/** Spawn QEMU detached, wrapped in numactl when its first GPU is on a NUMA node. */
 function spawnQemu(
   context: BootContext,
   spec: VmSpec,
@@ -170,19 +177,18 @@ function spawnQemu(
   devices: QemuDevices,
   log: BootLog,
 ): ChildProcess {
-  const { config, system } = context;
-  const { apiHostPort, gpus, cid } = devices;
+  const { config, system, biosPath } = context;
+  const { apiHostPort, cid } = devices;
   const args = buildQemuArgs(spec, paths, {
     accel: config.accel,
     apiHostPort,
-    vfioDevices: gpus,
     guestCid: cid,
-    biosPath: config.uefiBios,
+    biosPath,
   });
   // The full argv, so a boot that "succeeds" but behaves wrong (only some
   // passed-through GPUs initialise) can be diagnosed against the exact command.
   log?.(`QEMU args: ${args.join(' ')}`);
-  const numaNode = pickNumaNode(config, gpus);
+  const numaNode = readGpuNumaNode(system, spec.gpus);
   if (numaNode === undefined) return spawnDetached(system.spawn, QEMU_BINARY, args, paths.qemuLog);
   log?.(`Pinning to NUMA node ${numaNode}`);
   const pinned = [`--cpunodebind=${numaNode}`, `--membind=${numaNode}`, QEMU_BINARY, ...args];
@@ -190,14 +196,13 @@ function spawnQemu(
 }
 
 /**
- * The NUMA node to pin a VM's cores and memory to: an explicit `numaNode`
- * wins, else its GPU's node, so passthrough is NUMA-local on multi-socket
- * hosts. numactl execs QEMU, so the pid is QEMU's either way.
+ * The NUMA node to pin a VM's cores and memory to: its first GPU's, so passthrough is
+ * NUMA-local on multi-socket hosts; none without GPUs or on a single-node host. numactl execs
+ * QEMU, so the pid is QEMU's either way.
  */
-function pickNumaNode(config: ResolvedQemuHypervisorConfig, gpus: string[]): number | undefined {
-  if (config.numaNode !== undefined) return config.numaNode;
+function readGpuNumaNode(system: QemuHypervisorSystem, gpus: string[]): number | undefined {
   const [gpu] = gpus;
-  return gpu ? config.gpuNumaByBdf[gpu] : undefined;
+  return gpu === undefined ? undefined : system.readPciNumaNode(gpu);
 }
 
 /**

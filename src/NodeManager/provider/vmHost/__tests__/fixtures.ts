@@ -5,16 +5,10 @@ import { afterEach, beforeEach } from 'vitest';
 
 /** Every `VM_*` variable a `--vm` node reads (see readVmHostEnv). */
 const VM_HOST_ENV = [
-  'VM_VFIO_GPUS',
   'VM_HOST_RESERVE_CPUS',
   'VM_HOST_RESERVE_MEMORY',
-  'VM_HOST_RESERVE_DISK',
   'VM_NODE_CPUS',
   'VM_NODE_MEMORY',
-  'VM_NODE_DISK',
-  'VM_NUMA_NODE',
-  'VM_GPU_POWER_LIMIT',
-  'VM_WORK_ROOT',
 ] as const;
 
 /** Unsets the `VM_*` variables before each test, and puts them back after it. */

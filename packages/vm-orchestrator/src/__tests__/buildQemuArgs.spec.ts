@@ -5,6 +5,7 @@ import { buildQemuArgs, type QemuPaths } from '../buildQemuArgs.js';
 const spec: VmSpec = {
   vcpus: 2,
   memoryMiB: 2048,
+  gpus: [],
 };
 
 const paths: QemuPaths = {
@@ -82,10 +83,8 @@ describe('buildQemuArgs', () => {
     );
   });
 
-  it('passes through GPUs via iommufd + a pcie-root-port per device', () => {
-    const args = buildQemuArgs(spec, paths, {
-      vfioDevices: ['0000:01:00.0', '0000:02:00.0'],
-    });
+  it('passes through the spec’s GPUs via iommufd + a pcie-root-port per device', () => {
+    const args = buildQemuArgs({ ...spec, gpus: ['0000:01:00.0', '0000:02:00.0'] }, paths);
     const joined = args.join(' ');
     // one shared iommufd backend object...
     expect(flagValues(args, '-object')).toContain('iommufd,id=iommufd0');
@@ -106,8 +105,7 @@ describe('buildQemuArgs', () => {
   });
 
   it('boots OVMF on a GPU VM (SeaBIOS cannot place large GPU BARs)', () => {
-    const withGpu = buildQemuArgs(spec, paths, {
-      vfioDevices: ['0000:01:00.0'],
+    const withGpu = buildQemuArgs({ ...spec, gpus: ['0000:01:00.0'] }, paths, {
       biosPath: '/usr/share/ovmf/OVMF.fd',
     }).join(' ');
     expect(withGpu).toContain('-bios /usr/share/ovmf/OVMF.fd');

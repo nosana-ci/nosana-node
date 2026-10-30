@@ -68,6 +68,7 @@ export async function runJob(
       containerOrchestration,
       repository,
       resourceManager,
+      dataDir: store.dir,
     });
 
     const logger = new ConsoleLogger(false);

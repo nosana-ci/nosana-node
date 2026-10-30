@@ -2,14 +2,14 @@ import fs from 'fs/promises';
 import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { harness, qmpStub, serialStub, spec, vmDirs } from './hypervisorHarness.js';
+import { gpuSpec, harness, qmpStub, serialStub, spec, vmDirs } from './hypervisorHarness.js';
 import { VmNotRunningError } from '../Hypervisor.js';
-import type { QemuHypervisorConfig } from '../QemuHypervisorConfig.js';
+import type { VmSpec } from '../VmSpec.js';
 
 /** Boot a VM through one hypervisor (the node before its restart). */
-async function booted(config: Partial<QemuHypervisorConfig> = {}) {
-  const h = await harness(config);
-  const instance = await h.hv().boot(spec, h.bootOptions());
+async function booted(vmSpec: VmSpec = spec) {
+  const h = await harness();
+  const instance = await h.hv().boot(vmSpec, h.bootOptions());
   return { ...h, record: instance.record };
 }
 
@@ -91,13 +91,12 @@ describe('QemuHypervisor.attach', () => {
   });
 
   it('destroys an attached VM: kills it, waits for it to go, frees GPU, CID and work dir', async () => {
-    const { host, record, cidLockDir, workRoot, bootOptions, hv } = await booted({
-      vfioGpus: ['0000:06:00.0'],
-    });
+    const gpuVm = gpuSpec(['0000:06:00.0']);
+    const { host, record, cidLockDir, workRoot, bootOptions, hv } = await booted(gpuVm);
     const hypervisor = hv();
     const instance = await hypervisor.attach(record);
     // The attaching process holds the VM's GPU like its own.
-    await expect(hypervisor.boot(spec, bootOptions())).rejects.toThrow(
+    await expect(hypervisor.boot(gpuVm, bootOptions())).rejects.toThrow(
       /still held by a previous VM/,
     );
 
@@ -108,7 +107,7 @@ describe('QemuHypervisor.attach', () => {
     expect(await fs.readdir(cidLockDir)).toEqual([]);
     expect(await vmDirs(workRoot)).toEqual([]);
 
-    const next = await hypervisor.boot(spec, bootOptions());
+    const next = await hypervisor.boot(gpuVm, bootOptions());
     expect(next.record.gpus).toEqual(['0000:06:00.0']);
     await next.destroy();
   });

@@ -1,3 +1,5 @@
+# Sets the memory budget of nosana-containers.slice at every boot, from the VM's
+# RAM (/usr/local/sbin/nosana-container-memory).
 [Unit]
 Description=Cap the memory all Docker containers share (before dockerd starts)
 Before=docker.service
@@ -9,4 +11,5 @@ RemainAfterExit=yes
 ExecStart=/usr/local/sbin/nosana-container-memory
 
 [Install]
+# Wanted by docker.service too, so the cap is set whenever dockerd starts.
 WantedBy=multi-user.target docker.service

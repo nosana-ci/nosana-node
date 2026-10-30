@@ -1,72 +1,81 @@
 #!/usr/bin/env bash
-# Build the Nosana golden VM image with Packer, in two cached stages:
+# Build the Nosana golden VM image with Packer, in two stages:
+#   1. base (base.pkr.hcl): Ubuntu, docker, NVIDIA, socat. Slow; cached under
+#      output/base/<hash>/ by a hash of the files that define it.
+#   2. launcher (launcher.pkr.hcl): the units, the launcher and the baseline image
+#      pulls on that base. Runs every time; output/<image_version>/nosana-golden-<image_version>.qcow2.
 #
-#   stage 1 (base):     Ubuntu + docker + NVIDIA + socat — expensive, stable.
-#                       Cached by a content hash of the base scripts/config; only
-#                       rebuilt when those change (or FORCE_BASE=1).
-#   stage 2 (launcher): the launcher units + the baseline image pulls on the
-#                       cached base — cheap. Skips docker + the NVIDIA build.
-#
-#   ./build.sh                              # defaults (GPU image, kvm)
-#   ./build.sh -var install_nvidia=false    # CPU-only (also changes the base)
-#   ./build.sh -var image_version=<v>       # output/<v>/nosana-golden-<v>.qcow2
-#   FORCE_BASE=1 ./build.sh                 # rebuild the base even on a cache hit
-#
-# The baseline images pre-pulled into the guest (the job runtime, frpc,
-# resource-manager) default to the repo's .env JOB_RUNTIME_IMAGE,
-# FRP_SERVER_IMAGE and RESOURCE_MANAGER_IMAGE; -var job_runtime_image=... (and
-# frp_image, resource_manager_image) override them. They only seed the layer
-# cache: a VM runs the runtime tag the node names at boot.
-#
-# Requires: packer, qemu-system-x86_64, and (for accelerator=kvm) /dev/kvm.
-#
-# NOTE on the base cache key: it is a content hash of the base scripts + pkr
-# config files — and that includes the PINNED base image identity
-# (source_image_url + the literal source_image_checksum sha256 in
-# variables.pkr.hcl), so re-pinning the base image busts the base cache and no
-# `current/`-style moving upstream can pair with a stale cached base. Overriding a
-# base-affecting var on the CLI (install_nvidia, nvidia_driver_branch, source
-# image) is NOT reflected in the hash — set those in variables.pkr.hcl, or use
-# FORCE_BASE=1, to avoid a stale base cache hit.
+# Usage: ./build.sh [packer -var args...]   e.g. -var install_nvidia=false,
+#        -var image_version=<v>, -var job_runtime_image=<tag>
+# Env: FORCE_BASE=1 rebuilds the base on a cache hit.
+# Reads JOB_RUNTIME_IMAGE, FRP_SERVER_IMAGE and RESOURCE_MANAGER_IMAGE from the
+# repo's .env as the baseline images (a -var overrides them).
+# Requires packer, qemu-system-x86_64 and, for accelerator=kvm, /dev/kvm.
 set -euo pipefail
 
-here="$(cd "$(dirname "$0")" && pwd)"
-repo_root="$(cd "$here/../.." && pwd)"
-cd "$here"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# What the base cache key hashes. variables.pkr.hcl carries the pinned source
+# image, so re-pinning it rebuilds the base; a base var overridden on the command
+# line is not hashed (use FORCE_BASE=1).
+BASE_FILES=(
+  scripts/00-base.sh scripts/10-docker.sh scripts/20-nvidia.sh
+  base.pkr.hcl source.pkr.hcl variables.pkr.hcl
+)
 
 # A value from the repo's .env, its surrounding quotes dropped.
 env_value() {
-  sed -n "s/^$1=//p" "$repo_root/.env" | tail -n 1 | sed 's/^"\(.*\)"$/\1/'
+  sed -n "s/^$1=//p" "$REPO_ROOT/.env" | tail -n 1 | sed 's/^"\(.*\)"$/\1/'
 }
-image_args=(
-  -var "job_runtime_image=$(env_value JOB_RUNTIME_IMAGE)"
-  -var "frp_image=$(env_value FRP_SERVER_IMAGE)"
-  -var "resource_manager_image=$(env_value RESOURCE_MANAGER_IMAGE)"
-)
 
-echo "==> packer init"
-packer init .
+# Sets IMAGE_ARGS to the packer -var args of the baseline images in .env.
+read_baseline_images() {
+  IMAGE_ARGS=(
+    -var "job_runtime_image=$(env_value JOB_RUNTIME_IMAGE)"
+    -var "frp_image=$(env_value FRP_SERVER_IMAGE)"
+    -var "resource_manager_image=$(env_value RESOURCE_MANAGER_IMAGE)"
+  )
+}
 
-# --- stage 1: base (cached) ------------------------------------------------
-# Cache key = hash of the files that define the base — the base scripts, base.pkr.hcl,
-# source.pkr.hcl (the build VM) and variables.pkr.hcl (which carries the pinned
-# source_image_url + literal source_image_checksum digest). Change any of them —
-# including re-pinning the base image — and the base rebuilds; otherwise an
-# existing base artifact is reused as-is.
-base_hash="$(cat scripts/00-base.sh scripts/10-docker.sh scripts/20-nvidia.sh \
-                 base.pkr.hcl source.pkr.hcl variables.pkr.hcl | shasum -a 256 | cut -c1-12)"
-base_img="${here}/output/base/${base_hash}/nosana-base-${base_hash}.qcow2"
+hash_base() {
+  cat "${BASE_FILES[@]}" | shasum -a 256 | cut -c1-12
+}
 
-if [ -f "$base_img" ] && [ "${FORCE_BASE:-0}" != "1" ]; then
-  echo "==> base cache HIT (${base_hash}) — skipping stage 1 (docker + nvidia)"
-else
+base_image_path() {
+  echo "${SCRIPT_DIR}/output/base/$1/nosana-base-$1.qcow2"
+}
+
+# Stage 1, skipped when the base for this hash is already built.
+build_base() {
+  local base_hash="$1"
+  shift
+  if [ -f "$(base_image_path "$base_hash")" ] && [ "${FORCE_BASE:-0}" != "1" ]; then
+    echo "==> base cache HIT (${base_hash}) — skipping stage 1 (docker + nvidia)"
+    return 0
+  fi
   echo "==> base cache MISS (${base_hash}) — building base (docker + nvidia)…"
-  rm -rf "${here}/output/base/${base_hash}"
+  rm -rf "${SCRIPT_DIR}/output/base/${base_hash}"
   packer build -only=base.qemu.nosana -var "base_version=${base_hash}" "$@" .
-fi
+}
 
-# --- stage 2: launcher (on the base) ---------------------------------------
-# The .env images come first so a -var in "$@" overrides them.
-echo "==> building golden image (launcher layer) from base ${base_hash}"
-packer build -force -only=launcher.qemu.nosana -var "base_image=${base_img}" \
-  "${image_args[@]}" "$@" .
+# Stage 2. The .env images come first so a -var in "$@" overrides them.
+build_launcher() {
+  local base_hash="$1"
+  shift
+  echo "==> building golden image (launcher layer) from base ${base_hash}"
+  packer build -force -only=launcher.qemu.nosana -var "base_image=$(base_image_path "$base_hash")" \
+    "${IMAGE_ARGS[@]}" "$@" .
+}
+
+main() {
+  local base_hash
+  cd "$SCRIPT_DIR"
+  read_baseline_images
+  echo "==> packer init"
+  packer init .
+  base_hash="$(hash_base)"
+  build_base "$base_hash" "$@"
+  build_launcher "$base_hash" "$@"
+}
+
+main "$@"

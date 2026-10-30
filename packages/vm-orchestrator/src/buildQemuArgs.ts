@@ -27,8 +27,6 @@ export interface QemuOptions {
   accel?: string;
   /** Host port forwarded to the job runtime's API ({@link JOB_RUNTIME_GUEST_PORT}). */
   apiHostPort?: number;
-  /** Host PCI addresses to attach as VFIO passthrough devices (GPUs). */
-  vfioDevices?: string[];
   /** Guest CID of a virtio-vsock device, the guest's `host.sock` channel; none when omitted. */
   guestCid?: number;
   /** OVMF/UEFI firmware, booted only when GPUs are passed through (see firmwareArgs). */
@@ -36,20 +34,20 @@ export interface QemuOptions {
 }
 
 /**
- * The `qemu-system-x86_64` argument vector for a {@link VmSpec}. Pure, so the
- * whole QEMU command surface is unit-testable; the hypervisor picks the binary
- * and the GPUs, and applies NUMA pinning at spawn.
+ * The `qemu-system-x86_64` argument vector for a {@link VmSpec}, its GPUs attached as VFIO
+ * passthrough devices. Pure, so the whole QEMU command surface is unit-testable; the
+ * hypervisor picks the binary and applies NUMA pinning at spawn.
  */
 export function buildQemuArgs(spec: VmSpec, paths: QemuPaths, opts: QemuOptions = {}): string[] {
-  const { accel = DEFAULT_ACCEL, apiHostPort, vfioDevices = [], guestCid, biosPath } = opts;
+  const { accel = DEFAULT_ACCEL, apiHostPort, guestCid, biosPath } = opts;
   return [
     ...machineArgs(spec, accel),
-    ...firmwareArgs(biosPath, vfioDevices),
+    ...firmwareArgs(biosPath, spec.gpus),
     ...diskArgs(paths),
     ...networkArgs(apiHostPort),
     ...consoleArgs(paths),
     ...vsockArgs(guestCid),
-    ...vfioArgs(vfioDevices),
+    ...vfioArgs(spec.gpus),
   ];
 }
 
@@ -81,8 +79,8 @@ function machineArgs(spec: VmSpec, accel: string): string[] {
  * 64-bit MMIO window to fit them all. A VM without GPUs keeps the default
  * firmware, so a BIOS-only image boots as before.
  */
-function firmwareArgs(biosPath: string | undefined, vfioDevices: string[]): string[] {
-  if (!biosPath || vfioDevices.length === 0) return [];
+function firmwareArgs(biosPath: string | undefined, gpus: string[]): string[] {
+  if (!biosPath || gpus.length === 0) return [];
   return ['-bios', biosPath];
 }
 
@@ -146,12 +144,12 @@ function vsockArgs(guestCid: number | undefined): string[] {
  * explicit size placed the BARs where the guest driver couldn't bring the GPUs
  * up (verified against raw QEMU).
  */
-function vfioArgs(vfioDevices: string[]): string[] {
-  if (vfioDevices.length === 0) return [];
+function vfioArgs(gpus: string[]): string[] {
+  if (gpus.length === 0) return [];
   return [
     '-object',
     'iommufd,id=iommufd0',
-    ...vfioDevices.flatMap((bdf, i) => [
+    ...gpus.flatMap((bdf, i) => [
       '-device',
       `pcie-root-port,id=pcie.gpu${i},bus=pcie.0,chassis=${i + 1}`,
       '-device',

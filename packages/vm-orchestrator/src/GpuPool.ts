@@ -11,26 +11,22 @@
 export const QEMU_REAP_TIMEOUT_MS = 120_000;
 
 /**
- * The VFIO GPUs this process passes through to its VMs (`--gpu` /
- * `VM_VFIO_GPUS`). A VM gets all of them, so one VM at a time holds the pool.
+ * The VFIO GPUs this process's VMs hold, so a boot never passes through a GPU a previous VM
+ * has yet to let go of.
  */
 export class GpuPool {
   private readonly inUse = new Set<string>();
 
-  constructor(private readonly gpus: string[]) {}
-
   /**
-   * Reserve every GPU for the next VM ([] when there are none). Throws while a
-   * previous VM, booted or attached, still holds any of them: its QEMU has not
-   * been reaped yet (see {@link QEMU_REAP_TIMEOUT_MS}).
+   * Reserve GPUs for the next VM. Throws while a previous VM, booted or attached, still holds
+   * any of them: its QEMU has not been reaped yet (see {@link QEMU_REAP_TIMEOUT_MS}).
    */
-  reserveAll(): string[] {
-    const held = this.gpus.filter((gpu) => this.inUse.has(gpu));
+  reserve(gpus: string[]): void {
+    const held = gpus.filter((gpu) => this.inUse.has(gpu));
     if (held.length > 0) {
       throw new Error(`GPU ${held.join(',')} is still held by a previous VM`);
     }
-    this.hold(this.gpus);
-    return [...this.gpus];
+    this.hold(gpus);
   }
 
   /** Mark GPUs held, as by a VM this process attached to. */

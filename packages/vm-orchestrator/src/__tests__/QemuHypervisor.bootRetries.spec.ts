@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   delayed,
   failWith,
+  gpuSpec,
   harness,
   logFd,
   never,
@@ -129,10 +130,10 @@ describe('QemuHypervisor.boot retries and cleanup', () => {
       }
     };
     const logs: string[] = [];
-    const instance = await hv(
-      { vfioGpus: ['0000:06:00.0'], gpuBusyRetryDelayMs: 1 },
-      slowConnect,
-    ).boot(spec, bootOptions({ log: (m) => logs.push(m) }));
+    const instance = await hv({ gpuBusyRetryDelayMs: 1 }, slowConnect).boot(
+      gpuSpec(['0000:06:00.0']),
+      bootOptions({ log: (m) => logs.push(m) }),
+    );
 
     expect(host.qemus()).toHaveLength(3);
     const retries = logs.filter((m) => m.includes('still held by a previous VM'));
@@ -156,10 +157,10 @@ describe('QemuHypervisor.boot retries and cleanup', () => {
       }
     };
     await expect(
-      hv(
-        { vfioGpus: ['0000:06:00.0'], gpuBusyRetryDelayMs: 1 },
-        { connectQmp: never(), connectSerial: never() },
-      ).boot(spec, bootOptions()),
+      hv({ gpuBusyRetryDelayMs: 1 }, { connectQmp: never(), connectSerial: never() }).boot(
+        gpuSpec(['0000:06:00.0']),
+        bootOptions(),
+      ),
     ).rejects.toThrow(/error bind device fd=61 to iommufd=60: Invalid argument/);
     expect(await fs.readdir(cidLockDir)).toEqual([]);
     expect(await vmDirs(workRoot)).toEqual([]);
@@ -171,19 +172,20 @@ describe('QemuHypervisor.boot retries and cleanup', () => {
       // A dying QEMU: SIGKILL lands, but it is reaped only later.
       if (command.includes('qemu-system')) host.makeStubborn(child.pid);
     };
-    const hypervisor = hv({ vfioGpus: ['0000:06:00.0'] });
-    const first = await hypervisor.boot(spec, bootOptions());
+    const gpuVm = gpuSpec(['0000:06:00.0']);
+    const hypervisor = hv();
+    const first = await hypervisor.boot(gpuVm, bootOptions());
     const destroying = first.destroy();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(host.killPid).toHaveBeenCalledWith(first.record.qemuPid, 'SIGKILL');
-    await expect(hypervisor.boot(spec, bootOptions())).rejects.toThrow(
+    await expect(hypervisor.boot(gpuVm, bootOptions())).rejects.toThrow(
       /still held by a previous VM/,
     );
 
     host.exit(first.record.qemuPid, null, 'SIGKILL');
     await destroying;
-    const second = await hypervisor.boot(spec, bootOptions());
+    const second = await hypervisor.boot(gpuVm, bootOptions());
     const destroyingSecond = second.destroy();
     host.exit(second.record.qemuPid, null, 'SIGKILL');
     await destroyingSecond;

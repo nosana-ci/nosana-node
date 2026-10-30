@@ -49,15 +49,17 @@ interface RetryState {
 export class QemuHypervisor implements Hypervisor {
   private readonly config: ResolvedQemuHypervisorConfig;
   private readonly system: QemuHypervisorSystem;
-  private readonly gpus: GpuPool;
+  private readonly gpus = new GpuPool();
   private readonly cids: CidRegistry;
+  /** The OVMF firmware a GPU VM boots; undefined: the default firmware. */
+  private readonly biosPath: string | undefined;
   /** CIDs the kernel reported taken despite a free lock: skipped while this process lives. */
   private readonly badCids = new Set<number>();
 
   constructor(config: QemuHypervisorConfig, system: Partial<QemuHypervisorSystem> = {}) {
     this.config = resolveQemuHypervisorConfig(config);
     this.system = resolveQemuHypervisorSystem(system);
-    this.gpus = new GpuPool(this.config.vfioGpus);
+    this.biosPath = this.system.discoverUefiBios();
     this.cids = new CidRegistry(
       { dir: this.config.cidLockDir },
       { isPidAlive: this.system.isPidAlive },
@@ -67,11 +69,11 @@ export class QemuHypervisor implements Hypervisor {
   async boot(spec: VmSpec, opts: BootOptions): Promise<VmInstance> {
     // The GPUs are reserved first so a boot fails fast, before any IO, while a
     // previous VM still holds them.
-    const gpus = this.gpus.reserveAll();
+    this.gpus.reserve(spec.gpus);
     try {
-      return await this.bootWithRetries(spec, opts, gpus);
+      return await this.bootWithRetries(spec, opts);
     } catch (error) {
-      this.gpus.release(gpus);
+      this.gpus.release(spec.gpus);
       throw error;
     }
   }
@@ -132,20 +134,16 @@ export class QemuHypervisor implements Hypervisor {
    * co-tenant nodes' VMs never collide on a guest CID, nor (the host port
    * being base + CID) on a bridge.
    */
-  private async bootWithRetries(
-    spec: VmSpec,
-    options: BootOptions,
-    gpus: string[],
-  ): Promise<VmInstance> {
+  private async bootWithRetries(spec: VmSpec, options: BootOptions): Promise<VmInstance> {
     const retries: RetryState = { attempt: 1, gpuBusyRetries: 0, firstAttemptAt: Date.now() };
     for (; ; retries.attempt++) {
       const cid = await this.cids.claim((candidate) => this.badCids.has(candidate));
       try {
-        const vm = await bootAttempt(this.bootContext(), { spec, options, gpus, cid });
+        const vm = await bootAttempt(this.bootContext(), { spec, options, cid });
         return this.instance(vm.record, vm, vm.qemu);
       } catch (error) {
         await this.cids.release(cid);
-        if (!(await this.shouldRetry(error, cid, gpus, retries, options))) throw error;
+        if (!(await this.shouldRetry(error, cid, spec.gpus, retries, options))) throw error;
       }
     }
   }
@@ -190,7 +188,7 @@ export class QemuHypervisor implements Hypervisor {
   }
 
   private bootContext(): BootContext {
-    return { config: this.config, system: this.system, cids: this.cids };
+    return { config: this.config, system: this.system, cids: this.cids, biosPath: this.biosPath };
   }
 
   /** The record's bridge pid while it lives, else a re-spawned bridge's (undefined: it failed). */

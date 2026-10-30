@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 
-import { detectHostGpus, readPciNumaNode, resolveGpuPassthrough, type HostGpu } from '../gpus.js';
+import { detectHostGpus, hasPciAddress, resolveGpuSelection } from '../gpus.js';
 import { useTmpDirs } from './fixtures.js';
 
 const tmpDir = useTmpDirs();
@@ -14,12 +14,11 @@ interface FakePciDevice {
   vendor?: string;
   /** PCI class; defaults to a VGA controller (0x030000). */
   cls?: string;
-  numa?: number;
   /** Whether the device is bound to vfio-pci. */
   isVfioBound?: boolean;
 }
 
-/** Build a fake PCI sysfs tree with full control of vendor/class/numa/driver. */
+/** Build a fake PCI sysfs tree with full control of vendor/class/driver. */
 function pciSysfs(devices: FakePciDevice[]): string {
   const root = tmpDir('nos-sysfs-');
   const driverDir = path.join(root, 'drivers', 'vfio-pci');
@@ -29,9 +28,6 @@ function pciSysfs(devices: FakePciDevice[]): string {
     fs.mkdirSync(devDir, { recursive: true });
     fs.writeFileSync(path.join(devDir, 'vendor'), `${device.vendor ?? '0x10de'}\n`);
     fs.writeFileSync(path.join(devDir, 'class'), `${device.cls ?? '0x030000'}\n`);
-    if (device.numa !== undefined) {
-      fs.writeFileSync(path.join(devDir, 'numa_node'), `${device.numa}\n`);
-    }
     if (device.isVfioBound) fs.writeFileSync(path.join(driverDir, device.bdf), '');
   }
   return root;
@@ -43,25 +39,25 @@ describe('detectHostGpus', () => {
     // sort; we honour its index, and normalise the BDF to sysfs form.
     const nvidiaSmi = () => '1, 00000000:81:00.0\n0, 00000000:07:00.0\n';
     const root = pciSysfs([
-      { bdf: '0000:07:00.0', numa: 0, isVfioBound: true },
-      { bdf: '0000:81:00.0', numa: 1, isVfioBound: true },
+      { bdf: '0000:07:00.0', isVfioBound: true },
+      { bdf: '0000:81:00.0', isVfioBound: true },
     ]);
     expect(detectHostGpus({ root, nvidiaSmi })).toEqual([
-      { index: 0, bdf: '0000:07:00.0', numaNode: 0, isVfioBound: true },
-      { index: 1, bdf: '0000:81:00.0', numaNode: 1, isVfioBound: true },
+      { index: 0, bdf: '0000:07:00.0', isVfioBound: true },
+      { index: 1, bdf: '0000:81:00.0', isVfioBound: true },
     ]);
   });
 
   it('falls back to a PCI-bus-order scan when nvidia-smi is unavailable', () => {
     const root = pciSysfs([
-      { bdf: '0000:81:00.0', numa: 1, isVfioBound: true }, // out of order on purpose
-      { bdf: '0000:07:00.0', numa: 0, isVfioBound: true },
-      { bdf: '0000:08:00.0', numa: 0, isVfioBound: false },
+      { bdf: '0000:81:00.0', isVfioBound: true }, // out of order on purpose
+      { bdf: '0000:07:00.0', isVfioBound: true },
+      { bdf: '0000:08:00.0', isVfioBound: false },
     ]);
     expect(detectHostGpus({ root, nvidiaSmi: () => undefined })).toEqual([
-      { index: 0, bdf: '0000:07:00.0', numaNode: 0, isVfioBound: true },
-      { index: 1, bdf: '0000:08:00.0', numaNode: 0, isVfioBound: false },
-      { index: 2, bdf: '0000:81:00.0', numaNode: 1, isVfioBound: true },
+      { index: 0, bdf: '0000:07:00.0', isVfioBound: true },
+      { index: 1, bdf: '0000:08:00.0', isVfioBound: false },
+      { index: 2, bdf: '0000:81:00.0', isVfioBound: true },
     ]);
   });
 
@@ -81,55 +77,89 @@ describe('detectHostGpus', () => {
   });
 });
 
-describe('resolveGpuPassthrough', () => {
-  const gpus: HostGpu[] = [
-    { index: 0, bdf: '0000:07:00.0', numaNode: 0, isVfioBound: true },
-    { index: 1, bdf: '0000:08:00.0', numaNode: 0, isVfioBound: false },
-    { index: 2, bdf: '0000:81:00.0', numaNode: 1, isVfioBound: true },
-  ];
+describe('resolveGpuSelection', () => {
+  /** Three GPUs in PCI-bus order (no nvidia-smi): 0 and 2 on vfio-pci, 1 not. */
+  function hostSysfs(): string {
+    return pciSysfs([
+      { bdf: '0000:07:00.0', isVfioBound: true },
+      { bdf: '0000:08:00.0', isVfioBound: false },
+      { bdf: '0000:81:00.0', isVfioBound: true },
+    ]);
+  }
+  const resolve = (gpuSelection: string | undefined) =>
+    resolveGpuSelection(gpuSelection, { root: hostSysfs(), nvidiaSmi: () => undefined });
 
   it("'all' returns every vfio-bound GPU", () => {
-    expect(resolveGpuPassthrough('all', gpus)).toEqual(['0000:07:00.0', '0000:81:00.0']);
+    expect(resolve('all')).toEqual(['0000:07:00.0', '0000:81:00.0']);
   });
 
   it('undefined (default) behaves like all', () => {
-    expect(resolveGpuPassthrough(undefined, gpus)).toEqual(['0000:07:00.0', '0000:81:00.0']);
+    expect(resolve(undefined)).toEqual(['0000:07:00.0', '0000:81:00.0']);
   });
 
-  it('resolves an NVIDIA index list to vfio BDFs', () => {
-    expect(resolveGpuPassthrough('2,0', gpus)).toEqual(['0000:81:00.0', '0000:07:00.0']);
+  it("'all' finds the vfio-bound GPUs where nvidia-smi lists only the host's own", () => {
+    // nvidia-smi sees only the GPU left on its driver.
+    const nvidiaSmi = () => '0, 00000000:08:00.0\n';
+
+    expect(resolveGpuSelection('all', { root: hostSysfs(), nvidiaSmi })).toEqual([
+      '0000:07:00.0',
+      '0000:81:00.0',
+    ]);
   });
 
-  it('skips an index that is not bound to vfio-pci', () => {
-    expect(resolveGpuPassthrough('1', gpus)).toEqual([]);
+  it("'all' leaves out a vfio-bound device that is not an NVIDIA GPU", () => {
+    const root = pciSysfs([
+      { bdf: '0000:07:00.0', isVfioBound: true },
+      { bdf: '0000:07:00.1', cls: '0x040300', isVfioBound: true }, // its HDMI audio
+      { bdf: '0000:09:00.0', vendor: '0x8086', isVfioBound: true }, // a NIC
+    ]);
+
+    expect(resolveGpuSelection('all', { root, nvidiaSmi: () => undefined })).toEqual([
+      '0000:07:00.0',
+    ]);
   });
 
-  it('skips an out-of-range index', () => {
-    expect(resolveGpuPassthrough('0,9', gpus)).toEqual(['0000:07:00.0']);
+  it('resolves NVIDIA indices to their GPUs’ BDFs, in the order given', () => {
+    expect(resolve('2,0')).toEqual(['0000:81:00.0', '0000:07:00.0']);
+  });
+
+  it('resolves an index by nvidia-smi’s mapping where the driver answers', () => {
+    const root = hostSysfs();
+    const nvidiaSmi = () => '0, 00000000:81:00.0\n1, 00000000:07:00.0\n';
+    expect(resolveGpuSelection('1', { root, nvidiaSmi })).toEqual(['0000:07:00.0']);
+  });
+
+  it('takes a PCI address in sysfs form as is', () => {
+    expect(resolve('0000:81:00.0')).toEqual(['0000:81:00.0']);
+  });
+
+  it('normalises a PCI address in nvidia-smi’s 8-digit-domain form', () => {
+    expect(resolve('00000000:81:00.0, 0')).toEqual(['0000:81:00.0', '0000:07:00.0']);
+  });
+
+  it('refuses an index with no GPU, naming it', () => {
+    expect(() => resolve('0,9')).toThrow('--gpu 9 names no GPU on this host');
+  });
+
+  it('refuses an index whose GPU is not bound to vfio-pci, naming it', () => {
+    expect(() => resolve('1')).toThrow(
+      '--gpu 1: GPU 0000:08:00.0 is not bound to vfio-pci; bind it to vfio-pci to pass it to a VM',
+    );
+  });
+
+  it('refuses a PCI address not bound to vfio-pci, naming it', () => {
+    expect(() => resolve('0000:08:00.0')).toThrow(
+      '--gpu 0000:08:00.0: GPU 0000:08:00.0 is not bound to vfio-pci',
+    );
   });
 });
 
-describe('readPciNumaNode', () => {
-  /** A sysfs tree with one device whose numa_node reads `numa`. */
-  function deviceWithNuma(bdf: string, numa: string): string {
-    const root = tmpDir('nos-sysfs-');
-    const devDir = path.join(root, 'devices', bdf);
-    fs.mkdirSync(devDir, { recursive: true });
-    fs.writeFileSync(path.join(devDir, 'numa_node'), `${numa}\n`);
-    return root;
-  }
-
-  it('reads the device NUMA node from sysfs', () => {
-    const root = deviceWithNuma('0000:07:00.0', '1');
-    expect(readPciNumaNode('0000:07:00.0', root)).toBe(1);
-  });
-
-  it('treats -1 (no NUMA / single node) as undefined', () => {
-    const root = deviceWithNuma('0000:07:00.0', '-1');
-    expect(readPciNumaNode('0000:07:00.0', root)).toBeUndefined();
-  });
-
-  it('returns undefined when the device has no numa_node file', () => {
-    expect(readPciNumaNode('0000:07:00.0', tmpDir('nos-sysfs-'))).toBeUndefined();
+describe('hasPciAddress', () => {
+  it('tells a selection naming a PCI address from indices and all', () => {
+    expect(hasPciAddress('0,0000:81:00.0')).toBe(true);
+    expect(hasPciAddress('00000000:81:00.0')).toBe(true);
+    expect(hasPciAddress('0,1')).toBe(false);
+    expect(hasPciAddress('all')).toBe(false);
+    expect(hasPciAddress(undefined)).toBe(false);
   });
 });

@@ -1,20 +1,19 @@
+# Makes the NVIDIA container runtime Docker's default, so job containers that ask
+# for a GPU get the driver and nvidia-smi injected. The base build only registers
+# the runtime; setting the default here, at boot, keeps it in the cheap launcher
+# stage.
 [Unit]
 Description=Set the NVIDIA container runtime as Docker's default (before dockerd starts)
-# `nvidia-ctk runtime configure` edits /etc/docker/daemon.json, which dockerd only
-# reads at startup — so this must complete BEFORE docker.service starts. The base
-# layer registers the nvidia runtime but leaves runc as default; making nvidia the
-# default is what actually gets the driver + nvidia-smi injected into the node's
-# `--gpus`/DeviceRequests job containers. Done here (launcher layer, at boot)
-# rather than in the cached base build so it ships in the cheap stage-2 rebuild.
+# nvidia-ctk edits /etc/docker/daemon.json, which dockerd reads only at startup.
 Before=docker.service
 After=local-fs.target
-# No-op on a non-GPU image (toolkit absent) instead of failing the boot.
+# No-op on a CPU-only image (no toolkit) instead of failing the boot.
 ConditionPathExists=/usr/bin/nvidia-ctk
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Idempotent — safe to re-run on every boot.
+# Idempotent: safe on every boot.
 ExecStart=/usr/bin/nvidia-ctk runtime configure --runtime=docker --set-as-default
 
 [Install]

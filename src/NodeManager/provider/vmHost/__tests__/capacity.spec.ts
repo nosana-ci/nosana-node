@@ -1,8 +1,8 @@
 import os from 'os';
 import { describe, expect, it } from 'vitest';
 
-import { detectVmCapacity, readDiskBudget } from '../capacity.js';
-import type { VmNodeOptions } from '../VmHostConfig.js';
+import { detectVmCapacity } from '../capacity.js';
+import type { VmNodeOptions } from '../VmNodeOptions.js';
 import { readVmHostEnv } from '../vmHostEnv.js';
 
 /** The node's capacity with these CLI limits and `VM_*` variables. */
@@ -63,23 +63,5 @@ describe('detectVmCapacity', () => {
       vcpus: 6,
       memoryMiB: 32 * 1024,
     });
-  });
-});
-
-describe('readDiskBudget', () => {
-  it('parses the disk reserve and node disk budget as MiB sizes', () => {
-    const env = readVmHostEnv({ VM_HOST_RESERVE_DISK: '20G', VM_NODE_DISK: '500G' });
-    expect(readDiskBudget({}, env)).toEqual({ diskReserveMiB: 20480, diskCapacityMiB: 512000 });
-  });
-
-  it('leaves disk reserve/budget undefined when unset (hypervisor defaults apply)', () => {
-    const budget = readDiskBudget({}, readVmHostEnv({}));
-    expect(budget.diskReserveMiB).toBeUndefined();
-    expect(budget.diskCapacityMiB).toBeUndefined();
-  });
-
-  it('takes --disk (GiB) over VM_NODE_DISK', () => {
-    const env = readVmHostEnv({ VM_NODE_DISK: '500G' });
-    expect(readDiskBudget({ disk: 800 }, env).diskCapacityMiB).toBe(800 * 1024);
   });
 });

@@ -4,16 +4,17 @@ import path from 'path';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import {
   createVmImageResolver,
-  NUMA_TOOL,
   QemuHypervisor,
-  VM_HOST_TOOLS,
+  requiredHostTools,
   VM_IMAGE_CACHE_DIR,
+  type VmSpec,
 } from '@nosana/vm-orchestrator';
 
 import { configs, type configType } from '../../configs/configs.js';
 import {
-  readVmHostConfig,
-  type VmHostConfig,
+  hasPciAddress,
+  makeVmWorkRoot,
+  readVmSpec,
   type VmNodeOptions,
 } from '../../provider/vmHost/index.js';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
@@ -28,6 +29,8 @@ import { VmJobRuntime } from './VmJobRuntime.js';
 export interface JobRuntimeEnvironmentOptions extends VmNodeOptions {
   /** Run each job's runtime in a VM (`--vm`), not a container beside the node. */
   vm?: boolean;
+  /** Power cap in watts the guest applies to each GPU (`--gpu-power-limit`). */
+  gpuPowerLimit?: number;
 }
 
 /** What a `--vm` node checks of its host; injectable for tests. */
@@ -38,8 +41,10 @@ export interface VmHostSystem {
   exists: (file: string) => boolean;
   /** Whether an executable of that name is on PATH. */
   isOnPath: (binary: string) => boolean;
-  /** Reads how the node runs its VMs on this host. */
-  readVmHostConfig: typeof readVmHostConfig;
+  /** Reads the VM every job boots from the node's limits and the host. */
+  readVmSpec: typeof readVmSpec;
+  /** Makes the VMs' work root under the node's data directory, refused on a tmpfs. */
+  makeVmWorkRoot: (dataDir: string) => string;
 }
 
 /** What either environment runs its jobs' runtimes with. */
@@ -50,6 +55,8 @@ export interface JobRuntimeEnvironmentDeps {
   repository: NodeRepository;
   /** The node's image and resource cache. */
   resourceManager: ResourceManager;
+  /** The node's data directory (`--config`); a `--vm` node's VMs live under it. */
+  dataDir: string;
   /** Overrides of what a `--vm` node checks of its host. */
   system?: Partial<VmHostSystem>;
 }
@@ -66,6 +73,8 @@ export function selectJobRuntimeEnvironment(
 ): JobRuntimeEnvironment {
   const { containerOrchestration, repository, resourceManager } = deps;
   if (!options.vm) {
+    // The container runtime selects GPUs by index.
+    if (hasPciAddress(options.gpu)) throw new Error('PCI addresses in --gpu need --vm');
     return new ContainerJobRuntime(containerOrchestration, repository, resourceManager);
   }
 
@@ -73,7 +82,8 @@ export function selectJobRuntimeEnvironment(
     platform: process.platform,
     exists: fs.existsSync,
     isOnPath,
-    readVmHostConfig,
+    readVmSpec,
+    makeVmWorkRoot,
     ...deps.system,
   };
   assertCanRunKvm(system);
@@ -81,8 +91,10 @@ export function selectJobRuntimeEnvironment(
   if (!settings.vm.image) {
     throw new Error('--vm needs GOLDEN_VM_IMAGE in .env: the golden image each job’s VM boots');
   }
-  const host = system.readVmHostConfig(options);
-  assertVmToolsOnPath(host, system);
+  const spec = system.readVmSpec(options);
+  assertVmToolsOnPath(spec, system);
+  const workRoot = system.makeVmWorkRoot(deps.dataDir);
+  const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
   return createVmJobRuntime(host, settings, deps);
 }
 
@@ -109,33 +121,41 @@ function assertCanRunKvm({ platform, exists }: VmHostSystem): void {
   }
 }
 
-/** QEMU's tools, and numactl when a VM is pinned to a NUMA node (by VM_NUMA_NODE or its GPU's). */
-function assertVmToolsOnPath(host: VmHostConfig, system: VmHostSystem): void {
-  const isPinned = host.numaNode !== undefined || Object.keys(host.vfioGpuNuma).length > 0;
-  const tools = [...VM_HOST_TOOLS, ...(isPinned ? [NUMA_TOOL] : [])];
-  const missing = tools.filter((tool) => !system.isOnPath(tool));
+/** The host binaries a VM of `spec` needs (see requiredHostTools). */
+function assertVmToolsOnPath(spec: VmSpec, system: VmHostSystem): void {
+  const missing = requiredHostTools(spec).filter((tool) => !system.isOnPath(tool));
   if (missing.length > 0) {
     throw new Error(`--vm needs ${missing.join(', ')} on PATH`);
   }
 }
 
+/** What a `--vm` node runs its VMs with, read once at start. */
+interface VmNodeHost {
+  /** The VM every job boots. */
+  spec: VmSpec;
+  /** Where the VMs' work dirs and the image cache live. */
+  workRoot: string;
+  /** Power cap in watts the guest applies to each GPU. */
+  gpuPowerLimitWatts?: number;
+}
+
 function createVmJobRuntime(
-  host: VmHostConfig,
+  { spec, workRoot, gpuPowerLimitWatts }: VmNodeHost,
   settings: configType,
   { repository, resourceManager }: JobRuntimeEnvironmentDeps,
 ): VmJobRuntime {
   const { vm, jobRuntime, frp, network } = settings;
-  const cacheDir = path.join(host.workRoot, VM_IMAGE_CACHE_DIR);
-  const hypervisor = createHypervisor(host);
+  const cacheDir = path.join(workRoot, VM_IMAGE_CACHE_DIR);
+  const hypervisor = new QemuHypervisor({ workRoot });
   const rpc = getKit().config.solana.rpcEndpoint;
 
   return new VmJobRuntime(
     {
       image: vm.image,
       cacheDir,
-      workRoot: host.workRoot,
-      capacity: host.resources,
-      gpuPowerLimitWatts: host.gpuPowerLimitWatts,
+      workRoot,
+      spec,
+      gpuPowerLimitWatts,
       runtimeImage: jobRuntime.containerImage,
       nodeAddress: nodeAddress(),
       network,
@@ -150,16 +170,4 @@ function createVmJobRuntime(
     },
     { hypervisor, repository, resolveImage: createVmImageResolver({ cacheDir }) },
   );
-}
-
-function createHypervisor(host: VmHostConfig): QemuHypervisor {
-  return new QemuHypervisor({
-    workRoot: host.workRoot,
-    vfioGpus: host.vfioGpus,
-    uefiBios: host.uefiBios,
-    diskReserveMiB: host.diskReserveMiB,
-    diskCapacityMiB: host.diskCapacityMiB,
-    gpuNumaByBdf: host.vfioGpuNuma,
-    numaNode: host.numaNode,
-  });
 }

@@ -1,9 +1,5 @@
-# Stage 1 of the two-stage build: the BASE image — Ubuntu + docker + the NVIDIA
-# driver/toolkit + socat, i.e. everything EXPENSIVE and STABLE, but NOT the
-# Nosana launcher. build.sh caches this by a content hash of the base scripts +
-# config and only rebuilds it when those change; the launcher stage
-# (launcher.pkr.hcl) boots this artifact and layers the cheap launcher on top —
-# so a launcher-only change skips docker + the NVIDIA build.
+# Stage 1: the base image. Ubuntu, docker, the NVIDIA driver and toolkit, socat:
+# the slow, stable part, which build.sh caches (README, "Two-stage build").
 build {
   name = "base"
 
@@ -16,14 +12,14 @@ build {
       "user-data" = local.cloud_config
     }
 
-    # Output is keyed by the base content hash (build.sh passes base_version), so
-    # distinct base configs cache side by side and never collide on the dir.
+    # Keyed by the base hash (build.sh passes base_version), so cached bases
+    # coexist.
     vm_name          = "nosana-base-${var.base_version}.qcow2"
     output_directory = "${var.output_directory}/base/${var.base_version}"
   }
 
-  # The expensive, stable layer only — NO launcher. `sudo env {{ .Vars }}` injects
-  # the vars as root (plain `sudo -E` is refused by Ubuntu's env_reset policy).
+  # `sudo env {{ .Vars }}` passes the vars to root: Ubuntu's env_reset refuses
+  # `sudo -E`.
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     environment_vars = [

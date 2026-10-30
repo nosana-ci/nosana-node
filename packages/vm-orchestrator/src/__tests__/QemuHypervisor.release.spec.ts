@@ -2,12 +2,11 @@ import fs from 'fs/promises';
 import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { harness, spec, vmDirs } from './hypervisorHarness.js';
-import type { QemuHypervisorConfig } from '../QemuHypervisorConfig.js';
+import { gpuSpec, harness, spec, vmDirs } from './hypervisorHarness.js';
 
 /** A VM booted by the node before its restart, whose QEMU has since gone. */
-async function dead(config: Partial<QemuHypervisorConfig> = {}) {
-  const h = await harness(config);
+async function dead() {
+  const h = await harness();
   const instance = await h.hv().boot(spec, h.bootOptions());
   const { record } = instance;
   h.host.exit(record.qemuPid, null, 'SIGKILL');
@@ -64,17 +63,18 @@ describe('QemuHypervisor.release', () => {
   });
 
   it('frees the GPUs the VM held in this process’s pool', async () => {
-    const { host, cidLockDir, bootOptions, hv } = await harness({ vfioGpus: ['0000:06:00.0'] });
+    const { host, cidLockDir, bootOptions, hv } = await harness();
+    const gpuVm = gpuSpec(['0000:06:00.0']);
     const hypervisor = hv();
-    const first = await hypervisor.boot(spec, bootOptions());
+    const first = await hypervisor.boot(gpuVm, bootOptions());
     host.exit(first.record.qemuPid, null, 'SIGKILL');
-    await expect(hypervisor.boot(spec, bootOptions())).rejects.toThrow(
+    await expect(hypervisor.boot(gpuVm, bootOptions())).rejects.toThrow(
       /still held by a previous VM/,
     );
 
     await hypervisor.release(first.record);
 
-    const next = await hypervisor.boot(spec, bootOptions());
+    const next = await hypervisor.boot(gpuVm, bootOptions());
     expect(next.record.gpus).toEqual(['0000:06:00.0']);
     await next.destroy();
     expect(await fs.readdir(cidLockDir)).toEqual([]);

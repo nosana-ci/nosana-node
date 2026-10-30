@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
-import { createVmImageResolver, QemuHypervisor } from '@nosana/vm-orchestrator';
+import {
+  createVmImageResolver,
+  QemuHypervisor,
+  requiredHostTools,
+  type VmSpec,
+} from '@nosana/vm-orchestrator';
 
 import { pkg } from '../../../../static/index.js';
-import type { VmHostConfig } from '../../../provider/vmHost/index.js';
 import type { NodeRepository } from '../../../repository/NodeRepository.js';
 import type { ResourceManager } from '../../resource/resourceManager.js';
 import { ContainerJobRuntime } from '../ContainerJobRuntime.js';
@@ -33,12 +37,13 @@ vi.mock('../../../sdk/index.js', () => ({
 
 vi.mock('../ContainerJobRuntime.js', () => ({ ContainerJobRuntime: vi.fn() }));
 vi.mock('../VmJobRuntime.js', () => ({ VmJobRuntime: vi.fn() }));
+const QEMU_TOOLS = ['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage'];
+
 vi.mock('@nosana/vm-orchestrator', () => ({
   QemuHypervisor: vi.fn(),
   createVmImageResolver: vi.fn(() => 'resolver'),
   VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
-  VM_HOST_TOOLS: ['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage'],
-  NUMA_TOOL: 'numactl',
+  requiredHostTools: vi.fn(),
 }));
 
 describe('selectJobRuntimeEnvironment', () => {
@@ -48,31 +53,28 @@ describe('selectJobRuntimeEnvironment', () => {
     resourceManager: {
       volumes: { resourceManagerImage: 'resource-manager:1' },
     } as unknown as ResourceManager,
+    dataDir: '/mnt/md1/nosana',
   };
-  let host: VmHostConfig;
+  const spec: VmSpec = {
+    vcpus: 16,
+    memoryMiB: 59392,
+    gpus: ['0000:07:00.0'],
+    diskMiB: 819200,
+  };
   let system: VmHostSystem;
   let onPath: Set<string>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     goldenImage = 'https://images.example.com/golden-20261027.qcow2';
-    host = {
-      vfioGpus: ['0000:07:00.0'],
-      uefiBios: '/usr/share/ovmf/OVMF.fd',
-      workRoot: '/mnt/md1/vm',
-      resources: { vcpus: 16, memoryMiB: 59392 },
-      diskReserveMiB: 10240,
-      diskCapacityMiB: 819200,
-      vfioGpuNuma: {},
-      numaNode: undefined,
-      gpuPowerLimitWatts: 450,
-    };
-    onPath = new Set(['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage']);
+    vi.mocked(requiredHostTools).mockReturnValue(QEMU_TOOLS);
+    onPath = new Set(QEMU_TOOLS);
     system = {
       platform: 'linux',
       exists: (file) => file === '/dev/kvm',
       isOnPath: (binary) => onPath.has(binary),
-      readVmHostConfig: vi.fn(() => host),
+      readVmSpec: vi.fn(() => spec),
+      makeVmWorkRoot: vi.fn((dataDir: string) => `${dataDir}/vms`),
     };
   });
 
@@ -85,34 +87,38 @@ describe('selectJobRuntimeEnvironment', () => {
       deps.repository,
       deps.resourceManager,
     );
-    expect(system.readVmHostConfig).not.toHaveBeenCalled();
+    expect(system.readVmSpec).not.toHaveBeenCalled();
   });
 
-  it('runs it in a VM with --vm, from the host config and the node’s', () => {
+  it('runs a container node given GPU indices', () => {
+    const environment = selectJobRuntimeEnvironment({ gpu: '0,1' }, { ...deps, system });
+    expect(environment).toBeInstanceOf(ContainerJobRuntime);
+  });
+
+  it('refuses a container node given a PCI address in --gpu', () => {
+    const create = () => selectJobRuntimeEnvironment({ gpu: '0,0000:81:00.0' }, deps);
+    expect(create).toThrow('PCI addresses in --gpu need --vm');
+    expect(ContainerJobRuntime).not.toHaveBeenCalled();
+  });
+
+  it('runs it in a VM with --vm, from the node’s spec, data dir and power limit', () => {
     const options = { vm: true, cores: 16, ram: 58, disk: 800, gpu: '0', gpuPowerLimit: 450 };
 
     const environment = selectJobRuntimeEnvironment(options, { ...deps, system });
 
     expect(environment).toBeInstanceOf(VmJobRuntime);
-    expect(system.readVmHostConfig).toHaveBeenCalledWith(options);
-    expect(QemuHypervisor).toHaveBeenCalledWith({
-      workRoot: '/mnt/md1/vm',
-      vfioGpus: ['0000:07:00.0'],
-      uefiBios: '/usr/share/ovmf/OVMF.fd',
-      diskReserveMiB: 10240,
-      diskCapacityMiB: 819200,
-      gpuNumaByBdf: {},
-      numaNode: undefined,
-    });
+    expect(system.readVmSpec).toHaveBeenCalledWith(options);
+    expect(system.makeVmWorkRoot).toHaveBeenCalledWith('/mnt/md1/nosana');
+    expect(QemuHypervisor).toHaveBeenCalledWith({ workRoot: '/mnt/md1/nosana/vms' });
     expect(createVmImageResolver).toHaveBeenCalledWith({
-      cacheDir: '/mnt/md1/vm/nosana-vm-images',
+      cacheDir: '/mnt/md1/nosana/vms/nosana-vm-images',
     });
     expect(VmJobRuntime).toHaveBeenCalledWith(
       {
         image: goldenImage,
-        cacheDir: '/mnt/md1/vm/nosana-vm-images',
-        workRoot: '/mnt/md1/vm',
-        capacity: { vcpus: 16, memoryMiB: 59392 },
+        cacheDir: '/mnt/md1/nosana/vms/nosana-vm-images',
+        workRoot: '/mnt/md1/nosana/vms',
+        spec,
         gpuPowerLimitWatts: 450,
         runtimeImage: 'nosana/job-runtime:1.2.3',
         nodeAddress: 'node-xyz',
@@ -154,13 +160,10 @@ describe('selectJobRuntimeEnvironment', () => {
       expect(create).toThrow('--vm needs socat, genisoimage on PATH');
     });
 
-    it('without numactl when its VMs are pinned to a NUMA node', () => {
-      host.vfioGpuNuma = { '0000:07:00.0': 1 };
+    it('without a tool its spec needs, as numactl for a GPU on a NUMA node', () => {
+      vi.mocked(requiredHostTools).mockReturnValue([...QEMU_TOOLS, 'numactl']);
       expect(create).toThrow('--vm needs numactl on PATH');
-
-      host.vfioGpuNuma = {};
-      host.numaNode = 0;
-      expect(create).toThrow('--vm needs numactl on PATH');
+      expect(requiredHostTools).toHaveBeenCalledWith(spec);
 
       onPath.add('numactl');
       expect(create).not.toThrow();

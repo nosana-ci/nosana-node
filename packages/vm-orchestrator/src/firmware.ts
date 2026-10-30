@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync } from 'fs';
 
 /**
  * Well-known monolithic OVMF firmware locations, in priority order: a GPU VM boots a single
@@ -13,8 +13,7 @@ const OVMF_CANDIDATES = [
 
 /**
  * The OVMF (UEFI) firmware a GPU VM boots as `-bios`, the first of `candidates` present; or
- * undefined, and VMs keep the default firmware. SeaBIOS, the q35 default, cannot place several
- * large 64-bit GPU BARs.
+ * undefined, and VMs keep the default firmware (see buildQemuArgs).
  */
 export function discoverUefiBios(candidates: string[] = OVMF_CANDIDATES): string | undefined {
   return candidates.find((firmware) => existsSync(firmware));

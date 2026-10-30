@@ -8,12 +8,19 @@ const MIB_PER_UNIT: Record<string, number> = {
 /** A size: a number with an optional binary unit (`K`/`M`/`G`/`T`, optionally `i`/`B`). */
 const SIZE_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*([kKmMgGtT])?(?:i?[bB])?\s*$/;
 
-/** What a VM is booted with: the node's vCPU count and guest memory in MiB. */
+/**
+ * What a VM is booted with: the node builds it once at start and boots every job's VM from
+ * it.
+ */
 export interface VmSpec {
   /** vCPU count (>= 1). */
   vcpus: number;
   /** Guest memory in MiB. */
   memoryMiB: number;
+  /** Host PCI addresses (BDFs) of the GPUs passed through (VFIO); empty for none. */
+  gpus: string[];
+  /** The disk size in MiB, capped by the space free; undefined: sized from the free space. */
+  diskMiB?: number;
 }
 
 /**

@@ -7,6 +7,8 @@ const SYSFS_PCI_ROOT = '/sys/bus/pci';
 const BDF_RE = /^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$/i;
 /** A PCI bus id with a domain of up to 8 digits, as `nvidia-smi` writes it. */
 const PCI_BUS_ID_RE = /^([0-9a-f]{1,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-9a-f])$/i;
+/** A `--gpu` entry that is an NVIDIA device index. */
+const GPU_INDEX_RE = /^\d+$/;
 /** PCI vendor id of NVIDIA, whose GPUs both the container and the VM paths target. */
 const NVIDIA_VENDOR_ID = '0x10de';
 /** PCI class prefix of display and 3D controllers: a GPU, not its HDMI audio function. */
@@ -21,8 +23,6 @@ export interface HostGpu {
   index: number;
   /** PCI domain:bus:device.function in sysfs form, e.g. `0000:07:00.0`. */
   bdf: string;
-  /** NUMA node the GPU sits on; undefined on a single-node host (sysfs -1). */
-  numaNode?: number;
   /** Whether the GPU is bound to vfio-pci, i.e. can be passed through to a VM. */
   isVfioBound: boolean;
 }
@@ -30,7 +30,7 @@ export interface HostGpu {
 /** Runs `nvidia-smi` and answers its CSV output, or undefined when it cannot run. */
 export type NvidiaSmiRunner = () => string | undefined;
 
-/** Where detectHostGpus looks; both overridable for tests. */
+/** Where detectHostGpus and resolveGpuSelection look; both overridable for tests. */
 export interface DetectHostGpusOptions {
   /** The sysfs PCI root; `/sys/bus/pci` by default. */
   root?: string;
@@ -50,8 +50,8 @@ interface NvidiaGpuAddress {
  * The host's NVIDIA GPUs by NVIDIA index: the bridge between the container path (which selects
  * GPUs by index) and the VM path (which passes a BDF to vfio), so `--gpu <index>` is the same
  * card either way. Index to BDF is the driver's own mapping from `nvidia-smi`; without it (no
- * driver, every GPU on vfio-pci) it is PCI-bus order. The vfio binding and NUMA node come from
- * sysfs, since `nvidia-smi` cannot see a vfio-bound GPU.
+ * driver, every GPU on vfio-pci) it is PCI-bus order. The vfio binding comes from sysfs, since
+ * `nvidia-smi` cannot see a vfio-bound GPU.
  */
 export function detectHostGpus(options: DetectHostGpusOptions = {}): HostGpu[] {
   const { root = SYSFS_PCI_ROOT, nvidiaSmi = runNvidiaSmi } = options;
@@ -59,7 +59,6 @@ export function detectHostGpus(options: DetectHostGpusOptions = {}): HostGpu[] {
   const describeGpu = ({ index, bdf }: NvidiaGpuAddress): HostGpu => ({
     index,
     bdf,
-    numaNode: readPciNumaNode(bdf, root),
     isVfioBound: vfioBound.has(bdf),
   });
 
@@ -69,34 +68,35 @@ export function detectHostGpus(options: DetectHostGpusOptions = {}): HostGpu[] {
 }
 
 /**
- * The vfio-pci BDFs a `--gpu` selection passes through. `'all'` (or none) is every vfio-bound
- * GPU; an index list (`'0,2'`) is those GPUs, skipping with a warning any there is not, or
- * that is not bound to vfio-pci.
+ * The vfio-pci BDFs a `--gpu` selection passes through. `'all'` (or none) is every NVIDIA GPU
+ * bound to vfio-pci, read from sysfs: `nvidia-smi` lists only the GPUs on its driver, so on a
+ * host that keeps some for itself it would miss exactly the passthrough ones. Otherwise each
+ * comma-separated entry is an NVIDIA index, resolved to that GPU's BDF, or a PCI address, used
+ * as is; an entry that names no GPU, or one not bound to vfio-pci, throws naming it: a GPU the
+ * operator asked for is never silently left out.
  */
-export function resolveGpuPassthrough(
+export function resolveGpuSelection(
   gpuSelection: string | undefined,
-  hostGpus: HostGpu[],
+  options: DetectHostGpusOptions = {},
 ): string[] {
+  const { root = SYSFS_PCI_ROOT } = options;
+  const vfioBound = readVfioBound(root);
   if (gpuSelection === undefined || gpuSelection === 'all') {
-    return hostGpus.filter((gpu) => gpu.isVfioBound).map((gpu) => gpu.bdf);
+    return [...vfioBound].filter((bdf) => isNvidiaGpu(root, bdf)).sort();
   }
-  return parseGpuIndices(gpuSelection).flatMap((index) => {
-    const bdf = passthroughBdf(index, hostGpus);
-    return bdf === undefined ? [] : [bdf];
-  });
+  const hostGpus = detectHostGpus(options);
+  return splitGpuSelection(gpuSelection).map((entry) =>
+    resolveGpuEntry(entry, hostGpus, vfioBound),
+  );
 }
 
 /**
- * The NUMA node a PCI device is on, from sysfs; undefined on a single-node host (-1) or one
- * that does not say.
+ * Whether a `--gpu` selection names a GPU by PCI address: only a `--vm` node can, as the
+ * container runtime selects GPUs by index.
  */
-export function readPciNumaNode(bdf: string, root = SYSFS_PCI_ROOT): number | undefined {
-  try {
-    const node = Number(readPciAttribute(root, bdf, 'numa_node'));
-    return Number.isInteger(node) && node >= 0 ? node : undefined;
-  } catch {
-    return undefined;
-  }
+export function hasPciAddress(gpuSelection: string | undefined): boolean {
+  if (gpuSelection === undefined) return false;
+  return splitGpuSelection(gpuSelection).some((entry) => PCI_BUS_ID_RE.test(entry));
 }
 
 /** The BDFs bound to vfio-pci; none when the driver is not loaded. */
@@ -167,26 +167,25 @@ function isNvidiaGpu(root: string, bdf: string): boolean {
   }
 }
 
-/** The GPU at `index`'s BDF when it can be passed through; else a warning and undefined. */
-function passthroughBdf(index: number, hostGpus: HostGpu[]): string | undefined {
-  const gpu = hostGpus[index];
-  if (!gpu) {
-    console.warn(`VM passthrough: no GPU at index ${index}; skipping`);
-    return undefined;
-  }
-  if (!gpu.isVfioBound) {
-    console.warn(`VM passthrough: GPU ${index} (${gpu.bdf}) is not bound to vfio-pci; skipping`);
-    return undefined;
-  }
-  return gpu.bdf;
+/** The trimmed entries of a comma-separated `--gpu` selection. */
+function splitGpuSelection(gpuSelection: string): string[] {
+  return gpuSelection.split(',').map((entry) => entry.trim());
 }
 
-/** The integer indices of a comma-separated `--gpu` list; anything else is skipped. */
-function parseGpuIndices(gpuSelection: string): number[] {
-  return gpuSelection
-    .split(',')
-    .map((token) => Number(token.trim()))
-    .filter((index) => Number.isInteger(index));
+/** The BDF one `--gpu` entry names, when that GPU is bound to vfio-pci; else it throws. */
+function resolveGpuEntry(entry: string, hostGpus: HostGpu[], vfioBound: Set<string>): string {
+  const bdf = GPU_INDEX_RE.test(entry)
+    ? hostGpus.find((gpu) => gpu.index === Number(entry))?.bdf
+    : normalizePciBdf(entry);
+  if (bdf === undefined) {
+    throw new Error(`--gpu ${entry} names no GPU on this host`);
+  }
+  if (!vfioBound.has(bdf)) {
+    throw new Error(
+      `--gpu ${entry}: GPU ${bdf} is not bound to vfio-pci; bind it to vfio-pci to pass it to a VM`,
+    );
+  }
+  return bdf;
 }
 
 function readPciAttribute(root: string, bdf: string, attribute: string): string {

@@ -85,6 +85,7 @@ export class BasicNode {
       containerOrchestration: this.containerOrchestration,
       repository: this.repository,
       resourceManager: this.resourceManager,
+      dataDir: store.dir,
     });
 
     this.apiHandler = new ApiHandler(

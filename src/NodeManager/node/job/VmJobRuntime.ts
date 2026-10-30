@@ -97,7 +97,7 @@ export class VmJobRuntime implements JobRuntimeEnvironment {
     const seed = await fs.readFile(path.join(hostDir, JOB_RUNTIME_FILES.seed), 'utf8');
     const imagePath = await this.resolveGoldenImage();
 
-    const instance = await this.hypervisor.boot(this.config.capacity, {
+    const instance = await this.hypervisor.boot(this.config.spec, {
       imagePath,
       hostSocket: path.join(hostDir, JOB_RUNTIME_HOST_SOCKET),
       cloudInit: { seed, env: this.guestEnv(jobAddress, kind, consoleOutput) },

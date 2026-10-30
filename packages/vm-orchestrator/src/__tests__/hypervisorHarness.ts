@@ -15,7 +15,12 @@ import type { QemuHypervisorConfig, QemuHypervisorSystem } from '../QemuHypervis
 import { QmpClient } from '../QmpClient.js';
 import type { VmSpec } from '../VmSpec.js';
 
-export const spec: VmSpec = { vcpus: 1, memoryMiB: 512 };
+export const spec: VmSpec = { vcpus: 1, memoryMiB: 512, gpus: [] };
+
+/** {@link spec} with GPUs passed through. */
+export function gpuSpec(gpus: string[]): VmSpec {
+  return { ...spec, gpus };
+}
 
 /** A spawned process as FakeHost hands it out. */
 export interface FakeChild extends EventEmitter {
@@ -194,6 +199,8 @@ export async function harness(
     connectSerial: async () => serialStub(),
     allocatePort: async () => nextPort++,
     freeSpace: async () => ({ freeMiB: 0, totalMiB: 0 }), // no auto disk resize
+    discoverUefiBios: () => undefined,
+    readPciNumaNode: () => undefined,
     isPidAlive: host.isPidAlive,
     pidCommand: host.pidCommand,
     killPid: host.killPid,

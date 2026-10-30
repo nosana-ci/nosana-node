@@ -7,13 +7,10 @@ packer {
   }
 }
 
-# The one QEMU build VM both stages run in (base.pkr.hcl, launcher.pkr.hcl):
-# what they boot and produce is set per build, the rest is the same.
 locals {
-  # NoCloud user-data (label cidata): the build user with a password, so Packer
-  # can SSH in. The user persists into the base image, and so into the golden
-  # image the launcher stage layers on top, where it is the console login.
-  # The launcher stage re-seeds it, which is idempotent.
+  # NoCloud user-data: the build user with a password, so Packer can SSH in. It
+  # persists into the base and the golden image, where it is the console login;
+  # the launcher stage seeds it again, which is idempotent.
   cloud_config = <<-EOF
     #cloud-config
     users:
@@ -32,8 +29,8 @@ locals {
     EOF
 }
 
-# Each build sets iso_url, iso_checksum, cd_content (its meta-data, this
-# user-data), vm_name and output_directory.
+# The QEMU build VM both stages run in. Each build sets iso_url, iso_checksum,
+# cd_content (its meta-data and this user-data), vm_name and output_directory.
 source "qemu" "nosana" {
   disk_image = true
   disk_size  = var.disk_size

@@ -3,6 +3,8 @@ import type net from 'net';
 
 import { DEFAULT_ACCEL } from './buildQemuArgs.js';
 import { statfsCapacity, type FreeSpaceLike } from './diskSizing.js';
+import { discoverUefiBios } from './firmware.js';
+import { readPciNumaNode, type PciNumaNodeReader } from './pciNuma.js';
 import {
   isPidAlive,
   killPid,
@@ -20,24 +22,15 @@ import type { CommandLinesLike } from './workDirs.js';
 /** Delay between boot retries while a VFIO GPU is still held by a previous VM. */
 const DEFAULT_GPU_BUSY_RETRY_DELAY_MS = 10_000;
 
-/** What a QemuHypervisor boots VMs with: paths, devices and limits. */
+/**
+ * Where and how a QemuHypervisor boots VMs; what each VM gets (vCPUs, memory, GPUs, disk) is
+ * its VmSpec.
+ */
 export interface QemuHypervisorConfig {
-  /** Where VM work dirs are made. */
+  /** Where VM work dirs are made; the disk is sized from its filesystem's free space. */
   workRoot: string;
   /** QEMU accelerator: 'kvm' (default) on a Linux host, 'tcg' to emulate. */
   accel?: string;
-  /** Host PCI addresses of the GPUs passed through (VFIO) to every VM. */
-  vfioGpus?: string[];
-  /** OVMF/UEFI firmware, booted by a VM that is passed GPUs (see buildQemuArgs). */
-  uefiBios?: string;
-  /** MiB kept free on the work root when a disk grows to fill it (see DiskBudget). */
-  diskReserveMiB?: number;
-  /** The node's disk budget in MiB, the size of every VM's disk (see DiskBudget). */
-  diskCapacityMiB?: number;
-  /** NUMA node per passthrough GPU (BDF to node); pins a GPU VM to its GPU's socket. */
-  gpuNumaByBdf?: Record<string, number>;
-  /** NUMA node to pin every VM to (`VM_NUMA_NODE`); wins over the GPU's. */
-  numaNode?: number;
   /** Directory of the host-global vsock CID lock registry (default: see CidRegistry). */
   cidLockDir?: string;
   /** Delay between boot retries while a GPU is still held (default 10s). */
@@ -58,6 +51,10 @@ export interface QemuHypervisorSystem {
   allocatePort: () => Promise<number>;
   /** Probe the work root's filesystem capacity for disk auto-sizing (default: statfs). */
   freeSpace: FreeSpaceLike;
+  /** Find the OVMF firmware a GPU VM boots, once (default: the well-known paths). */
+  discoverUefiBios: () => string | undefined;
+  /** Read the NUMA node of a GPU, which its VM is pinned to (default: sysfs). */
+  readPciNumaNode: PciNumaNodeReader;
   /** Is a pid alive? */
   isPidAlive: (pid: number) => boolean;
   /** A pid's command line, to tell a recorded process from a recycled pid (default: procfs). */
@@ -74,8 +71,6 @@ export type QemuHypervisorOptions = QemuHypervisorConfig;
 /** A {@link QemuHypervisorConfig} with its defaults filled in. */
 export interface ResolvedQemuHypervisorConfig extends QemuHypervisorConfig {
   accel: string;
-  vfioGpus: string[];
-  gpuNumaByBdf: Record<string, number>;
   gpuBusyRetryDelayMs: number;
 }
 
@@ -86,8 +81,6 @@ export function resolveQemuHypervisorConfig(
   return {
     ...config,
     accel: config.accel ?? DEFAULT_ACCEL,
-    vfioGpus: config.vfioGpus ?? [],
-    gpuNumaByBdf: config.gpuNumaByBdf ?? {},
     gpuBusyRetryDelayMs: config.gpuBusyRetryDelayMs ?? DEFAULT_GPU_BUSY_RETRY_DELAY_MS,
   };
 }
@@ -103,6 +96,8 @@ export function resolveQemuHypervisorSystem(
     connectSerial: connectSerialWithRetry,
     allocatePort: allocateFreePort,
     freeSpace: statfsCapacity,
+    discoverUefiBios,
+    readPciNumaNode,
     isPidAlive,
     pidCommand: procCmdline,
     commandLines: procCommandLines,

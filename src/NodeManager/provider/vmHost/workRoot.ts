@@ -1,8 +1,10 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /** Where Linux lists its mounts. */
 const MOUNTS_PATH = '/proc/mounts';
+/** The VMs' work root under the node's data directory: work dirs and the image cache. */
+const WORK_ROOT_DIR_NAME = 'vms';
 
 /** One line of the mount table. */
 interface Mount {
@@ -10,6 +12,21 @@ interface Mount {
   mountPoint: string;
   /** Its filesystem type (`ext4`, `tmpfs`). */
   fsType: string;
+}
+
+/**
+ * The VMs' work root, `<dataDir>/vms` under the node's data directory (`--config`), made when
+ * missing; refused on a tmpfs (see assertNotTmpfs).
+ */
+export function makeVmWorkRoot(
+  dataDir: string,
+  mountsPath = MOUNTS_PATH,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const workRoot = path.join(dataDir, WORK_ROOT_DIR_NAME);
+  assertNotTmpfs(workRoot, mountsPath, platform);
+  mkdirSync(workRoot, { recursive: true });
+  return workRoot;
 }
 
 /**
@@ -30,7 +47,7 @@ export function assertNotTmpfs(
   if (mount?.fsType !== 'tmpfs') return;
   throw new Error(
     `VM work root ${dir} is on a tmpfs (${mount.mountPoint}); ` +
-      'set VM_WORK_ROOT to a directory on disk',
+      "put the node's data directory (--config) on disk",
   );
 }
 

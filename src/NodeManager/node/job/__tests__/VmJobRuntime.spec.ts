@@ -184,7 +184,7 @@ describe('VmJobRuntime', () => {
       image: IMAGE,
       cacheDir: path.join(workRoot, 'nosana-vm-images'),
       workRoot,
-      capacity: { vcpus: 6, memoryMiB: 32768 },
+      spec: { vcpus: 6, memoryMiB: 32768, gpus: ['0000:07:00.0'], diskMiB: 819200 },
       gpuPowerLimitWatts: 300,
       runtimeImage: 'nosana/job-runtime:1.2.3',
       nodeAddress: 'node-xyz',
@@ -247,7 +247,12 @@ describe('VmJobRuntime', () => {
 
       expect(hypervisor.boot).toHaveBeenCalledOnce();
       const [spec, options] = hypervisor.boot.mock.calls[0];
-      expect(spec).toEqual({ vcpus: 6, memoryMiB: 32768 });
+      expect(spec).toEqual({
+        vcpus: 6,
+        memoryMiB: 32768,
+        gpus: ['0000:07:00.0'],
+        diskMiB: 819200,
+      });
       expect(options).toMatchObject({
         imagePath: IMAGE_PATH,
         hostSocket: path.join(hostDir, 'host.sock'),

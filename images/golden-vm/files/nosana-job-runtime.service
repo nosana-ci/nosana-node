@@ -1,3 +1,5 @@
+# Runs /usr/local/sbin/nosana-job-runtime: the job's sidecar container in the
+# foreground, then the VM's self-powerdown after a grace.
 [Unit]
 Description=Nosana job runtime (the job's sidecar container, then the VM's self-powerdown)
 # See nosana-host-bridge.service for the two cloud-init names.
@@ -7,9 +9,7 @@ Requires=docker.service
 ConditionPathExists=/var/lib/nosana/host/seed.json
 
 [Service]
-# Runs the sidecar in the foreground and, once it exits, powers the VM off
-# after a grace (see /usr/local/sbin/nosana-job-runtime). No restart: a VM runs
-# its job once.
+# No restart: a VM runs its job once.
 Type=simple
 ExecStart=/usr/local/sbin/nosana-job-runtime
 # The sidecar's console on the journal and the serial console, which the node

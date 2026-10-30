@@ -9,10 +9,10 @@ export interface VmJobRuntimeConfig extends JobRuntimeNodeSettings {
   image: string;
   /** Where the image resolver caches images. */
   cacheDir: string;
-  /** Where the VMs' work dirs are (`VM_WORK_ROOT`). */
+  /** Where the VMs' work dirs are (`<data dir>/vms`). */
   workRoot: string;
-  /** The vCPUs and memory a VM gets. */
-  capacity: VmSpec;
+  /** The VM every job boots: its vCPUs, memory, GPUs and disk. */
+  spec: VmSpec;
   /** Power cap (watts) the guest applies to each GPU. */
   gpuPowerLimitWatts?: number;
   /** The `nosana/job-runtime` image the guest pulls and runs (`JOB_RUNTIME_IMAGE`). */
