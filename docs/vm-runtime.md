@@ -14,8 +14,10 @@ Plain VMs only: confidential VMs (`--cvm`) are a later stage.
 Code: `src/NodeManager/node/job/VmJobRuntime.ts` (the node's side),
 `src/NodeManager/node/job/selectJobRuntimeEnvironment.ts` (where `--vm` is
 chosen, and the host checked), `src/NodeManager/provider/vmHost/`
-(the host's GPUs, limits and work root), `packages/vm-orchestrator` (QEMU,
-cloud-init, the image cache) and `images/golden-vm` (the guest).
+(the host's GPUs, limits and work root, and `setup/` behind `vm-setup`),
+`packages/vm-orchestrator` (QEMU, cloud-init, the image cache, and
+`hostAccess/`, what the node's user may do) and `images/golden-vm` (the
+guest).
 
 ## Host prerequisites
 
@@ -31,10 +33,14 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
   open (a display server, a container) or one whose IOMMU group holds a device
   the host uses. A GPU stays on `vfio-pci` after its VM, until the host
   reboots or an operator binds it back.
-- The node run natively on the host, as root (or a user with `/dev/kvm`,
-  `/dev/vfio/*` and an unlimited memlock limit): not in the node's container,
-  which cannot reach KVM or VFIO. The host still needs the node's container
-  runtime (docker, or podman), which runs the node's own API proxy.
+- The node run natively on the host: not in the node's container, which
+  cannot reach KVM or VFIO. As root, or as a normal user once
+  `sudo nosana-node vm-setup` has prepared the host for it (see
+  [Running without root](#running-without-root-vm-setup)). The host still
+  needs the node's container runtime (docker, or podman), which runs the
+  node's own API proxy.
+- For GPU VMs, Linux 6.6 or newer: iommufd passthrough opens each GPU's VFIO
+  device node (`/dev/vfio/devices/vfioN`, `CONFIG_VFIO_DEVICE_CDEV`).
 - The node's data directory (`--config`, default `~/.nosana`) on a real disk
   with room for an overlay per VM and the golden image: the VMs live in its
   `vms` folder, and the node refuses one on a tmpfs.
@@ -42,8 +48,48 @@ cloud-init, the image cache) and `images/golden-vm` (the guest).
   writes it).
 
 The node checks the rest at start, QEMU's iommufd too when the VMs get GPUs,
-and refuses `--vm` with what is missing; the GPUs themselves are checked as
-each VM boots, and a GPU that cannot be taken fails that job, naming why.
+and refuses `--vm` with what is missing. It also checks what its user may do
+(`findVmHostAccessProblems`): open `/dev/kvm` and `/dev/vhost-vsock`; for GPU
+VMs, find each GPU already on `vfio-pci` unless it runs as root, open
+`/dev/iommu` and the GPUs' VFIO nodes, and lock the VM's memory; and write the
+work root, its dirs and the image cache's. It names every gap in one error,
+pointing at `vm-setup`. The GPUs themselves are checked as each VM boots, and a
+GPU that cannot be taken fails that job, naming why.
+
+## Running without root (`vm-setup`)
+
+Only binding the GPUs to `vfio-pci` and loading its kernel modules need root;
+QEMU itself does not. `nosana-node vm-setup`, run with `sudo` once per boot,
+does the root part, so the node can run as a normal user:
+
+```sh
+sudo nosana-node vm-setup --gpu 0   # the node's --gpu; --user <name> (default: $SUDO_USER), --config
+nosana-node start --vm --gpu 0      # no sudo
+```
+
+For that user it:
+
+1. adds them to the `kvm` group if they are not in it (at their next login);
+2. loads `vhost_vsock`, and moves the GPUs to `vfio-pci` as a boot does
+   (loading `vfio-pci` and `iommufd`, refusing a GPU in use);
+3. gives the `kvm` group read-write access to `/dev/vhost-vsock`, `/dev/iommu`
+   and each GPU's `/dev/vfio/devices/vfioN`, keeping root as their owner;
+4. lifts their locked-memory limit (VFIO pins the guest's RAM) in
+   `/etc/security/limits.d/99-nosana-vm.conf`, at their next login, and at
+   once in the shell that ran `sudo` (`prlimit`), so it can start the node;
+5. hands them the work root (`<config>/vms`, `~` their home), which an earlier
+   run as root left root's.
+
+The binding and the devices' modes **last until reboot**: nothing is installed
+to run at boot, so `vm-setup` is run again after one. A GPU it bound stays on
+`vfio-pci`, out of the host's reach, until then; a boot finds it there and
+binds nothing. Running the node as root needs none of this: it binds each
+VM's GPUs as the VM boots.
+
+New login sessions pick up the `kvm` group and the memlock limit; on a desktop,
+terminals may take their limits from the user's systemd manager instead, so
+one still on the old limit raises it with
+`sudo prlimit --pid $$ --memlock=unlimited:unlimited`.
 
 ## Flags and environment
 
@@ -84,6 +130,11 @@ its own frpc as on a container node; the node's legacy `/job/<id>/*` proxy
 reaches it at `http://127.0.0.1:<forwarded port>`. The runtime's console goes to
 the serial console, which the node keeps in the work dir's `console.log`.
 
+On the node's console, a VM's setup (the golden image, the boot) is one
+`Setting up VM` spinner; inside the benchmark's bar it stays until the first op
+reports. Its boot steps go to the node's log stream (`VmJobRuntime.step`), not
+the console.
+
 When the node has a status carrying the result, it sends an ACPI powerdown,
 gives the guest 20 s, destroys QEMU and the bridge, waits for QEMU to be reaped
 before freeing the GPU, removes the work dir and submits. The guest's cache
@@ -122,7 +173,9 @@ after the runtime has stopped the job.
 **A VM is never restarted.** The workload runs in a container in the guest and
 cannot bring the VM down, so a VM that stops before its result (QEMU killed,
 the host's OOM killer, a guest panic) ends the job, where a sidecar container
-would be started again.
+would be started again. Its serial console, which its work dir takes with it,
+is kept first as `<config>/vms/logs/<job>.console.log`, and its last 30 lines
+are printed with the error: the guest's side of why is only there.
 
 ## Images
 

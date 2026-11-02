@@ -2,6 +2,7 @@ import { Command, Option } from 'commander';
 
 import { startNode } from './action.js';
 import {
+  configOption,
   networkOption,
   portOption,
   rpcOption,
@@ -30,12 +31,7 @@ export const startNodeCommand = new Command('start')
       'Podman/Docker socket path',
     ).default('~/.nosana/podman/podman.sock'),
   )
-  .addOption(
-    new Option(
-      '-c, --config <path>',
-      'Config path (to store the flows database and other config)',
-    ).default('~/.nosana/'),
-  )
+  .addOption(configOption)
   .addOption(teeRuntimeOption)
   .addOption(gpuOption)
   .addOption(coresOption)

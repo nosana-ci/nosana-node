@@ -2,6 +2,7 @@ import { Argument, Command, Option } from 'commander';
 
 import { runJob } from './action.js';
 import {
+  configOption,
   gpuOption,
   verboseOption,
   walletOption,
@@ -20,12 +21,7 @@ export const runNodeCommand = new Command('run')
     new Argument('<job-definition-file>', 'Job Definition File').argOptional(),
   )
   .addOption(new Option('--url <url>', 'Url path for the JSON flow'))
-  .addOption(
-    new Option(
-      '-c, --config <path>',
-      'Config path (to store the flows database and other config)',
-    ).default('~/.nosana/'),
-  )
+  .addOption(configOption)
   .addOption(
     new Option(
       '--docker, --podman <path>',

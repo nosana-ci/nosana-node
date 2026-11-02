@@ -19,9 +19,11 @@ import {
   type VmRecord,
 } from '@nosana/vm-orchestrator';
 
+import { trackVmSetup } from '../../monitoring/log/vmSetupLog.js';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
 import { buildJobRuntimeEnv } from './buildJobRuntimeEnv.js';
 import { followFile } from './followFile.js';
+import { keepFailedConsole } from './keepFailedConsole.js';
 import type { JobRuntimeEnvironment, JobRuntimeExit } from './JobRuntimeEnvironment.js';
 import type { VmJobRuntimeConfig, VmJobRuntimeSystem } from './VmJobRuntimeConfig.js';
 
@@ -95,14 +97,15 @@ export class VmJobRuntime implements JobRuntimeEnvironment {
   ): Promise<void> {
     await this.destroy(jobAddress);
     const seed = await fs.readFile(path.join(hostDir, JOB_RUNTIME_FILES.seed), 'utf8');
-    const imagePath = await this.resolveGoldenImage();
 
-    const instance = await this.hypervisor.boot(this.config.spec, {
-      imagePath,
-      hostSocket: path.join(hostDir, JOB_RUNTIME_HOST_SOCKET),
-      cloudInit: { seed, env: this.guestEnv(jobAddress, kind, consoleOutput) },
-      log: (message) => console.log(`VM of job ${jobAddress}: ${message}`),
-    });
+    // The console shows the setup as one spinner; the boot's steps are not reported.
+    const instance = await trackVmSetup(jobAddress, async () =>
+      this.hypervisor.boot(this.config.spec, {
+        imagePath: await this.resolveGoldenImage(),
+        hostSocket: path.join(hostDir, JOB_RUNTIME_HOST_SOCKET),
+        cloudInit: { seed, env: this.guestEnv(jobAddress, kind, consoleOutput) },
+      }),
+    );
     this.instances.set(jobAddress, instance);
     this.repository.setVm(jobAddress, instance.record);
   }
@@ -245,6 +248,9 @@ export class VmJobRuntime implements JobRuntimeEnvironment {
     if (first === 'result') {
       await instance.shutdown();
       await waitAtMost(exited, this.shutdownGraceMs);
+    } else {
+      const consoleFile = path.join(instance.record.workdir, VM_CONSOLE_LOG);
+      await keepFailedConsole(jobAddress, consoleFile, this.config.workRoot);
     }
     await instance.destroy();
     this.instances.delete(jobAddress);

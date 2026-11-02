@@ -1,7 +1,10 @@
 import { readFileSync } from 'fs';
+import path from 'path';
+
+import { SYSFS_PCI_ROOT } from './hostDevices.js';
 
 /** Where sysfs lists PCI devices. */
-const SYSFS_PCI_DEVICES = '/sys/bus/pci/devices';
+const SYSFS_PCI_DEVICES = path.join(SYSFS_PCI_ROOT, 'devices');
 
 /** Reads the NUMA node of a PCI device. Injectable for tests. */
 export type PciNumaNodeReader = (bdf: string) => number | undefined;

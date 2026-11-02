@@ -8,6 +8,16 @@ export { VmNotRunningError } from './Hypervisor.js';
 export type { Hypervisor, VmInstance, VmRecord, BootOptions } from './Hypervisor.js';
 export { HOST_VSOCK_PORT_BASE } from './vsockBridge.js';
 export { qemuSupportsIommufd, requiredHostTools } from './hostTools.js';
+export { findVmHostAccessProblems } from './hostAccess/index.js';
+export { bindGpusToVfio } from './vfioBinding.js';
+export {
+  IOMMUFD_DEVICE,
+  KVM_DEVICE,
+  SYSFS_PCI_ROOT,
+  VFIO_DEVICES_DIR,
+  VSOCK_DEVICE,
+} from './hostDevices.js';
+export { missingVfioNodeMessage, readVfioDeviceNodes } from './pciSysfs.js';
 export { removeWorkDir, WORK_DIR_PREFIX, OVERLAY_FILE, VM_CONSOLE_LOG } from './workDirs.js';
 export { JOB_RUNTIME_GUEST_PORT } from './buildQemuArgs.js';
 export { waitAtMost, sleep } from './util.js';

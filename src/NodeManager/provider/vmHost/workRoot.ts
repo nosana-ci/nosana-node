@@ -14,16 +14,21 @@ interface Mount {
   fsType: string;
 }
 
+/** Where the VMs' work root is under the node's data directory (`--config`): `<dataDir>/vms`. */
+export function vmWorkRootPath(dataDir: string): string {
+  return path.join(dataDir, WORK_ROOT_DIR_NAME);
+}
+
 /**
- * The VMs' work root, `<dataDir>/vms` under the node's data directory (`--config`), made when
- * missing; refused on a tmpfs (see assertNotTmpfs).
+ * The VMs' work root (see vmWorkRootPath), made when missing; refused on a tmpfs (see
+ * assertNotTmpfs).
  */
 export function makeVmWorkRoot(
   dataDir: string,
   mountsPath = MOUNTS_PATH,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const workRoot = path.join(dataDir, WORK_ROOT_DIR_NAME);
+  const workRoot = vmWorkRootPath(dataDir);
   assertNotTmpfs(workRoot, mountsPath, platform);
   mkdirSync(workRoot, { recursive: true });
   return workRoot;

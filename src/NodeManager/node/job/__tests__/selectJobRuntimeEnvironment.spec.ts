@@ -45,6 +45,8 @@ vi.mock('@nosana/vm-orchestrator', () => ({
   VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
   requiredHostTools: vi.fn(),
   qemuSupportsIommufd: vi.fn(),
+  findVmHostAccessProblems: vi.fn(() => []),
+  KVM_DEVICE: '/dev/kvm',
 }));
 
 describe('selectJobRuntimeEnvironment', () => {
@@ -76,6 +78,7 @@ describe('selectJobRuntimeEnvironment', () => {
       isOnPath: (binary) => onPath.has(binary),
       canPassGpus: () => true,
       readVmSpec: vi.fn(() => spec),
+      findAccessProblems: vi.fn(() => []),
       makeVmWorkRoot: vi.fn((dataDir: string) => `${dataDir}/vms`),
     };
   });
@@ -181,6 +184,16 @@ describe('selectJobRuntimeEnvironment', () => {
       system.readVmSpec = vi.fn(() => ({ ...spec, gpus: [] }));
       expect(create).not.toThrow();
       expect(system.canPassGpus).not.toHaveBeenCalled();
+    });
+
+    it('when its user cannot boot the VMs, naming every gap', () => {
+      system.findAccessProblems = vi.fn(() => ['cannot open /dev/kvm', 'GPU busy']);
+      expect(create).toThrow(
+        '--vm cannot boot VMs as this user: prepare the host for it with `sudo nosana-node ' +
+          'vm-setup --gpu <gpus>`, run the node as root, or fix:\n' +
+          '  - cannot open /dev/kvm\n  - GPU busy',
+      );
+      expect(system.findAccessProblems).toHaveBeenCalledWith(spec, '/mnt/md1/nosana/vms');
     });
 
     it('builds nothing when it refuses', () => {

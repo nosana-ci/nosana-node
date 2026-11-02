@@ -2,16 +2,12 @@ import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
 
+import { IOMMUFD_DEVICE, SYSFS_PCI_ROOT, VFIO_DRIVER } from './hostDevices.js';
 import { findNvidiaHolders, releaseNvidiaPersistence } from './nvidiaHolders.js';
+import { isInSlot, pciSlot, readPciDriver } from './pciSysfs.js';
 import { runToCompletion } from './processes.js';
 import { describeError, pathExists } from './util.js';
 
-/** Where sysfs lists PCI devices and their drivers. */
-const SYSFS_PCI_ROOT = '/sys/bus/pci';
-/** The iommufd device QEMU's GPU passthrough opens (see buildQemuArgs). */
-const IOMMUFD_DEVICE = '/dev/iommu';
-/** The driver a passed-through device must be bound to. */
-const VFIO_DRIVER = 'vfio-pci';
 /** The driver whose GPUs are checked for users before they are taken. */
 const NVIDIA_DRIVER = 'nvidia';
 /** PCI class prefix of a PCI bridge, which VFIO lets share a group with a passed device. */
@@ -84,12 +80,12 @@ async function bindGpuToVfio(bdf: string, host: VfioHost): Promise<void> {
  */
 async function functionsToBind(bdf: string, pciRoot: string): Promise<string[]> {
   const group = await readIommuGroup(bdf, pciRoot);
-  const slot = bdf.slice(0, bdf.lastIndexOf('.'));
+  const slot = pciSlot(bdf);
   const functions: string[] = [];
   for (const device of group) {
-    const driver = await readDriver(pciRoot, device);
+    const driver = readPciDriver(pciRoot, device);
     if (driver === VFIO_DRIVER || (await isBridge(pciRoot, device))) continue;
-    if (device.startsWith(`${slot}.`)) {
+    if (isInSlot(device, slot)) {
       functions.push(device);
     } else if (driver !== undefined) {
       throw new Error(
@@ -139,7 +135,7 @@ async function loadModule(host: VfioHost, name: string): Promise<void> {
  */
 async function assertNotInUse(functions: string[], host: VfioHost): Promise<void> {
   for (const device of functions) {
-    if ((await readDriver(host.pciRoot, device)) !== NVIDIA_DRIVER) continue;
+    if (readPciDriver(host.pciRoot, device) !== NVIDIA_DRIVER) continue;
     await host.releasePersistence(device);
     const holders = await host.findHolders(device);
     if (holders.length > 0) {
@@ -158,22 +154,13 @@ async function assertNotInUse(functions: string[], host: VfioHost): Promise<void
 async function bindDevice(device: string, host: VfioHost): Promise<void> {
   const deviceDir = path.join(host.pciRoot, 'devices', device);
   await host.writeSysfs(path.join(deviceDir, 'driver_override'), VFIO_DRIVER);
-  if ((await readDriver(host.pciRoot, device)) !== undefined) {
+  if (readPciDriver(host.pciRoot, device) !== undefined) {
     await host.writeSysfs(path.join(deviceDir, 'driver', 'unbind'), device);
   }
   await host.writeSysfs(path.join(host.pciRoot, 'drivers_probe'), device);
-  const driver = await readDriver(host.pciRoot, device);
+  const driver = readPciDriver(host.pciRoot, device);
   if (driver !== VFIO_DRIVER) {
     throw new Error(`Failed to bind ${device} to vfio-pci: its driver is ${driver ?? 'none'}`);
-  }
-}
-
-/** The name of the driver a device is bound to; undefined when it has none. */
-async function readDriver(pciRoot: string, device: string): Promise<string | undefined> {
-  try {
-    return path.basename(await fs.readlink(path.join(pciRoot, 'devices', device, 'driver')));
-  } catch {
-    return undefined;
   }
 }
 

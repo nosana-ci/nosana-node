@@ -279,6 +279,35 @@ describe('VmJobRuntime', () => {
       expect(await runtime().has(JOB)).toBe(true);
     });
 
+    it('shows its setup only as log events, its boot steps never reported', async () => {
+      const { logEmitter } = await import('@nosana/common');
+      const events: Array<{ method: string; type: string }> = [];
+      const listen = (event: { class: string; method: string; type: string }) => {
+        if (event.class === 'VmJobRuntime') events.push(event);
+      };
+      logEmitter.on('log', listen);
+      const print = vi.spyOn(console, 'log');
+      hypervisor.boot.mockImplementationOnce(async (_spec, options) => {
+        options.log?.('Starting QEMU');
+        throw new Error('QEMU exited');
+      });
+
+      try {
+        await expect(runtime().start(JOB, hostDir, 'onchain')).rejects.toThrow('QEMU exited');
+        await runtime().start(JOB, hostDir, 'onchain');
+      } finally {
+        logEmitter.off('log', listen);
+      }
+
+      expect(events.map(({ method, type }) => `${method}:${type}`)).toEqual([
+        'setup:call',
+        'setup:error',
+        'setup:call',
+        'setup:return',
+      ]);
+      expect(print).not.toHaveBeenCalled();
+    });
+
     it('gives an inline run’s entries console, and leaves out what the node does not have', async () => {
       config.rpc = undefined;
       config.gpuPowerLimitWatts = undefined;
@@ -350,6 +379,25 @@ describe('VmJobRuntime', () => {
       expect(await waiting).toEqual({ exitCode: 1 });
       expect(booted[0].shutdown).not.toHaveBeenCalled();
       expect(booted[0].destroy).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the console of a VM that stops before its result, printing its last lines', async () => {
+      const printError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const vm = runtime();
+      await vm.start(JOB, hostDir, 'onchain');
+      const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`);
+      fs.writeFileSync(path.join(booted[0].record.workdir, 'console.log'), `${lines.join('\n')}\n`);
+      const waiting = vm.wait(JOB, result);
+      booted[0].quit();
+      await waiting;
+
+      const kept = path.join(workRoot, 'logs', `${JOB}.console.log`);
+      expect(fs.readFileSync(kept, 'utf8')).toBe(`${lines.join('\n')}\n`);
+      const [message] = printError.mock.calls[0] as [string];
+      expect(message).toContain(`its console is kept at ${kept}`);
+      expect(message).toContain('line 10\n');
+      expect(message).not.toContain('line 9\n');
+      expect(message.endsWith('line 39')).toBe(true);
     });
 
     it('attaches to the VM a previous node process booted, and follows it', async () => {

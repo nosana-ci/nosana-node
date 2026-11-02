@@ -48,7 +48,7 @@ export async function sweepVmImageCache(
   const backed = await scanBacked();
   if (!backed) return;
   for (const name of candidates) {
-    await sweepImageDir(path.join(cacheDir, name), backed, scanBacked, log);
+    await sweepImageDir(path.join(cacheDir, name), backed, scanBacked);
   }
 }
 
@@ -64,7 +64,6 @@ async function sweepImageDir(
   dir: string,
   backed: Set<string>,
   scanBacked: ScanBackingFiles,
-  log: SweepVmImageCacheOptions['log'],
 ): Promise<void> {
   const files = await fs.readdir(dir).catch(() => undefined);
   if (!files) return;
@@ -78,7 +77,6 @@ async function sweepImageDir(
     const backedNow = await scanBacked();
     if (!backedNow || disks.some((disk) => backedNow.has(disk))) return;
     await removeAllBut(dir, locks);
-    log?.(`Removed cached VM image ${path.basename(dir)}`);
   } finally {
     for (const release of held) await release();
   }

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 
-/** Where sysfs lists PCI devices. */
-const SYSFS_PCI_ROOT = '/sys/bus/pci';
+import { SYSFS_PCI_ROOT } from '@nosana/vm-orchestrator';
+
 /** A PCI domain:bus:device.function address in sysfs form, e.g. `0000:01:00.0`. */
 const BDF_RE = /^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$/i;
 /** A PCI bus id with a domain of up to 8 digits, as `nvidia-smi` writes it. */

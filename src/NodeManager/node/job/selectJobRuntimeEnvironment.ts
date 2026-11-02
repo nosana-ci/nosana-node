@@ -4,6 +4,8 @@ import path from 'path';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import {
   createVmImageResolver,
+  findVmHostAccessProblems,
+  KVM_DEVICE,
   QemuHypervisor,
   qemuSupportsIommufd,
   requiredHostTools,
@@ -46,6 +48,8 @@ export interface VmHostSystem {
   canPassGpus: () => boolean;
   /** Reads the VM every job boots from the node's limits and the host. */
   readVmSpec: typeof readVmSpec;
+  /** What stops the node's user from booting the VMs under the work root; none when it can. */
+  findAccessProblems: (spec: VmSpec, workRoot: string) => string[];
   /** Makes the VMs' work root under the node's data directory, refused on a tmpfs. */
   makeVmWorkRoot: (dataDir: string) => string;
 }
@@ -87,6 +91,7 @@ export function selectJobRuntimeEnvironment(
     isOnPath,
     canPassGpus: qemuSupportsIommufd,
     readVmSpec,
+    findAccessProblems: findVmHostAccessProblems,
     makeVmWorkRoot,
     ...deps.system,
   };
@@ -99,6 +104,7 @@ export function selectJobRuntimeEnvironment(
   assertVmToolsOnPath(spec, system);
   assertQemuCanPassGpus(spec, system);
   const workRoot = system.makeVmWorkRoot(deps.dataDir);
+  assertCanBootVms(spec, workRoot, system);
   const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
   return createVmJobRuntime(host, settings, deps);
 }
@@ -119,9 +125,9 @@ function assertCanRunKvm({ platform, exists }: VmHostSystem): void {
   if (platform !== 'linux') {
     throw new Error(`--vm needs a Linux host with KVM; this one is ${platform}`);
   }
-  if (!exists('/dev/kvm')) {
+  if (!exists(KVM_DEVICE)) {
     throw new Error(
-      '--vm needs KVM: /dev/kvm is missing (enable virtualization in the BIOS and load kvm_intel or kvm_amd)',
+      `--vm needs KVM: ${KVM_DEVICE} is missing (enable virtualization in the BIOS and load kvm_intel or kvm_amd)`,
     );
   }
 }
@@ -140,6 +146,20 @@ function assertQemuCanPassGpus(spec: VmSpec, system: VmHostSystem): void {
   throw new Error(
     '--vm needs QEMU 9.0 or newer to pass GPUs through (its iommufd backend); this host’s ' +
       'qemu-system-x86_64 has no iommufd: upgrade QEMU',
+  );
+}
+
+/**
+ * The node's user must be able to boot the VMs: open QEMU's devices, use GPUs already on
+ * vfio-pci, lock the guest's RAM, and write the work root. Every gap is named at once.
+ */
+function assertCanBootVms(spec: VmSpec, workRoot: string, system: VmHostSystem): void {
+  const problems = system.findAccessProblems(spec, workRoot);
+  if (problems.length === 0) return;
+  throw new Error(
+    '--vm cannot boot VMs as this user: prepare the host for it with `sudo nosana-node ' +
+      'vm-setup --gpu <gpus>`, run the node as root, or fix:\n' +
+      problems.map((problem) => `  - ${problem}`).join('\n'),
   );
 }
 
