@@ -112,6 +112,8 @@ export function createPodmanRunOptions(
     ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
     ...(user ? { user } : {}),
     ...(group_add ? { groups: group_add } : {}),
-    ...(shm_size ? { shm_size } : {}),
+    // nosana/podman's containers.conf defaults ipcns to "host", where libpod
+    // refuses a shm size. A private IPC namespace gets its own /dev/shm.
+    ...(shm_size ? { shm_size, ipcns: { nsmode: 'private' } } : {}),
   };
 }

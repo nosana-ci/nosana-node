@@ -33,16 +33,20 @@ describe('createPodmanRunOptions', () => {
     expect(options).not.toHaveProperty('groups');
   });
 
-  it('sets the /dev/shm size when given', () => {
+  it('sets the /dev/shm size in a private IPC namespace when given', () => {
     const options = createPodmanRunOptions(
       'ubuntu',
       { name: 'test', shm_size: 8 * 1024 ** 3 },
       'all',
     );
     expect(options).toHaveProperty('shm_size', 8 * 1024 ** 3);
-    expect(
-      createPodmanRunOptions('ubuntu', { name: 'test' }, 'all'),
-    ).not.toHaveProperty('shm_size');
+    expect(options).toHaveProperty('ipcns', { nsmode: 'private' });
+  });
+
+  it("leaves /dev/shm and the IPC namespace to podman's defaults otherwise", () => {
+    const options = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(options).not.toHaveProperty('shm_size');
+    expect(options).not.toHaveProperty('ipcns');
   });
 
   it('sets no_new_privileges when asked', () => {
