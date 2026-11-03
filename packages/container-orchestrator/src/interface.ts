@@ -50,6 +50,8 @@ export type RunContainerArgs = {
   user?: string;
   /** Supplementary groups (gids) for the container's user (`--group-add`). */
   group_add?: string[];
+  /** Size of `/dev/shm` in bytes (`--shm-size`); the runtime's default when unset. */
+  shm_size?: number;
   /**
    * Runs between create and start with the container handle, so files can be
    * put in place before the entrypoint runs. A failure removes the created

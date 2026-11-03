@@ -51,6 +51,18 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig).not.toHaveProperty('GroupAdd');
   });
 
+  it('sets the /dev/shm size when given', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      { name: 'test', shm_size: 8 * 1024 ** 3 },
+      'all',
+    );
+    expect(options.HostConfig?.ShmSize).toBe(8 * 1024 ** 3);
+    expect(
+      createDockerRunOptions('ubuntu', { name: 'test' }, 'all').HostConfig,
+    ).not.toHaveProperty('ShmSize');
+  });
+
   it('sets no-new-privileges when asked', () => {
     const options = createDockerRunOptions(
       'ubuntu',
