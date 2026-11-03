@@ -554,6 +554,33 @@ describe('ContainerProvider', () => {
           [OP_INDEX_LABEL]: '0',
         });
       });
+
+      const findWorkloadArgs = () =>
+        mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === TEST_OP_CONTAINER_IMAGE,
+        )[1];
+
+      it('passes shm_size to the workload container in bytes', async () => {
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          { ...baseOp, args: { ...baseOp.args, shm_size: '8g' } },
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findWorkloadArgs().shm_size).toBe(8 * 1024 ** 3);
+      });
+
+      it('leaves shm_size unset when the op does not set it', async () => {
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findWorkloadArgs()).not.toHaveProperty('shm_size');
+      });
     });
 
     describe('when SSH is enabled', () => {

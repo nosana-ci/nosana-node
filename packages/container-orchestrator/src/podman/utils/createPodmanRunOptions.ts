@@ -50,6 +50,7 @@ export function createPodmanRunOptions(
     runtime,
     user,
     group_add,
+    shm_size,
   } = args;
 
   const devices = gpu
@@ -111,5 +112,6 @@ export function createPodmanRunOptions(
     ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
     ...(user ? { user } : {}),
     ...(group_add ? { groups: group_add } : {}),
+    ...(shm_size ? { shm_size } : {}),
   };
 }

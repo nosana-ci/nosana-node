@@ -8,6 +8,7 @@ import {
   OperationArgsMap,
   OperationType,
   Ops,
+  parseShmSize,
   Resource,
 } from '@nosana/kit';
 import EventEmitter from 'events';
@@ -278,6 +279,9 @@ export class ContainerProvider implements OrchestrationProvider {
           volumes,
           aliases,
           restart_policy: op.args.restart_policy,
+          ...(op.args.shm_size
+            ? { shm_size: parseShmSize(op.args.shm_size) }
+            : {}),
           runtime: teeRuntime,
           labels: {
             [JOB_LABEL]: flow.id,
