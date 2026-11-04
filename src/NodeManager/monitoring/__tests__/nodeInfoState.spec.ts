@@ -58,7 +58,7 @@ describe("what /node/info says about the node", () => {
     const restarting = nodeState
       .getNodeInfo()
       .history.find((h) => h.status === "node-restarting");
-    expect(restarting?.details.delay).toBe(60);
+    expect(restarting?.details.delay).toBe('60');
     expect(new Date(restarting!.details.at).getTime()).toBeGreaterThanOrEqual(
       before + 60_000
     );
