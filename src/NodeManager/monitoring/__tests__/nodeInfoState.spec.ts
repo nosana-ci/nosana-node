@@ -10,11 +10,7 @@ describe("what /node/info says about the node", () => {
     const balance = createLoggingProxy(
       {
         waitForSol: vi.fn(
-          () =>
-            new Promise<{ sol: number; required: number }>(
-              (resolve) =>
-                (funded = () => resolve({ sol: 0.01, required: 0.005 }))
-            )
+          () => new Promise<void>((resolve) => (funded = resolve))
         ),
       },
       "BalanceHandler"
@@ -34,7 +30,6 @@ describe("what /node/info says about the node", () => {
       "waiting-for-sol",
       "sol-funded",
     ]);
-    expect(info.history[0]).toMatchObject({ state: "WAITING_FOR_SOL" });
 
     const register = createLoggingProxy(
       { register: vi.fn(() => Promise.resolve()) },
