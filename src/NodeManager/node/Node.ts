@@ -183,8 +183,11 @@ export class BasicNode {
   }
 
   async start(): Promise<void> {
-    if (await this.balanceHandler.balance()) {
-      await this.balanceHandler.check(true);
+    if (
+      (await this.balanceHandler.balance()) &&
+      !this.balanceHandler.sufficient()
+    ) {
+      await this.balanceHandler.waitForSol();
     }
 
     /**

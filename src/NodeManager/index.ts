@@ -87,6 +87,14 @@ export default class NodeManager {
     reportPodmanDiagnostics(this.configLocation);
 
     /**
+     * answer /node/info on the local port already: the node may wait for SOL
+     * or its registration below, and the host agent reads what it waits for here
+     */
+    if (!this.apiStarted) {
+      await this.apiHandler.listenLocally();
+    }
+
+    /**
      * start
      *
      * this includes setting up everything in the node including

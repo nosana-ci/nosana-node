@@ -4,6 +4,8 @@ export enum StateCategory {
   HEALTHCHECK = 'HEALTHCHECK',
   RESTARTING = 'RESTARTING',
   STARTING = 'STARTING',
+  WAITING_FOR_SOL = 'WAITING_FOR_SOL',
+  WAITING_FOR_REGISTRATION = 'WAITING_FOR_REGISTRATION',
   JOINING_MARKET = 'JOINING_MARKET',
   QUEUED = 'QUEUED',
   OTHER = 'OTHER',
@@ -45,6 +47,13 @@ export const stateClassificationMap: { [key: string]: StateCategory } = {
   'node-starting': StateCategory.STARTING,
   'node-starting-failed': StateCategory.STARTING,
   'node-started': StateCategory.STARTING,
+  'sol-funded': StateCategory.STARTING,
+  'registered': StateCategory.STARTING,
+
+  // Waiting for the owner, before the node can do anything
+  'waiting-for-sol': StateCategory.WAITING_FOR_SOL,
+  'waiting-for-registration': StateCategory.WAITING_FOR_REGISTRATION,
+  'registration-failed': StateCategory.WAITING_FOR_REGISTRATION,
 
   // JOINING MARKET states
   'queueing-in-market': StateCategory.JOINING_MARKET,

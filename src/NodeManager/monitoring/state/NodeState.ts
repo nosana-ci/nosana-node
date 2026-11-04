@@ -20,16 +20,26 @@ export const state = (() => {
   };
 })();
 
+/** How many state changes /node/info lists, newest last. */
+const RECENT_STATES = 50;
+
 export class NodeState {
   public shared: { [key: string]: string } = {};
   private info: { [key: string]: any } = {};
 
   private status: string = 'none';
   private state: { [key: string]: any } = {};
+  private since: number = Date.now();
   private history: {
     status: string;
     state: { [key: string]: string };
     timestamp: number;
+  }[] = [];
+  /** The states the node went through, each with when it entered it. */
+  private recent: {
+    status: string;
+    details: { [key: string]: any };
+    at: number;
   }[] = [];
   private observers: StateObserver[] = [];
 
@@ -50,10 +60,23 @@ export class NodeState {
     this.shared = {};
   }
 
+  /**
+   * What /node/info says about the node: the state category, the exact status
+   * with its details and since when, and the recent state changes, so a
+   * supervisor outside the container can follow the node without its log.
+   */
   public getNodeInfo() {
     return {
       ...this.info,
       state: classifyState(this.status),
+      status: this.status,
+      details: this.state,
+      since: new Date(this.since).toISOString(),
+      history: this.recent.map((r) => ({
+        ...r,
+        state: classifyState(r.status),
+        at: new Date(r.at).toISOString(),
+      })),
     };
   }
 
@@ -85,6 +108,11 @@ export class NodeState {
 
     this.status = status;
     this.state = { ...this.shared, ...state };
+    this.since = timestamp;
+    this.recent.push({ status, details: this.state, at: timestamp });
+    if (this.recent.length > RECENT_STATES) {
+      this.recent.shift();
+    }
 
     this.notifyObservers(this.status, this.state, timestamp);
   }
@@ -304,7 +332,12 @@ export class NodeState {
 
       if (data.method === 'restartDelay') {
         if (data.type == 'call') {
-          this.addState('node-restarting', { node: this.shared.node });
+          const seconds = Number(data.arguments?.[0]) || 0;
+          this.addState('node-restarting', {
+            node: this.shared.node,
+            delay: String(seconds),
+            at: new Date(Date.now() + seconds * 1000).toISOString(),
+          });
         }
 
         if (data.type == 'return') {
@@ -379,6 +412,36 @@ export class NodeState {
             market,
           });
         }
+      }
+    }
+
+    if (data.class === 'BalanceHandler' && data.method === 'waitForSol') {
+      if (data.type == 'call') {
+        this.addState('waiting-for-sol', { node: this.shared.node });
+      }
+
+      if (data.type == 'return') {
+        this.addState('sol-funded', {
+          node: this.shared.node,
+          sol: data.result?.sol,
+        });
+      }
+    }
+
+    if (data.class === 'RegisterHandler' && data.method === 'register') {
+      if (data.type == 'call') {
+        this.addState('waiting-for-registration', { node: this.shared.node });
+      }
+
+      if (data.type == 'return') {
+        this.addState('registered', { node: this.shared.node });
+      }
+
+      if (data.type == 'error') {
+        this.addState('registration-failed', {
+          node: this.shared.node,
+          error: `${data.error}`,
+        });
       }
     }
 
