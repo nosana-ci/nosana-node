@@ -24,7 +24,6 @@ vi.mock('../../version/index.js', () => ({ validateCLIVersion: async () => {} })
 vi.mock('../../version/updateWatcher.js', () => ({ updateWatcher: { start() {} } }));
 vi.mock('../checkForMaintenance.js', () => ({ checkForMaintenance: async () => {} }));
 vi.mock('../monitoring/ping/PingHandler.js', () => ({ ping: async () => {} }));
-vi.mock('../utils/wslCheck.js', () => ({ checkWSLStatus: () => {} }));
 vi.mock('../monitoring/reportError.js', () => ({ reportError: async () => {} }));
 vi.mock('../monitoring/reportPodmanDiagnostics.js', () => ({ reportPodmanDiagnostics: () => {} }));
 

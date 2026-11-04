@@ -8,8 +8,6 @@ import type { VmRecord } from '@nosana/vm-orchestrator';
 
 import { CudaCheckSuccessResponse } from '../types/index.js';
 
-import { pkg } from '../../static/index.js';
-
 export type NodeDb = {
   resources: Resources;
   /**
@@ -19,24 +17,7 @@ export type NodeDb = {
    */
   finishedJob?: string;
   info: {
-    version: string;
-    country: string;
-    network: {
-      ip: string;
-      ping_ms: number;
-      download_mbps: number;
-      upload_mbps: number;
-    };
-    system_environment: string;
-    cpu: {
-      model: string;
-      physical_cores: number;
-      logical_cores: number;
-    };
-    disk_gb: number;
-    ram_mb: number;
     gpus: CudaCheckSuccessResponse;
-    protocol: string;
   };
 };
 
@@ -82,29 +63,12 @@ const initial_state: NodeDb = {
     vms: {},
   },
   info: {
-    version: pkg.version,
-    country: '',
-    network: {
-      ip: '',
-      ping_ms: 0,
-      download_mbps: 0,
-      upload_mbps: 0,
-    },
-    system_environment: '',
-    cpu: {
-      model: '',
-      physical_cores: 0,
-      logical_cores: 0,
-    },
-    disk_gb: 0,
-    ram_mb: 0,
     gpus: {
       devices: [],
       runtime_version: 0,
       cuda_driver_version: 0,
       nvml_driver_version: '0.0.0',
     },
-    protocol: '',
   },
 };
 
@@ -145,21 +109,11 @@ export class DB {
       delete (this.db.data as Record<string, unknown>)[legacy];
     }
 
-    if (!this.db.data.info) {
-      this.db.data.info = initial_state.info;
-    }
-
-    if (this.db.data.info) {
-      this.db.data.info = { ...initial_state.info, ...this.db.data.info };
-    }
-
-    // @ts-ignore
-    if (this.db.data.info.disk) {
-      // @ts-ignore
-      delete this.db.data.info.disk; // remove old key
-    }
-
-    this.db.data.info.version = pkg.version;
+    // The node stopped collecting its specs; host-manager has them. Only the
+    // GPU list is still read (see Provider.startJobRuntime).
+    this.db.data.info = {
+      gpus: this.db.data.info?.gpus ?? initial_state.info.gpus,
+    };
 
     this.db.write();
   }

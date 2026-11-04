@@ -12,7 +12,6 @@ import { updateWatcher } from '../version/updateWatcher.js';
 import { checkForMaintenance } from './checkForMaintenance.js';
 import { ping } from './monitoring/ping/PingHandler.js';
 import { LogMonitoringRegistry } from './monitoring/LogMonitoringRegistry.js';
-import { checkWSLStatus } from './utils/wslCheck.js';
 import { IN_JOB_LOOP_ENV } from '../exitCodes.js';
 import { reportError } from './monitoring/reportError.js';
 import { reportPodmanDiagnostics } from './monitoring/reportPodmanDiagnostics.js';
@@ -128,13 +127,6 @@ export default class NodeManager {
     if (this.inJobLoop) {
       await Promise.all([validateCLIVersion(true), checkForMaintenance(true)]);
     }
-
-    /**
-     * WSL check
-     * - Shows warning message for all WSL hosts
-     * - Throws WSLBlockedError after December 15, 2025 to prevent queue joining
-     */
-    checkWSLStatus(this.node.getSystemEnvironment());
 
     /**
      * live job

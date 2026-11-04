@@ -154,10 +154,6 @@ export class BasicNode {
     return nodeAddress();
   }
 
-  public getSystemEnvironment(): string {
-    return this.repository.getNodeInfo().system_environment;
-  }
-
   async stop(): Promise<void> {
     await this.marketHandler.stop();
     await this.runHandler.stop();
