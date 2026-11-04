@@ -79,11 +79,7 @@ export class ApiHandler {
     // if not stop the reverse proxy and set it up again
   }
 
-  /**
-   * Answers on the local port before the node has started: /node/info says
-   * what the node waits for (SOL, registration) to whoever supervises it on
-   * the machine. The public tunnel comes with start(), which listens anew.
-   */
+  /** Listens on the local port only; start() adds the public tunnel and listens anew. */
   public async listenLocally(): Promise<void> {
     if (!this.server) {
       await this.listen();

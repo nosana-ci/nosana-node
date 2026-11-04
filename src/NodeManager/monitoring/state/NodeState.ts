@@ -20,8 +20,8 @@ export const state = (() => {
   };
 })();
 
-/** How many state changes /node/info lists, newest last. */
-const RECENT_STATES = 50;
+/** How many state changes are kept, newest last. */
+const HISTORY_SIZE = 50;
 
 export class NodeState {
   public shared: { [key: string]: string } = {};
@@ -29,17 +29,11 @@ export class NodeState {
 
   private status: string = 'none';
   private state: { [key: string]: any } = {};
-  private since: number = Date.now();
+  private since = Date.now();
   private history: {
     status: string;
     state: { [key: string]: string };
     timestamp: number;
-  }[] = [];
-  /** The states the node went through, each with when it entered it. */
-  private recent: {
-    status: string;
-    details: { [key: string]: any };
-    at: number;
   }[] = [];
   private observers: StateObserver[] = [];
 
@@ -60,11 +54,7 @@ export class NodeState {
     this.shared = {};
   }
 
-  /**
-   * What /node/info says about the node: the state category, the exact status
-   * with its details and since when, and the recent state changes, so a
-   * supervisor outside the container can follow the node without its log.
-   */
+  /** The state category, the exact status with its details and since when, and the recent states. */
   public getNodeInfo() {
     return {
       ...this.info,
@@ -72,10 +62,10 @@ export class NodeState {
       status: this.status,
       details: this.state,
       since: new Date(this.since).toISOString(),
-      history: this.recent.map((r) => ({
-        ...r,
-        state: classifyState(r.status),
-        at: new Date(r.at).toISOString(),
+      history: this.history.map((h) => ({
+        status: h.status,
+        details: h.state,
+        at: new Date(h.timestamp).toISOString(),
       })),
     };
   }
@@ -100,18 +90,12 @@ export class NodeState {
 
   addState(status: string, state: { [key: string]: string }) {
     const timestamp = Date.now();
-    this.history.push({
-      status: this.status,
-      state: this.state,
-      timestamp,
-    });
-
     this.status = status;
     this.state = { ...this.shared, ...state };
     this.since = timestamp;
-    this.recent.push({ status, details: this.state, at: timestamp });
-    if (this.recent.length > RECENT_STATES) {
-      this.recent.shift();
+    this.history.push({ status, state: this.state, timestamp });
+    if (this.history.length > HISTORY_SIZE) {
+      this.history.shift();
     }
 
     this.notifyObservers(this.status, this.state, timestamp);
@@ -421,10 +405,7 @@ export class NodeState {
       }
 
       if (data.type == 'return') {
-        this.addState('sol-funded', {
-          node: this.shared.node,
-          sol: data.result?.sol,
-        });
+        this.addState('sol-funded', { node: this.shared.node });
       }
     }
 

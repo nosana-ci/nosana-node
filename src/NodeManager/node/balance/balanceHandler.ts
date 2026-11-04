@@ -53,34 +53,24 @@ export class BalanceHandler {
     return `SOL balance ${this.balances.sol} should be ${MINIMUM_SOL_BALANCE} or higher. Send some SOL to your node address ${this.address} `;
   }
 
-  /** Whether the last read balance covers the node's transaction fees. */
   public sufficient(): boolean {
     return this.balances.sol >= MINIMUM_SOL_BALANCE;
   }
 
-  /**
-   * Waits for SOL to arrive. Called through the node's logging proxy, so the
-   * node state says the node waits for SOL (and the API can tell), with the
-   * balance it has and the balance it needs as the state's details.
-   */
-  public async waitForSol(): Promise<{ sol: number; required: number }> {
+  /** Waits for SOL to arrive; a state of its own through the logging proxy. */
+  public async waitForSol(): Promise<void> {
     const spinner = ora({
       text: chalk.yellow(this.insufficientSolMessage()),
       discardStdin: false,
     }).start();
     await this.waitForSufficentSol();
     spinner.succeed();
-    return { sol: this.balances.sol, required: MINIMUM_SOL_BALANCE };
   }
 
   public async check(): Promise<void> {
     if (!this.sufficient()) {
       throw new Error(this.insufficientSolMessage());
     }
-  }
-
-  public getSolBalance(): number {
-    return this.balances.sol;
   }
 
   public getNosBalance(): TokenBalanceInfo | undefined {

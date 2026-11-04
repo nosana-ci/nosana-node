@@ -30,7 +30,6 @@ describe("what /node/info says about the node", () => {
     await waiting;
     info = nodeState.getNodeInfo();
     expect(info.state).toBe("STARTING");
-    expect(info.details).toMatchObject({ sol: 0.01 });
     expect(info.history.map((h) => h.status)).toEqual([
       "waiting-for-sol",
       "sol-funded",
@@ -58,7 +57,7 @@ describe("what /node/info says about the node", () => {
     const restarting = nodeState
       .getNodeInfo()
       .history.find((h) => h.status === "node-restarting");
-    expect(restarting?.details.delay).toBe('60');
+    expect(restarting?.details.delay).toBe("60");
     expect(new Date(restarting!.details.at).getTime()).toBeGreaterThanOrEqual(
       before + 60_000
     );
