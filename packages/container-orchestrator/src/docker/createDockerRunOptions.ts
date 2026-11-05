@@ -33,6 +33,7 @@ export function createDockerRunOptions(
     security,
     user,
     group_add,
+    shm_size,
   }: RunContainerArgs,
   gpuOption: string,
 ): ContainerCreateOptions {
@@ -104,6 +105,7 @@ export function createDockerRunOptions(
         ? { SecurityOpt: ['no-new-privileges'] }
         : {}),
       ...(group_add ? { GroupAdd: group_add } : {}),
+      ...(shm_size ? { ShmSize: shm_size } : {}),
     },
   };
 }
