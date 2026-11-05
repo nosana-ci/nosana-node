@@ -38,6 +38,7 @@ describe('DB', () => {
         images: {},
         volumes: {},
         containers: {},
+        vms: {},
       },
       info: {
         version: '0.0.0_TEST',

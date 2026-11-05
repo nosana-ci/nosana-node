@@ -30,3 +30,11 @@ describe('DB written by a node version that ran jobs itself', () => {
     expect(data.resources.images).toBe(images);
   });
 });
+
+describe('DB written before the node ran VMs', () => {
+  it('loads with no VM records', () => {
+    h.data = { resources: { images: {}, volumes: {}, containers: {} } };
+
+    expect(new DB('test').db.data.resources.vms).toEqual({});
+  });
+});

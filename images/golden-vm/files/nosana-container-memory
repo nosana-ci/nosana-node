@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# nosana-container-memory: cap the memory all Docker containers in this VM share
+# (nosana-containers.slice) at the VM's RAM minus a reserve of max(2 GiB, 5%), and
+# give them no swap. The reserve keeps the guest kernel, dockerd and the launcher
+# alive when a job runs out of memory. Runs at every boot, before dockerd
+# (nosana-container-memory.service): the VM's size is the node's choice, not the image's.
+set -euo pipefail
+
+GIB_BYTES=$((1024 * 1024 * 1024))
+MIN_RESERVE_BYTES=$((2 * GIB_BYTES))
+# Below this the VM is too small to cap; containers run uncapped.
+MIN_BUDGET_BYTES=$((512 * 1024 * 1024))
+
+ram_bytes() {
+  local mem_kib
+  mem_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+  echo $((mem_kib * 1024))
+}
+
+reserve_bytes() {
+  local reserve=$(($1 / 20))
+  if [ "$reserve" -lt "$MIN_RESERVE_BYTES" ]; then reserve=$MIN_RESERVE_BYTES; fi
+  echo "$reserve"
+}
+
+apply_budget() {
+  systemctl set-property --runtime nosana-containers.slice \
+    MemoryMax="$1" MemorySwapMax=0
+  # Creates the slice's cgroup now, not at the first container, so memory.max is
+  # in place before anything starts in it.
+  systemctl start nosana-containers.slice
+}
+
+main() {
+  local mem reserve budget
+  mem=$(ram_bytes)
+  reserve=$(reserve_bytes "$mem")
+  budget=$((mem - reserve))
+  if [ "$budget" -lt "$MIN_BUDGET_BYTES" ]; then
+    echo "VM too small for a container memory budget (${mem} bytes RAM); containers uncapped"
+    exit 0
+  fi
+  apply_budget "$budget"
+  echo "Containers share ${budget} bytes of ${mem} bytes RAM (reserve ${reserve})"
+}
+
+main "$@"

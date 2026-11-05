@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "resources": { "images": {}, "volumes": {}, "marketImages": [], "marketVolumes": [] },
+  "inline": {
+    "project": "11111111111111111111111111111111",
+    "host": "11111111111111111111111111111111",
+    "definition": {
+      "version": "0.1",
+      "type": "container",
+      "meta": { "trigger": "cli" },
+      "ops": [
+        {
+          "type": "container/run",
+          "id": "hello",
+          "args": {
+            "image": "ubuntu",
+            "cmd": ["echo", "hello from the nosana golden vm"]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -11,10 +11,12 @@ import { IpfsClientSingleton } from '../ipfs/IpfsClient.js';
 import { runNodeCommand } from './commands/run/command.js';
 import { startNodeCommand } from './commands/start/command.js';
 import { nodePruneCommand } from './commands/prune/command.js';
+import { vmSetupCommand } from './commands/vm-setup/command.js';
 
 export * from './commands/run/command.js';
 export * from './commands/start/command.js';
 export * from './commands/prune/command.js';
+export * from './commands/vm-setup/command.js';
 
 export const createNosanaCLI = (version: string) =>
   new Command()
@@ -46,3 +48,4 @@ export const createNosanaCLI = (version: string) =>
     .addCommand(runNodeCommand)
     .addCommand(startNodeCommand)
     .addCommand(addressCommand)
+    .addCommand(vmSetupCommand)

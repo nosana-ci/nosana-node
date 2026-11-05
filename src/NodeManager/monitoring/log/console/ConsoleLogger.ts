@@ -3,6 +3,7 @@ import ora, { Ora } from 'ora';
 import { MultiBar, Presets, SingleBar } from 'cli-progress';
 
 import { log, LogObserver, NodeLogEntry } from '../NodeLog.js';
+import { VM_SETUP_NODE_LOG_METHOD } from '../vmSetupLog.js';
 import { convertFromBytes } from '../../../utils/convertFromBytes.js';
 import { formatTime } from '@nosana/common';
 
@@ -31,6 +32,8 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
   private shutdownAfterJob = false;
+  /** A job VM is being set up inside the task window: its bar says so until the ops run. */
+  private settingUpVm = false;
   private renderTaskManagerBar: (() => string) | undefined;
 
   private expiry: number | undefined;
@@ -46,6 +49,19 @@ export class ConsoleLogger implements LogObserver {
 
   public isNodeObserver() {
     return this.isNode;
+  }
+
+  private isBenchmarkWindow(): boolean {
+    return this.taskManagerStartMethod === 'BenchmarkTaskManager.start';
+  }
+
+  /**
+   * A job VM set up inside the task window: its bar says so while the VM boots and, in a
+   * benchmark, until the first op reports (its progress clears it); not once the setup fails.
+   */
+  private showVmSetupInWindow(type: string): void {
+    this.settingUpVm = type === 'process' || (type === 'success' && this.isBenchmarkWindow());
+    if (this.renderTaskManagerBar) this.spinner.text = this.renderTaskManagerBar();
   }
 
   public update(log: NodeLogEntry, isNode: boolean = true) {
@@ -123,6 +139,7 @@ export class ConsoleLogger implements LogObserver {
         const activeRenderBase = `${chalk.bgGreenBright.black.bold(this.taskManagerLabel)} ${chalk.reset('')}`;
 
         this.taskManagerActive = true;
+        this.settingUpVm = false;
         this.pending = true;
         this.expiry = log.payload?.expiry;
         // From the run's start onchain when known, so a job taken over after
@@ -135,7 +152,10 @@ export class ConsoleLogger implements LogObserver {
         const modePlate = () => this.shutdownAfterJob
           ? `${chalk.red('[s]')} ${chalk.red.bold('cancel')} ${chalk.red('shutdown after job')}`
           : chalk.dim('[s] shutdown after job');
-        const renderBar = (duration = 0) => isBenchmark
+        const setupPlate = `${chalk.bgYellow.black.bold('  Setting up VM  ')} ${chalk.reset('')}`;
+        const renderBar = (duration = 0) => this.settingUpVm
+          ? `${activeRenderBase} ${setupPlate}`
+          : isBenchmark
           ? `${activeRenderBase} ${chalk.bgYellow.black.bold(`  Ops: ${this.benchmarkProgress.completed}/${this.benchmarkProgress.total}  `)} ${chalk.reset('')}`
           : `${activeRenderBase} ${chalk.bgYellow.black.bold(`  ⏱ Duration: ${formatTime(duration)}  `)} ${chalk.reset('')} ${chalk.bgBlue.black.bold(`  ⚡ Max Duration: ${formatTime(this.expiry ?? 0)}  `)} ${modePlate()}`;
         this.renderTaskManagerBar = () => renderBar((Date.now() - startTime) / 1000);
@@ -157,7 +177,7 @@ export class ConsoleLogger implements LogObserver {
       // While TaskManager is active, swallow all logs except the stop signal
       if (this.taskManagerActive) {
         if (log.method === this.taskManagerStartMethod) {
-          const endingSuffix = this.taskManagerStartMethod === 'BenchmarkTaskManager.start'
+          const endingSuffix = this.isBenchmarkWindow()
             ? ' Completed'
             : ` Ending ${log.job}...`;
           this.spinner.succeed(renderBase + endingSuffix);
@@ -166,10 +186,16 @@ export class ConsoleLogger implements LogObserver {
           return;
         }
 
+        if (log.method === VM_SETUP_NODE_LOG_METHOD) {
+          this.showVmSetupInWindow(log.type);
+          return;
+        }
+
         if (
           log.method === 'BenchmarkTaskManager.progress' &&
-          this.taskManagerStartMethod === 'BenchmarkTaskManager.start'
+          this.isBenchmarkWindow()
         ) {
+          this.settingUpVm = false;
           const { completed, total } = log.payload ?? {};
           if (typeof completed === 'number' && typeof total === 'number') {
             this.benchmarkProgress = { completed, total };

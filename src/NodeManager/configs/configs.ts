@@ -20,6 +20,10 @@ export type configType = {
   resourceManager: {
     containerImage: string;
   };
+  vm: {
+    /** The golden VM image a `--vm` node boots each job's runtime in; '' when unset. */
+    image: string;
+  };
   minDiskSpace: number;
   network: 'devnet' | 'mainnet';
 };
@@ -45,6 +49,9 @@ export const configs = (options?: { [key: string]: any }): configType => {
     },
     resourceManager: {
       containerImage: loadConfigurationValue('RESOURCE_MANAGER_IMAGE'),
+    },
+    vm: {
+      image: loadConfigurationValue('GOLDEN_VM_IMAGE', ''),
     },
     minDiskSpace: parseInt(loadConfigurationValue('MIN_DISK_SPACE')),
     network: options?.network ?? nodeConfigs.getNetwork(),

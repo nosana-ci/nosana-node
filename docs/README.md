@@ -56,6 +56,8 @@ Individual pages for each module:
 
 [Literals (Pipeline)](Nosana%20Node%20Documentation%2014aa27e638658070af2ad51b1415f8be/Literals%20(Pipeline)%20256a27e63865801e8cfffc5517617d4a.md)
 
+[VM runtime (`--vm`)](vm-runtime.md)
+
 ### Purpose
 
 This documentation serves as a comprehensive guide to understanding the Node's architecture, facilitating development, debugging, and future enhancements. Each section is designed to provide clarity and actionable insights into the Node system's workings.

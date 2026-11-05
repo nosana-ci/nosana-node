@@ -30,7 +30,6 @@ const TEST_ADDRESS = 'test-address';
 describe('Provider', () => {
   let provider: Provider;
   let mockContainerOrchestration: any;
-  let mockRepository: any;
   let mockResourceManager: any;
 
   beforeEach(() => {
@@ -62,8 +61,6 @@ describe('Provider', () => {
       socketPath: '/var/run/docker.sock',
     };
 
-    mockRepository = {};
-
     mockResourceManager = {
       images: {
         setImage: vi.fn(),
@@ -74,7 +71,6 @@ describe('Provider', () => {
 
     provider = new Provider(
       mockContainerOrchestration,
-      mockRepository,
       mockResourceManager,
     );
   });

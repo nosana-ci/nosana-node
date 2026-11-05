@@ -1,0 +1,4 @@
+# Build artifacts
+output/
+*.qcow2
+*.sha256

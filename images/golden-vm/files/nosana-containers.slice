@@ -1,0 +1,8 @@
+# The cgroup every Docker container in the VM runs in (dockerd's cgroup-parent,
+# set in daemon.json by scripts/30-nosana-launcher.sh), so they share one memory
+# budget. MemoryMax is set at boot by nosana-container-memory.service.
+[Unit]
+Description=Every Docker container in the VM, under one memory budget
+
+[Slice]
+MemoryAccounting=yes

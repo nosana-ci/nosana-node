@@ -9,13 +9,19 @@ import express, {
 } from 'express';
 import { describeError } from '@nosana/common';
 import {
+  isReadableStatus,
   JOB_RUNTIME_HOST_PATHS as PATHS,
+  writeJsonAtomic,
+  type JobRuntimeStatus,
   type StopRequest,
   type StopReason,
 } from '@nosana/job-runtime/host';
 
 /** The longest unix socket path every platform takes (macOS: 104 with the NUL). */
 const MAX_SOCKET_PATH_BYTES = 103;
+
+/** The largest status taken: an inline run's last carries its whole flow state. */
+const STATUS_BODY_LIMIT = '256mb';
 
 export interface JobRuntimeHostOptions {
   /** The socket the server listens on, in the directory the sidecar binds. */
@@ -24,6 +30,10 @@ export interface JobRuntimeHostOptions {
   jobAddress: string;
   /** Signs an authorization header for the job address with the node wallet. */
   sign: (jobAddress: string) => Promise<string>;
+  /** Where the sidecar's status is kept, in the job's directory. */
+  statusFile: string;
+  /** Each status the sidecar sends, once it is kept. */
+  onStatus?: (status: JobRuntimeStatus) => void;
 }
 
 /** A handler whose rejection goes to the error handler. */
@@ -38,7 +48,7 @@ function handle(
 /**
  * The node's side of a job's runtime socket (see @nosana/job-runtime/host):
  * what the job's sidecar needs of the node live, for the one job it was made
- * for: the node's signature, and the job's stop.
+ * for: the node's signature, the job's stop, and keeping its status.
  */
 export class JobRuntimeHost {
   private readonly server: http.Server;
@@ -109,6 +119,16 @@ export class JobRuntimeHost {
       if (this.stopRequest) return res.json(this.stopRequest);
       this.stopWaiters.add(res);
       res.once('close', () => this.stopWaiters.delete(res));
+    });
+
+    app.put(PATHS.status, express.json({ limit: STATUS_BODY_LIMIT }), (req, res) => {
+      const status: unknown = req.body;
+      if (!isReadableStatus(status)) {
+        return res.status(400).json({ error: 'not a job runtime status' });
+      }
+      writeJsonAtomic(options.statusFile, status);
+      res.status(204).end();
+      options.onStatus?.(status);
     });
 
     app.use((_req: Request, res: Response) => {

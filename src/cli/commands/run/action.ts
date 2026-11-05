@@ -1,24 +1,16 @@
 import util from 'util';
-import type { Readable } from 'stream';
 import type { JobDefinition } from '@nosana/kit';
 
-import { Provider } from '../../../NodeManager/provider/Provider.js';
 import { ResourceManager } from '../../../NodeManager/node/resource/resourceManager.js';
 import { NodeRepository } from '../../../NodeManager/repository/NodeRepository.js';
 import { DB } from '../../../NodeManager/db/index.js';
-import {
-  parseLogFrames,
-  selectContainerOrchestrationProvider,
-  type ContainerOrchestrationInterface,
-} from '@nosana/container-orchestrator';
-import {
-  JOB_RUNTIME_CONTAINER_PREFIX,
-  StopReasons,
-} from '@nosana/job-runtime/host';
+import { selectContainerOrchestrationProvider } from '@nosana/container-orchestrator';
+import { StopReasons } from '@nosana/job-runtime/host';
 import { nodeOrchestrationHooks } from '../../../NodeManager/provider/orchestrationHooks.js';
 import { log } from '../../../NodeManager/monitoring/log/NodeLog.js';
 import { ConsoleLogger } from '../../../NodeManager/monitoring/log/console/ConsoleLogger.js';
 import { JobRuntimeSession } from '../../../NodeManager/node/job/JobRuntimeSession.js';
+import { selectJobRuntimeEnvironment } from '../../../NodeManager/node/job/selectJobRuntimeEnvironment.js';
 import { loadJobDefinitionFromFile } from '../../../NodeManager/utils/jobDefinitionParser.js';
 import { generateDeploymentEndpointsTable } from './generateDeploymentEndpointsTable.js';
 import { generateRandomId } from '../../../NodeManager/node/utils/generateRandomId.js';
@@ -28,8 +20,8 @@ import { createLoggingProxy } from '@nosana/common';
 
 /**
  * Runs a job definition here, as an inline run in a job runtime sidecar (the
- * way a node runs its jobs), showing the sidecar's own output, and prints the
- * flow state it hands back.
+ * way a node runs its jobs; in a VM with `--vm`), showing the sidecar's own
+ * output, and prints the flow state it hands back.
  */
 export async function runJob(
   jobDefinitionFile: string,
@@ -72,11 +64,12 @@ export async function runJob(
       repository,
     );
 
-    const provider = new Provider(
+    const environment = selectJobRuntimeEnvironment(options, {
       containerOrchestration,
       repository,
       resourceManager,
-    );
+      dataDir: store.dir,
+    });
 
     const logger = new ConsoleLogger(false);
     logger.addObserver();
@@ -85,7 +78,7 @@ export async function runJob(
 
     const session = new JobRuntimeSession({
       sdk: getKit(),
-      provider,
+      environment,
       dataDir: store.dir,
       jobAddress: job,
       project: node,
@@ -101,8 +94,8 @@ export async function runJob(
 
     await session.start();
     try {
-      const output = await followJobRuntime(
-        containerOrchestration,
+      // The sidecar's console, or the VM's serial console with it in.
+      const stopOutput = await environment.output(
         job,
         readJobRuntimeConsole(
           (entry) => logger.update(entry, logger.isNodeObserver()),
@@ -110,7 +103,7 @@ export async function runJob(
         ),
       );
       const result = (await session.done)?.result;
-      output?.destroy();
+      stopOutput?.();
 
       console.log(
         '\nResult: ',
@@ -139,36 +132,6 @@ export async function runJob(
     console.error(formattedError);
   }
   process.exit();
-}
-
-/**
- * Follows the sidecar's console as it runs (its phases, then the summary of
- * the operations), handing it to `read`. Undefined when its output cannot be
- * followed; the run goes on.
- */
-async function followJobRuntime(
-  containerOrchestration: ContainerOrchestrationInterface,
-  job: string,
-  read: (stream: 'stdout' | 'stderr', text: string) => void,
-): Promise<Readable | undefined> {
-  try {
-    const output = (await containerOrchestration
-      .getContainer(JOB_RUNTIME_CONTAINER_PREFIX + job)
-      .logs({ follow: true, stdout: true, stderr: true })) as unknown as Readable;
-
-    let rest: Buffer = Buffer.alloc(0);
-    output.on('data', (chunk: Buffer) => {
-      const parsed = parseLogFrames(Buffer.concat([rest, chunk]));
-      rest = parsed.rest;
-      for (const { type, log } of parsed.logs) {
-        read(type === 'stderr' ? 'stderr' : 'stdout', log ?? '');
-      }
-    });
-    output.on('error', () => undefined);
-    return output;
-  } catch {
-    return undefined;
-  }
 }
 
 async function resolveJobDefinition(

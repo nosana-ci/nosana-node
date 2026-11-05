@@ -8,8 +8,8 @@ import { logEmitter } from '@nosana/common';
 import type { JobRuntimeStatus } from '@nosana/job-runtime/host';
 
 import { HostManager, type SubmitBenchmarkBody } from './hostManager.js';
-import { Provider } from "../../provider/Provider.js";
 import { JobRuntimeSession } from '../job/JobRuntimeSession.js';
+import type { JobRuntimeEnvironment } from '../job/JobRuntimeEnvironment.js';
 import { nodeAddress } from '../../sdk/index.js';
 
 /**
@@ -47,7 +47,7 @@ export class Benchmark {
     private benchmarkId: string,
     private jobDefinition: JobDefinition,
     private sdk: NosanaClient,
-    private provider: Provider,
+    private environment: JobRuntimeEnvironment,
     /** The node's data directory, where the run's directory is made. */
     private dataDir: string,
   ) { }
@@ -72,7 +72,7 @@ export class Benchmark {
 
     const session = new JobRuntimeSession({
       sdk: this.sdk,
-      provider: this.provider,
+      environment: this.environment,
       dataDir: this.dataDir,
       jobAddress: this.benchmarkId,
       project: node,

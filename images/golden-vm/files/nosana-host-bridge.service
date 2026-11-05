@@ -1,0 +1,27 @@
+# The job's host.sock in the guest (/var/lib/nosana/host/host.sock), each
+# connection carried over vsock to the node's listener (host CID 2,
+# HOST_VSOCK_PORT from runtime.env), which the node joins to the host.sock it
+# serves in the job's directory. The sidecar reaches it at /nosana-host/host.sock.
+[Unit]
+Description=Nosana host socket bridge (the job's host.sock, over vsock to the node)
+# cloud-init writes the job directory (seed.json, runtime.env) in its network
+# stage: cloud-init.service, renamed cloud-init-network.service in cloud-init
+# 24.3. Ordering after a unit that does not exist is a no-op, so both are named.
+After=cloud-init.service cloud-init-network.service
+# Only when the node delivered a job; otherwise the image is a plain box.
+ConditionPathExists=/var/lib/nosana/host/seed.json
+
+[Service]
+Type=simple
+EnvironmentFile=/var/lib/nosana/runtime.env
+# unlink-early clears a socket left by an earlier socat; the directory, not the
+# file, is bound into the container, so it sees the new socket.
+ExecStart=/usr/bin/socat UNIX-LISTEN:/var/lib/nosana/host/host.sock,fork,unlink-early,mode=0666 VSOCK-CONNECT:2:${HOST_VSOCK_PORT}
+Restart=always
+RestartSec=1
+# The job's only way to the node: must outlive a job that runs out of memory.
+OOMScoreAdjust=-1000
+MemoryMin=32M
+
+[Install]
+WantedBy=multi-user.target

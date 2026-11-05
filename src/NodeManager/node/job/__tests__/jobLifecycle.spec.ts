@@ -58,13 +58,13 @@ function finished(result: JobRuntimeStatus['result']): JobRuntimeStatus {
  * A job from the node's side: it starts the job's runtime with the job's
  * address, waits for it to exit and finishes the job from what it left in
  * the job's directory. The sidecar's part is played here: a HostClient on
- * the job's socket, files in the directory, and the exits the provider
- * answers.
+ * the job's socket, files in the directory, and the exits the runtime
+ * environment answers.
  */
 describe('JobHandler with a job runtime', () => {
   let dataDir: string;
   let kit: any;
-  let provider: any;
+  let environment: any;
   let repository: { setFinishedJob: ReturnType<typeof vi.fn> };
   let handler: JobHandler;
   let sidecar: HostClient;
@@ -74,11 +74,9 @@ describe('JobHandler with a job runtime', () => {
   const jobDir = () => path.join(dataDir, 'jobs', JOB);
   const socketPath = () => path.join(jobDir(), 'host.sock');
 
-  /** The sidecar writes its last status (if any) and exits. */
-  const exitWith = (result?: JobRuntimeStatus['result'], exitCode = 0) => {
-    if (result) {
-      fs.writeFileSync(path.join(jobDir(), 'status.json'), JSON.stringify(finished(result)));
-    }
+  /** The sidecar sends its last status (if any) over the socket and exits. */
+  const exitWith = async (result?: JobRuntimeStatus['result'], exitCode = 0) => {
+    if (result) await sidecar.reportStatus(finished(result));
     exitRuntime({ exitCode });
   };
 
@@ -91,7 +89,7 @@ describe('JobHandler with a job runtime', () => {
 
   const leftBehind = () => {
     fs.mkdirSync(jobDir(), { recursive: true });
-    provider.hasJobRuntime.mockResolvedValue(true);
+    environment.has.mockResolvedValue(true);
   };
 
   beforeEach(async () => {
@@ -116,24 +114,22 @@ describe('JobHandler with a job runtime', () => {
         ),
       },
     };
-    provider = {
-      hasJobRuntime: vi.fn(async () => false),
-      isJobRuntimeOutdated: vi.fn(async () => false),
-      startJobRuntime: vi.fn(async () => undefined),
-      stopJobRuntime: vi.fn(async () => undefined),
-      waitForJobRuntime: vi.fn(
+    environment = {
+      cacheSnapshot: vi.fn(() => SNAPSHOT),
+      writeBackCache: vi.fn(),
+      has: vi.fn(async () => false),
+      isOutdated: vi.fn(async () => false),
+      start: vi.fn(async () => undefined),
+      remove: vi.fn(async () => undefined),
+      wait: vi.fn(
         () => new Promise((resolve) => (exitRuntime = resolve)),
       ),
-      restartJobRuntime: vi.fn(async () => undefined),
-      resourceManager: {
-        jobCacheSnapshot: vi.fn(() => SNAPSHOT),
-        applyJobCacheChanges: vi.fn(),
-      },
+      restart: vi.fn(async () => undefined),
     };
     vi.spyOn(IpfsClientSingleton, 'pin').mockResolvedValue(NODE_HASH);
 
     repository = { setFinishedJob: vi.fn() };
-    handler = new JobHandler(kit, provider, repository, dataDir);
+    handler = new JobHandler(kit, environment, repository, dataDir);
     await handler.claim(JOB);
     sidecar = new HostClient(socketPath(), { retryDelayMs: 10, retryAttempts: 50 });
   });
@@ -151,7 +147,7 @@ describe('JobHandler with a job runtime', () => {
     expect(await handler.start(job)).toBe(true);
 
     // An onchain job's sidecar keeps the text console.
-    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    expect(environment.start).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
     expect(readJson<JobRuntimeSeed>(path.join(jobDir(), 'seed.json'))).toEqual({
       version: 1,
       resources: SNAPSHOT,
@@ -165,11 +161,9 @@ describe('JobHandler with a job runtime', () => {
     await handler.start(job);
     const completed = vi.fn();
     handler.accountEmitter.on('completed', completed);
-    const changes = { version: 1, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(jobDir(), 'resources.json'), JSON.stringify(changes));
 
     const running = handler.runWithErrorHandling();
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     expect(completed).toHaveBeenCalledOnce();
 
@@ -179,30 +173,16 @@ describe('JobHandler with a job runtime', () => {
     expect(IpfsClientSingleton.pin).not.toHaveBeenCalled();
     // Its run, should an RPC still answer it, is not taken again.
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
-    expect(provider.resourceManager.applyJobCacheChanges).toHaveBeenCalledWith(changes);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
-    expect(fs.existsSync(jobDir())).toBe(false);
-  });
-
-  it('leaves out cache changes of a version it does not know', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await handler.start(job);
-    const changes = { version: 2, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(jobDir(), 'resources.json'), JSON.stringify(changes));
-
-    const running = handler.runWithErrorHandling();
-    exitWith({ ipfsHash: RUNTIME_HASH });
-    await running;
-    await handler.finish(StopReasons.COMPLETED);
-
-    expect(provider.resourceManager.applyJobCacheChanges).not.toHaveBeenCalled();
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    // Before the directory goes, whatever the environment keeps of the cache.
+    expect(environment.writeBackCache).toHaveBeenCalledWith(jobDir(), JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
   });
 
   it('pins the outcome itself when the runtime’s status is not one it can read', async () => {
     await handler.start(job);
     const running = handler.runWithErrorHandling();
+    // Written by a sidecar of an earlier release; the socket refuses it.
     fs.writeFileSync(
       path.join(jobDir(), 'status.json'),
       JSON.stringify({ ...finished(undefined), result: { ipfsHash: 42 } }),
@@ -224,15 +204,15 @@ describe('JobHandler with a job runtime', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
     // The exited container is still there.
-    provider.hasJobRuntime.mockResolvedValue(true);
+    environment.has.mockResolvedValue(true);
 
     const running = handler.runWithErrorHandling();
-    exitWith(undefined, 137);
+    await exitWith(undefined, 137);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(provider.restartJobRuntime).toHaveBeenCalledWith(JOB);
-    expect(provider.startJobRuntime).toHaveBeenCalledOnce();
+    expect(environment.restart).toHaveBeenCalledWith(JOB);
+    expect(environment.start).toHaveBeenCalledOnce();
 
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
@@ -243,18 +223,18 @@ describe('JobHandler with a job runtime', () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
-    provider.startJobRuntime.mockClear();
+    environment.start.mockClear();
 
     const running = handler.runWithErrorHandling();
     // Removed from under the node (`docker rm -f`): the wait says gone.
     exitRuntime(undefined);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(provider.restartJobRuntime).not.toHaveBeenCalled();
-    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    expect(environment.restart).not.toHaveBeenCalled();
+    expect(environment.start).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
     // Its seed is still there for it.
     expect(fs.existsSync(path.join(jobDir(), 'seed.json'))).toBe(true);
 
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
@@ -265,16 +245,16 @@ describe('JobHandler with a job runtime', () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
-    provider.startJobRuntime.mockClear();
+    environment.start.mockClear();
 
     const running = handler.runWithErrorHandling();
     // The wait saw the exit of a container being removed; it is gone since.
-    exitWith(undefined, 137);
+    await exitWith(undefined, 137);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(provider.restartJobRuntime).not.toHaveBeenCalled();
-    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    expect(environment.restart).not.toHaveBeenCalled();
+    expect(environment.start).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
 
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
   });
 
@@ -282,16 +262,34 @@ describe('JobHandler with a job runtime', () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handler.start(job);
-    provider.hasJobRuntime.mockResolvedValue(true);
+    environment.has.mockResolvedValue(true);
 
     const running = handler.runWithErrorHandling();
     for (let i = 0; i <= 5; i++) {
-      exitWith(undefined, 1);
+      await exitWith(undefined, 1);
       await vi.advanceTimersByTimeAsync(5_000);
     }
     await running;
 
-    expect(provider.restartJobRuntime).toHaveBeenCalledTimes(5);
+    expect(environment.restart).toHaveBeenCalledTimes(5);
+  });
+
+  it('finishes at once on a runtime its environment does not restart (a VM) that stopped before its result', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    environment.restart = undefined;
+    environment.has.mockResolvedValue(true);
+    await handler.start(job);
+    environment.start.mockClear();
+
+    const running = handler.runWithErrorHandling();
+    await exitWith(undefined, 1);
+    await running;
+    await handler.finish(StopReasons.COMPLETED);
+
+    expect(environment.start).not.toHaveBeenCalled();
+    expect(environment.wait).toHaveBeenCalledOnce();
+    // No result: the node pins the outcome itself.
+    expectFinished(NODE_HASH);
   });
 
   it('takes over a runtime that outlived the node, and finishes from it', async () => {
@@ -300,37 +298,37 @@ describe('JobHandler with a job runtime', () => {
     const signed = sidecar.signAuth();
 
     expect(await handler.start(job)).toBe(true);
-    expect(provider.startJobRuntime).not.toHaveBeenCalled();
+    expect(environment.start).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(jobDir(), 'seed.json'))).toBe(false);
     expect(await signed).toBe(`signed:${JOB}`);
 
     const running = handler.runWithErrorHandling();
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
     expectFinished(RUNTIME_HASH);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
   });
 
   it('replaces a taken-over runtime on an older image with one on the node’s, and follows that', async () => {
     leftBehind();
-    provider.isJobRuntimeOutdated.mockResolvedValue(true);
+    environment.isOutdated.mockResolvedValue(true);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     // The old sidecar's requests must find the socket before it is replaced.
-    provider.startJobRuntime.mockImplementation(async () => {
+    environment.start.mockImplementation(async () => {
       expect(fs.existsSync(socketPath())).toBe(true);
     });
 
     expect(await handler.start(job)).toBe(true);
 
-    expect(provider.startJobRuntime).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
+    expect(environment.start).toHaveBeenCalledWith(JOB, jobDir(), 'onchain', undefined);
     // The seed is the old one: the new sidecar resumes from the volume.
     expect(fs.existsSync(path.join(jobDir(), 'seed.json'))).toBe(false);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('older job runtime image'));
 
     const running = handler.runWithErrorHandling();
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
@@ -339,8 +337,8 @@ describe('JobHandler with a job runtime', () => {
 
   it('keeps following a taken-over runtime it could not replace', async () => {
     leftBehind();
-    provider.isJobRuntimeOutdated.mockResolvedValue(true);
-    provider.startJobRuntime.mockRejectedValue(new Error('no space left on device'));
+    environment.isOutdated.mockResolvedValue(true);
+    environment.start.mockRejectedValue(new Error('no space left on device'));
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -348,7 +346,7 @@ describe('JobHandler with a job runtime', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no space left'));
 
     const running = handler.runWithErrorHandling();
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await running;
     await handler.finish(StopReasons.COMPLETED);
 
@@ -361,7 +359,7 @@ describe('JobHandler with a job runtime', () => {
       path.join(jobDir(), 'status.json'),
       JSON.stringify(finished({ ipfsHash: RUNTIME_HASH })),
     );
-    provider.waitForJobRuntime.mockResolvedValue({ exitCode: 0 });
+    environment.wait.mockResolvedValue({ exitCode: 0 });
 
     await handler.start(job);
     await handler.runWithErrorHandling();
@@ -376,14 +374,14 @@ describe('JobHandler with a job runtime', () => {
     expect(await handler.attachExpired(job)).toBe(true);
     const stopping = handler.stopJob(StopReasons.EXPIRED);
     expect(await sidecar.waitForStop()).toBe('expired');
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await stopping;
 
     await handler.finish(StopReasons.EXPIRED);
 
-    expect(provider.startJobRuntime).not.toHaveBeenCalled();
+    expect(environment.start).not.toHaveBeenCalled();
     // Stopped as it is, whatever image it is on.
-    expect(provider.isJobRuntimeOutdated).not.toHaveBeenCalled();
+    expect(environment.isOutdated).not.toHaveBeenCalled();
     expectFinished(RUNTIME_HASH);
   });
 
@@ -397,7 +395,7 @@ describe('JobHandler with a job runtime', () => {
 
     const stopping = handler.stopJob(StopReasons.STOPPED);
     expect(await sidecar.waitForStop()).toBe('stopped');
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await stopping;
 
     await handler.finish(StopReasons.STOPPED);
@@ -410,13 +408,13 @@ describe('JobHandler with a job runtime', () => {
 
   it('keeps the runtime of a job whose result could not be submitted', async () => {
     await handler.start(job);
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     kit.solana.buildSignAndSend.mockRejectedValue(new Error('blockhash not found'));
 
     await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow('blockhash');
 
     expect(repository.setFinishedJob).not.toHaveBeenCalled();
-    expect(provider.stopJobRuntime).not.toHaveBeenCalled();
+    expect(environment.remove).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(jobDir(), 'status.json'))).toBe(true);
     // Its socket goes with this node; the next one serves it again.
     expect(fs.existsSync(socketPath())).toBe(false);
@@ -424,30 +422,30 @@ describe('JobHandler with a job runtime', () => {
 
   it('submits a kept job’s result on the next start, without running it again', async () => {
     await handler.start(job);
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     kit.solana.buildSignAndSend.mockRejectedValueOnce(new Error('blockhash not found'));
     await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
     // The next node process: the sidecar is there, exited with its result.
-    const next = new JobHandler(kit, provider, repository, dataDir);
+    const next = new JobHandler(kit, environment, repository, dataDir);
     await next.claim(JOB);
-    provider.hasJobRuntime.mockResolvedValue(true);
-    provider.waitForJobRuntime.mockResolvedValue({ exitCode: 0 });
+    environment.has.mockResolvedValue(true);
+    environment.wait.mockResolvedValue({ exitCode: 0 });
 
     await next.start(job);
     await next.runWithErrorHandling();
     await next.finish(StopReasons.COMPLETED);
 
-    expect(provider.startJobRuntime).toHaveBeenCalledOnce();
+    expect(environment.start).toHaveBeenCalledOnce();
     expectFinished(RUNTIME_HASH);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
     (next as any).stopListeningForAccountChanges();
   });
 
   it('retries a failed submit as the node stops, from the kept result', async () => {
     await handler.start(job);
     handler.register(JOB, run, job);
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     kit.solana.buildSignAndSend.mockRejectedValueOnce(new Error('blockhash not found'));
     await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
@@ -455,12 +453,12 @@ describe('JobHandler with a job runtime', () => {
 
     expect(IpfsClientSingleton.pin).not.toHaveBeenCalled();
     expectFinished(RUNTIME_HASH);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
   });
 
   it('removes the runtime of a job whose run is already closed onchain', async () => {
     await handler.start(job);
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     // the kit's finish finds no run for the job
     kit.jobs.finish.mockRejectedValue(
       new Error('Failed to create finish instruction: No job run account found for the specified job'),
@@ -468,27 +466,26 @@ describe('JobHandler with a job runtime', () => {
 
     await expect(handler.finish(StopReasons.COMPLETED)).rejects.toThrow();
 
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
   });
 
   it('sweeps the directories of jobs nothing comes back for, keeping their cache changes', async () => {
     const left = path.join(dataDir, 'jobs', 'old-job');
     fs.mkdirSync(left, { recursive: true });
-    const changes = { version: 1, images: { 'img:1': { usage: 1 } }, volumes: {} };
-    fs.writeFileSync(path.join(left, 'resources.json'), JSON.stringify(changes));
     fs.mkdirSync(jobDir(), { recursive: true });
 
     await handler.removeLeftoverJobs(JOB);
 
     expect(fs.existsSync(left)).toBe(false);
     expect(fs.existsSync(jobDir())).toBe(true);
-    expect(provider.resourceManager.applyJobCacheChanges).toHaveBeenCalledWith(changes);
+    expect(environment.writeBackCache).toHaveBeenCalledWith(left, 'old-job');
+    expect(environment.writeBackCache).not.toHaveBeenCalledWith(jobDir(), JOB);
   });
 
   it('pins the outcome itself when the runtime published no result', async () => {
     await handler.start(job);
-    exitWith({ error: 'Failed to publish the job result: gateway down' });
+    await exitWith({ error: 'Failed to publish the job result: gateway down' });
 
     await handler.finish(StopReasons.EXPIRED);
 
@@ -503,10 +500,10 @@ describe('JobHandler with a job runtime', () => {
   });
 
   it('finishes a job whose runtime never started as failed', async () => {
-    provider.startJobRuntime.mockRejectedValue(new Error('no space left on device'));
+    environment.start.mockRejectedValue(new Error('no space left on device'));
 
     expect(await handler.start(job)).toBe(false);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
     expect(fs.existsSync(jobDir())).toBe(false);
 
     await handler.finish(StopReasons.COMPLETED);
@@ -527,11 +524,11 @@ describe('JobHandler with a job runtime', () => {
 
     const stopped = handler.nodeStop();
     expect(await sidecar.waitForStop()).toBe('quit');
-    exitWith({ ipfsHash: RUNTIME_HASH });
+    await exitWith({ ipfsHash: RUNTIME_HASH });
     await stopped;
 
     expectFinished(RUNTIME_HASH);
     expect(repository.setFinishedJob).toHaveBeenCalledWith(JOB);
-    expect(provider.stopJobRuntime).toHaveBeenCalledWith(JOB);
+    expect(environment.remove).toHaveBeenCalledWith(JOB);
   });
 });

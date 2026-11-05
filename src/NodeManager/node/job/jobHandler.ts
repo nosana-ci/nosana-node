@@ -8,13 +8,13 @@ import {
   type Address,
   isRunClosedError,
 } from '@nosana/kit';
-import { Provider } from '../../provider/Provider.js';
 import { IpfsClientSingleton } from '../../../ipfs/IpfsClient.js';
 import { applyLoggingProxyToClass } from '@nosana/common';
 import { outcomeOnlyResult, StopReason, StopReasons } from '@nosana/job-runtime/host';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
 import { JobRegistry } from './JobRegistry.js';
 import { JobRuntimeSession } from './JobRuntimeSession.js';
+import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 import { reportError } from '../../monitoring/reportError.js';
 import { watch } from '../utils/subscription.js';
 
@@ -49,7 +49,7 @@ export class JobHandler {
 
   constructor(
     private kit: NosanaClient,
-    private provider: Provider,
+    private environment: JobRuntimeEnvironment,
     /** Keeps the last job submitted, whose run the node must not take again. */
     private repository: Pick<NodeRepository, 'setFinishedJob'>,
     /** Holds each running job's directory. */
@@ -241,7 +241,7 @@ export class JobHandler {
     const runtime = this.session(job);
 
     try {
-      if (await this.provider.hasJobRuntime(jobId)) {
+      if (await this.environment.has(jobId)) {
         await runtime.attach({ renew: true });
         console.log(`Reattached to the runtime of job ${jobId}`);
       } else {
@@ -271,7 +271,7 @@ export class JobHandler {
    * it can be stopped and its result submitted; false when it has none.
    */
   async attachExpired(job: Job): Promise<boolean> {
-    if (!(await this.provider.hasJobRuntime(this.jobId()))) return false;
+    if (!(await this.environment.has(this.jobId()))) return false;
 
     const runtime = this.session(job);
 
@@ -283,7 +283,7 @@ export class JobHandler {
   private session(job: Job): JobRuntimeSession {
     return new JobRuntimeSession({
       sdk: this.kit,
-      provider: this.provider,
+      environment: this.environment,
       dataDir: this.dataDir,
       jobAddress: this.jobId(),
       project: job.project,
@@ -296,7 +296,7 @@ export class JobHandler {
    */
   async jobRuntimeUrl(jobId: string): Promise<string | undefined> {
     if (!this.runtime || this.id !== jobId) return undefined;
-    return this.provider.jobRuntimeUrl(jobId);
+    return this.environment.url(jobId);
   }
 
   /** Waits out the job, until its runtime exits with its result. */
@@ -409,6 +409,6 @@ export class JobHandler {
    * `liveJob`'s (see JobRuntimeSession.removeLeftovers).
    */
   async removeLeftoverJobs(liveJob?: string): Promise<void> {
-    await JobRuntimeSession.removeLeftovers(this.dataDir, this.provider.resourceManager, liveJob);
+    await JobRuntimeSession.removeLeftovers(this.dataDir, this.environment, liveJob);
   }
 }

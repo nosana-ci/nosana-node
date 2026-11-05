@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# nosana-job-runtime: run the job's runtime sidecar in this VM, then power the VM off.
+#
+# Inputs, written by the node's cloud-init: /var/lib/nosana/runtime.env (the
+# sidecar's environment as KEY=value lines, plus JOB_RUNTIME_IMAGE, HOST_VSOCK_PORT
+# and the optional GPU_POWER_LIMIT) and the job's directory /var/lib/nosana/host
+# (seed.json; nosana-host-bridge.service serves host.sock there).
+# Output: the container job-runtime-<JOB_ADDRESS>, run in the foreground as the node
+# runs it on a container host (docs/job-runtime-sidecar.md, "What the node starts").
+# When it exits the VM powers itself off: the sidecar exits only once the node has
+# its final status (or it gave up on a node gone for 30 minutes), so nothing in the
+# guest is needed any more, and a launcher that fails ends the job at once.
+set -euo pipefail
+
+ENV_FILE=/var/lib/nosana/runtime.env
+HOST_DIR=/var/lib/nosana/host
+DOCKER_SOCKET=/var/run/docker.sock
+NETWORK=NOSANA_GATEWAY
+# The guest port the node forwards to (QEMU hostfwd) for its job API proxy.
+GUEST_API_PORT=8080
+PULL_ATTEMPTS=5
+PULL_RETRY_SECONDS=10
+
+log() { echo "nosana-job-runtime: $*"; }
+
+# A value of runtime.env, read as docker's --env-file reads it (KEY=value, the value
+# literal, the last line wins), never sourced: a value may hold shell metacharacters
+# (an RPC URL's &).
+env_value() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+# Sets JOB_ADDRESS, NODE_ADDRESS, JOB_RUNTIME_IMAGE, JOB_RUNTIME_PORT, GPU_POWER_LIMIT
+# and SIDECAR_NAME; exits when a required one is missing.
+read_runtime_env() {
+  local var
+  JOB_ADDRESS="$(env_value JOB_ADDRESS)"
+  NODE_ADDRESS="$(env_value NODE_ADDRESS)"
+  JOB_RUNTIME_IMAGE="$(env_value JOB_RUNTIME_IMAGE)"
+  JOB_RUNTIME_PORT="$(env_value JOB_RUNTIME_PORT)"
+  JOB_RUNTIME_PORT="${JOB_RUNTIME_PORT:-8080}"
+  GPU_POWER_LIMIT="$(env_value GPU_POWER_LIMIT)"
+  for var in JOB_ADDRESS NODE_ADDRESS JOB_RUNTIME_IMAGE; do
+    if [ -z "${!var}" ]; then
+      log "$var is missing from $ENV_FILE: the job cannot start"
+      exit 1
+    fi
+  done
+  SIDECAR_NAME="job-runtime-${JOB_ADDRESS}"
+}
+
+# Sets HAS_GPU to 1 when the VM has a GPU. A GPU image booted without one has
+# nvidia-smi but no device.
+detect_gpu() {
+  HAS_GPU=0
+  # grep reads all of the list: `grep -q` would exit at the first match, and
+  # nvidia-smi, still writing, would die of SIGPIPE and fail the pipeline.
+  if command -v nvidia-smi >/dev/null && nvidia-smi -L 2>/dev/null | grep '^GPU ' >/dev/null; then
+    HAS_GPU=1
+  fi
+}
+
+# Caps every GPU at GPU_POWER_LIMIT watts, when set. Only the guest can: a
+# passed-through card is out of the host's reach.
+cap_gpu_power() {
+  local gpus index current min max
+  [ -n "$GPU_POWER_LIMIT" ] || return 0
+  if [ "$HAS_GPU" != 1 ]; then
+    log "GPU_POWER_LIMIT set but this VM has no GPU; nothing to cap"
+    return 0
+  fi
+  if ! [[ "$GPU_POWER_LIMIT" =~ ^[0-9]+$ ]] || [ "$GPU_POWER_LIMIT" -eq 0 ]; then
+    log "GPU_POWER_LIMIT=${GPU_POWER_LIMIT} is not a wattage; no cap applied"
+    return 0
+  fi
+  # Without persistence mode the driver drops the card's state, and the cap with
+  # it, when no process holds it.
+  nvidia-smi -pm 1 >/dev/null || log "could not enable persistence mode; the cap may not hold"
+  if ! gpus="$(nvidia-smi --query-gpu=index,power.limit,power.min_limit,power.max_limit \
+    --format=csv,noheader,nounits)"; then
+    log "could not read the GPUs' power limits; no cap applied"
+    return 0
+  fi
+  while IFS=', ' read -r index current min max; do
+    [ -n "$index" ] || continue
+    cap_gpu "$index" "$current" "$min" "$max"
+  done <<<"$gpus"
+}
+
+# Caps one GPU at GPU_POWER_LIMIT clamped to its range. A card that refuses is
+# logged and the job runs all the same.
+cap_gpu() {
+  local index="$1" current="$2" min="$3" max="$4" target note=""
+  target="$(clamp_watts "$GPU_POWER_LIMIT" "$min" "$max")"
+  if [ "$target" != "$GPU_POWER_LIMIT" ]; then note=", ${GPU_POWER_LIMIT} W requested"; fi
+  if nvidia-smi -i "$index" -pl "$target"; then
+    log "GPU ${index} capped at ${target} W (was ${current} W, supports ${min}-${max} W${note})"
+  else
+    log "GPU ${index} refused a cap of ${target} W; it stays at ${current} W"
+  fi
+}
+
+# Prints watts clamped to [min, max]; a bound the card does not report ("[N/A]")
+# is not applied.
+clamp_watts() {
+  # Whole watts inside the range: a fractional minimum is rounded up and a
+  # fractional maximum down, so the card never refuses the cap as out of range.
+  awk -v w="$1" -v lo="$2" -v hi="$3" 'BEGIN {
+    t = w
+    if (lo ~ /^[0-9.]+$/ && t < lo + 0) t = (lo == int(lo)) ? lo + 0 : int(lo) + 1
+    if (hi ~ /^[0-9.]+$/ && t > hi + 0) t = int(hi)
+    printf "%d", t
+  }'
+}
+
+# The sidecar's network, as the node creates it on a container host.
+ensure_network() {
+  if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    docker network create --driver bridge \
+      --subnet 192.168.101.0/24 --gateway 192.168.101.1 "$NETWORK" >/dev/null
+  fi
+}
+
+# Pulls JOB_RUNTIME_IMAGE, retrying; the baseline tag baked into the image makes
+# this fetch only the changed layers. If every attempt fails, runs a copy of that
+# tag the VM already has, else exits.
+pull_runtime_image() {
+  local attempt
+  for attempt in $(seq 1 "$PULL_ATTEMPTS"); do
+    if docker pull "$JOB_RUNTIME_IMAGE"; then return 0; fi
+    log "pull of ${JOB_RUNTIME_IMAGE} failed (attempt ${attempt}/${PULL_ATTEMPTS})"
+    if [ "$attempt" -lt "$PULL_ATTEMPTS" ]; then sleep "$PULL_RETRY_SECONDS"; fi
+  done
+  if docker image inspect "$JOB_RUNTIME_IMAGE" >/dev/null 2>&1; then
+    log "running the copy of ${JOB_RUNTIME_IMAGE} this VM already has"
+    return 0
+  fi
+  log "cannot pull ${JOB_RUNTIME_IMAGE}: the job cannot start"
+  exit 1
+}
+
+# A container of that name is one this VM ran before a reboot: replace it and keep
+# its volume, from which the new one takes the job up.
+remove_previous_sidecar() {
+  docker rm -f "$SIDECAR_NAME" >/dev/null 2>&1 || true
+}
+
+# Leaves the job's directory as the node leaves it on a container host (open, the
+# seed readable): the sidecar runs as its image's unprivileged user (uid 1000).
+open_job_dir() {
+  chmod 0777 "$HOST_DIR"
+  chmod 0644 "${HOST_DIR}/seed.json"
+}
+
+# Runs the sidecar in the foreground as ContainerJobRuntime.start does: as the
+# image's unprivileged user with the docker socket's group added. In addition:
+# - the env only the guest knows: this VM's docker socket and runtime, and every
+#   GPU in it (the passed-through cards, renumbered from 0);
+# - its API published on the guest port the node forwards to;
+# - --oom-score-adj: it shares the containers' memory budget with the job
+#   (nosana-containers.slice) and must not be what the kernel kills when the job
+#   runs out of it.
+run_sidecar() {
+  local socket_group code=0 gpu_args=()
+  socket_group="$(stat -c %g "$DOCKER_SOCKET")"
+  if [ "$HAS_GPU" = 1 ]; then gpu_args=(--gpus all); fi
+  log "starting ${SIDECAR_NAME} from ${JOB_RUNTIME_IMAGE}"
+  docker run --name "$SIDECAR_NAME" \
+    --group-add "$socket_group" \
+    ${gpu_args[@]+"${gpu_args[@]}"} \
+    --network "$NETWORK" \
+    --network-alias "$SIDECAR_NAME" \
+    --publish "${GUEST_API_PORT}:${JOB_RUNTIME_PORT}" \
+    --env-file "$ENV_FILE" \
+    --env CONTAINER_RUNTIME=docker \
+    --env "DOCKER_SOCKET=${DOCKER_SOCKET}" \
+    --env GPU=all \
+    --volume "${HOST_DIR}:/nosana-host" \
+    --volume "${SIDECAR_NAME}:/nosana-job-runtime" \
+    --volume "${DOCKER_SOCKET}:${DOCKER_SOCKET}:ro" \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --pids-limit 256 \
+    --oom-score-adj -1000 \
+    --label "com.nosana.job=${JOB_ADDRESS}" \
+    --label "com.nosana.node=${NODE_ADDRESS}" \
+    --label com.nosana.service=job-runtime \
+    "$JOB_RUNTIME_IMAGE" || code=$?
+  log "${SIDECAR_NAME} exited with code ${code}"
+}
+
+# The EXIT trap: whatever ends the launcher (the sidecar exiting, or a failure
+# before it started), the VM powers itself off.
+power_off() {
+  log "powering the VM off"
+  systemctl poweroff
+}
+
+main() {
+  trap power_off EXIT
+  # A stop (SIGTERM: the VM is already shutting down) needs no second poweroff.
+  trap 'trap - EXIT; exit 143' TERM INT
+  read_runtime_env
+  detect_gpu
+  cap_gpu_power
+  ensure_network
+  pull_runtime_image
+  remove_previous_sidecar
+  open_job_dir
+  run_sidecar
+}
+
+main "$@"

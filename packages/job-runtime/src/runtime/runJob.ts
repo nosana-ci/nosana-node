@@ -33,6 +33,7 @@ import {
   JOB_RUNTIME_SEED_VERSION,
   type JobRuntimeResult,
   type JobRuntimeSeed,
+  type JobRuntimeStatus,
 } from '../host/contract.js';
 import { HostClient } from '../host/HostClient.js';
 import { hostAuthHeaders } from '../host/hostPorts.js';
@@ -59,7 +60,7 @@ import { retrieveJobDefinitionWithRetry } from './retrieveJobDefinition.js';
 import { RuntimeLog } from './RuntimeLog.js';
 import { LogStream, StateStream } from './streams.js';
 import { abortable, retry } from '../utils/abort.js';
-import { readJson, writeJsonAtomic } from '../utils/files.js';
+import { readJson } from '../utils/files.js';
 
 /**
  * Retry cadence for resolving the job onchain. The node starts the sidecar as
@@ -70,7 +71,7 @@ import { readJson, writeJsonAtomic } from '../utils/files.js';
 const RESOLVE_RETRY_DELAY_MS = 5_000;
 const RESOLVE_RETRY_ATTEMPTS = 30;
 
-/** At most one status written a second while the job runs. */
+/** At most one status sent a second while the job runs. */
 const STATUS_REPORT_INTERVAL_MS = 1_000;
 
 /**
@@ -90,7 +91,10 @@ const MAX_TIMER_MS = 2_147_483_647;
 const NO_DEFINITION = { ops: [] } as unknown as JobDefinition;
 
 export interface JobRuntime {
-  /** Resolves once the job is over and its last status, the result, is written. */
+  /**
+   * Resolves once the job is over and its last status, the result, handed to
+   * the node, or given up on (see HostClient.reportStatus).
+   */
   readonly done: Promise<void>;
   /**
    * Stops the job (as the node quitting would), closes the API and removes
@@ -109,10 +113,10 @@ export interface JobRuntime {
  * serves the job API at `<job>.<frp server>` through its own frpc, pulls the
  * images and downloads the resources, runs the operations, applies the
  * receive logistics and pins the result. It works on a copy of the node's
- * cache records, from the seed, and writes back what it changed; its status
- * goes in the job's directory too, ending with the result's hash for the node
- * to submit onchain. Only the node's signature on the job address and the
- * job's stop come over the job runtime socket.
+ * cache records, from the seed, and writes back what it changed in the job's
+ * directory. Its status goes to the node over the job runtime socket, ending
+ * with the result's hash for the node to submit onchain; the node's signature
+ * on the job address and the job's stop come back over it.
  *
  * An inline run (the node's market benchmark, `nosana node run`) has no job
  * onchain and no poster: the definition is in the seed, there is no job API
@@ -127,7 +131,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   const seed = readJson<JobRuntimeSeed>(seedFile);
   if (!seed) throw new Error(`The node left no seed for job ${job} at ${seedFile}`);
   if (!isKnownVersion(seed.version, JOB_RUNTIME_SEED_VERSION)) {
-    refuseSeed(config.hostDir, job, seed.version);
+    await refuseSeed(host, job, seed.version);
   }
   const inline = seed.inline;
 
@@ -213,12 +217,23 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let project = '';
   let envelope: JobDefinition | undefined;
 
-  const statusFile = path.join(config.hostDir, JOB_RUNTIME_FILES.status);
+  // One status in flight at a time, so none overtakes another; behind it
+  // waits only the latest. Nothing but finish() waits for a send.
   let reportTimer: NodeJS.Timeout | undefined;
-  const reportNow = () => {
+  let waiting: JobRuntimeStatus | undefined;
+  let sending = Promise.resolve();
+  const reportNow = (): Promise<void> => {
     clearTimeout(reportTimer);
     reportTimer = undefined;
-    writeJsonAtomic(statusFile, deriveJobRuntimeStatus(store.getFlowState(job), result));
+    const isQueued = waiting !== undefined;
+    waiting = deriveJobRuntimeStatus(store.getFlowState(job), result);
+    if (!isQueued) sending = sending.then(sendWaiting);
+    return sending;
+  };
+  const sendWaiting = async () => {
+    const status = waiting;
+    waiting = undefined;
+    if (status) await sendStatus(host, job, status);
   };
   const reportSoon = () => {
     reportTimer ??= setTimeout(() => void reportNow(), STATUS_REPORT_INTERVAL_MS);
@@ -337,7 +352,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     // An inline run's state is the node's alone: it goes back whole, and
     // nothing of it is published.
     result = chain ? await pinResult(resultState) : { state: resultState };
-    reportNow();
+    await reportNow();
   }
 
   /**
@@ -498,7 +513,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       job,
       createInitialFlow(job, project, envelope, [], 'waiting-for-job-definition', Date.now()),
     );
-    reportNow();
+    void reportNow();
 
     try {
       return await abortable(
@@ -559,7 +574,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     };
 
     store.updateflowState(job, { status: 'waiting-for-result' });
-    reportNow();
+    void reportNow();
     try {
       // Not the stop's signal: the job has stopped by now, delivery has not.
       await new ResultReturnStrategySelector(events, hostAuthHeaders(host))
@@ -600,7 +615,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     if (status.phase === 'failed' && failure) console.log(`  ✖ ${failure}`);
   }
 
-  reportNow();
+  void reportNow();
 
   return {
     done,
@@ -620,22 +635,39 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
 
 /**
  * Refuses a seed this sidecar cannot read, from a node newer than itself. It
- * leaves a last status whose result is the reason, so the node does not
- * start it again, and pins the outcome with that reason itself.
+ * sends a last status whose result is the reason, so the node does not start
+ * it again, and pins the outcome with that reason itself.
  */
-function refuseSeed(hostDir: string, job: string, version: unknown): never {
+async function refuseSeed(host: HostClient, job: string, version: unknown): Promise<never> {
   const message =
     `The seed of job ${job} is version ${String(version)}; this job runtime ` +
     `reads up to version ${JOB_RUNTIME_SEED_VERSION}`;
   const now = Date.now();
-  writeJsonAtomic(
-    path.join(hostDir, JOB_RUNTIME_FILES.status),
-    deriveJobRuntimeStatus(
-      { status: 'failed', startTime: now, endTime: now, opStates: [], errors: [] },
-      { error: message },
-    ),
-  );
+  await host
+    .reportStatus(
+      deriveJobRuntimeStatus(
+        { status: 'failed', startTime: now, endTime: now, opStates: [], errors: [] },
+        { error: message },
+      ),
+    )
+    .catch((error) =>
+      console.error(`The node did not take the refusal of job ${job}: ${describeError(error)}`),
+    );
   throw new Error(message);
+}
+
+/** Hands the node a status; one it does not take is logged, not thrown. */
+async function sendStatus(host: HostClient, job: string, status: JobRuntimeStatus): Promise<void> {
+  try {
+    await host.reportStatus(status);
+  } catch (error) {
+    const reason = describeError(error);
+    console.error(
+      status.result
+        ? `The node did not take the result of job ${job}; exiting all the same: ${reason}`
+        : `Could not send the status of job ${job} to the node: ${reason}`,
+    );
+  }
 }
 
 /** A job completed or stopped onchain. */

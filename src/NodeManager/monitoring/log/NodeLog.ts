@@ -2,6 +2,11 @@ import chalk from 'chalk';
 import { logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
+import {
+  VM_SETUP_LOG_CLASS,
+  VM_SETUP_LOG_METHOD,
+  VM_SETUP_NODE_LOG_METHOD,
+} from './vmSetupLog.js';
 import type { Job, Run } from '@nosana/kit';
 
 export interface LogObserver {
@@ -78,6 +83,10 @@ class NodeLog {
       for (const entry of translated.entries) {
         this.addLog({ ...entry, job: this.job });
       }
+    }
+
+    if (data.class === VM_SETUP_LOG_CLASS && data.method === VM_SETUP_LOG_METHOD) {
+      this.handleVmSetup(data);
     }
 
     if (data.class === 'BenchmarkTaskManager' && data.method === 'progress') {
@@ -228,6 +237,24 @@ class NodeLog {
     if (data.class === 'ExpiryHandler') {
       this.handleExpiryHandler(data);
     }
+  }
+
+  /** A job VM's setup is one spinner; its boot steps are not shown (see vmSetupLog). */
+  private handleVmSetup(data: LogEntry) {
+    const outcome = {
+      call: { type: 'process', log: chalk.cyan('Setting up VM') },
+      return: { type: 'success', log: chalk.green('VM is ready') },
+      error: { type: 'error', log: chalk.red('Failed to set up the VM') },
+    }[data.type];
+    this.addLog({
+      method: VM_SETUP_NODE_LOG_METHOD,
+      job: this.job,
+      timestamp: Date.now(),
+      ...outcome,
+      ...(data.type === 'call' && {
+        pending: { isPending: true, expecting: VM_SETUP_NODE_LOG_METHOD },
+      }),
+    });
   }
 
   private handleRecommend(data: LogEntry) {

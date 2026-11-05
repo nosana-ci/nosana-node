@@ -9,6 +9,7 @@ COPY npm-shrinkwrap.json .
 COPY packages/common/package.json ./packages/common/
 COPY packages/container-orchestrator/package.json ./packages/container-orchestrator/
 COPY packages/job-runtime/package.json ./packages/job-runtime/
+COPY packages/vm-orchestrator/package.json ./packages/vm-orchestrator/
 
 RUN npm ci --include=dev
 

@@ -1529,6 +1529,10 @@
         "node": ">=20.18.0"
       }
     },
+    "node_modules/@nosana/vm-orchestrator": {
+      "resolved": "packages/vm-orchestrator",
+      "link": true
+    },
     "node_modules/@redocly/ajv": {
       "version": "8.11.0",
       "resolved": "https://registry.npmjs.org/@redocly/ajv/-/ajv-8.11.0.tgz",
@@ -12040,6 +12044,10 @@
     },
     "packages/job-runtime": {
       "name": "@nosana/job-runtime",
+      "version": "0.0.0"
+    },
+    "packages/vm-orchestrator": {
+      "name": "@nosana/vm-orchestrator",
       "version": "0.0.0"
     }
   }

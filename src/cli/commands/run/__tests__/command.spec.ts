@@ -25,8 +25,8 @@ describe('runNodeCommand', () => {
     expect(runNodeCommand.args[0]).toBe('job definition path');
   });
 
-  it('should have 6 options', () => {
-    expect(runNodeCommand.options.length).toBe(6);
+  it('should have 11 options', () => {
+    expect(runNodeCommand.options.length).toBe(11);
   });
 
   it.each([
@@ -36,6 +36,11 @@ describe('runNodeCommand', () => {
     ['--gpu', undefined, 'all'],
     ['--verbose', undefined, undefined],
     ['--wallet', '-w', '~/.nosana/nosana_key.json'],
+    ['--cores', undefined, undefined],
+    ['--ram', undefined, undefined],
+    ['--disk', undefined, undefined],
+    ['--gpu-power-limit', undefined, undefined],
+    ['--vm', undefined, undefined],
   ])('should have %s option', (long, short, defaultValue) => {
     const option = runNodeCommand.options.find((i) => i.long === long);
     expect(option?.long).toBe(long);

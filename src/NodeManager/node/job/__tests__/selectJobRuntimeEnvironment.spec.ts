@@ -1,0 +1,206 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
+import {
+  createVmImageResolver,
+  QemuHypervisor,
+  requiredHostTools,
+  type VmSpec,
+} from '@nosana/vm-orchestrator';
+
+import { pkg } from '../../../../static/index.js';
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
+import type { ResourceManager } from '../../resource/resourceManager.js';
+import { ContainerJobRuntime } from '../ContainerJobRuntime.js';
+import { VmJobRuntime } from '../VmJobRuntime.js';
+import { selectJobRuntimeEnvironment, type VmHostSystem } from '../selectJobRuntimeEnvironment.js';
+
+let goldenImage = 'https://images.example.com/golden-20261027.qcow2';
+
+vi.mock('../../../configs/configs.js', () => ({
+  configs: () => ({
+    frp: {
+      serverAddr: 'frp.example.com',
+      serverPort: 7000,
+      containerImage: 'frpc:1',
+      nodeInternalHostName: 'nosana-node',
+    },
+    network: 'devnet',
+    jobRuntime: { containerImage: 'nosana/job-runtime:1.2.3' },
+    vm: { image: goldenImage },
+  }),
+}));
+
+vi.mock('../../../sdk/index.js', () => ({
+  getKit: () => ({ config: { solana: { rpcEndpoint: 'https://rpc.example.com' } } }),
+  nodeAddress: () => 'node-xyz',
+}));
+
+vi.mock('../ContainerJobRuntime.js', () => ({ ContainerJobRuntime: vi.fn() }));
+vi.mock('../VmJobRuntime.js', () => ({ VmJobRuntime: vi.fn() }));
+const QEMU_TOOLS = ['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage'];
+
+vi.mock('@nosana/vm-orchestrator', () => ({
+  QemuHypervisor: vi.fn(),
+  createVmImageResolver: vi.fn(() => 'resolver'),
+  VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
+  requiredHostTools: vi.fn(),
+  qemuSupportsIommufd: vi.fn(),
+  findVmHostAccessProblems: vi.fn(() => []),
+  KVM_DEVICE: '/dev/kvm',
+}));
+
+describe('selectJobRuntimeEnvironment', () => {
+  const deps = {
+    containerOrchestration: { name: 'docker' } as unknown as ContainerOrchestrationInterface,
+    repository: { name: 'repository' } as unknown as NodeRepository,
+    resourceManager: {
+      volumes: { resourceManagerImage: 'resource-manager:1' },
+    } as unknown as ResourceManager,
+    dataDir: '/mnt/md1/nosana',
+  };
+  const spec: VmSpec = {
+    vcpus: 16,
+    memoryMiB: 59392,
+    gpus: ['0000:07:00.0'],
+    diskMiB: 819200,
+  };
+  let system: VmHostSystem;
+  let onPath: Set<string>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    goldenImage = 'https://images.example.com/golden-20261027.qcow2';
+    vi.mocked(requiredHostTools).mockReturnValue(QEMU_TOOLS);
+    onPath = new Set(QEMU_TOOLS);
+    system = {
+      platform: 'linux',
+      exists: (file) => file === '/dev/kvm',
+      isOnPath: (binary) => onPath.has(binary),
+      canPassGpus: () => true,
+      readVmSpec: vi.fn(() => spec),
+      findAccessProblems: vi.fn(() => []),
+      makeVmWorkRoot: vi.fn((dataDir: string) => `${dataDir}/vms`),
+    };
+  });
+
+  it('runs the runtime in a container by default', () => {
+    const environment = selectJobRuntimeEnvironment({}, { ...deps, system });
+
+    expect(environment).toBeInstanceOf(ContainerJobRuntime);
+    expect(ContainerJobRuntime).toHaveBeenCalledWith(
+      deps.containerOrchestration,
+      deps.repository,
+      deps.resourceManager,
+    );
+    expect(system.readVmSpec).not.toHaveBeenCalled();
+  });
+
+  it('runs a container node given GPU indices', () => {
+    const environment = selectJobRuntimeEnvironment({ gpu: '0,1' }, { ...deps, system });
+    expect(environment).toBeInstanceOf(ContainerJobRuntime);
+  });
+
+  it('refuses a container node given a PCI address in --gpu', () => {
+    const create = () => selectJobRuntimeEnvironment({ gpu: '0,0000:81:00.0' }, deps);
+    expect(create).toThrow('PCI addresses in --gpu need --vm');
+    expect(ContainerJobRuntime).not.toHaveBeenCalled();
+  });
+
+  it('runs it in a VM with --vm, from the node’s spec, data dir and power limit', () => {
+    const options = { vm: true, cores: 16, ram: 58, disk: 800, gpu: '0', gpuPowerLimit: 450 };
+
+    const environment = selectJobRuntimeEnvironment(options, { ...deps, system });
+
+    expect(environment).toBeInstanceOf(VmJobRuntime);
+    expect(system.readVmSpec).toHaveBeenCalledWith(options);
+    expect(system.makeVmWorkRoot).toHaveBeenCalledWith('/mnt/md1/nosana');
+    expect(QemuHypervisor).toHaveBeenCalledWith({ workRoot: '/mnt/md1/nosana/vms' });
+    expect(createVmImageResolver).toHaveBeenCalledWith({
+      cacheDir: '/mnt/md1/nosana/vms/nosana-vm-images',
+    });
+    expect(VmJobRuntime).toHaveBeenCalledWith(
+      {
+        image: goldenImage,
+        cacheDir: '/mnt/md1/nosana/vms/nosana-vm-images',
+        workRoot: '/mnt/md1/nosana/vms',
+        spec,
+        gpuPowerLimitWatts: 450,
+        runtimeImage: 'nosana/job-runtime:1.2.3',
+        nodeAddress: 'node-xyz',
+        network: 'devnet',
+        rpc: 'https://rpc.example.com',
+        frp: { serverAddr: 'frp.example.com', serverPort: 7000, containerImage: 'frpc:1' },
+        resourceManagerImage: 'resource-manager:1',
+        nodeVersion: pkg.version,
+      },
+      {
+        hypervisor: vi.mocked(QemuHypervisor).mock.instances[0],
+        repository: deps.repository,
+        resolveImage: 'resolver',
+      },
+    );
+  });
+
+  describe('refuses --vm on a host that cannot boot a VM', () => {
+    const create = () => selectJobRuntimeEnvironment({ vm: true }, { ...deps, system });
+
+    it('when it is not Linux', () => {
+      system.platform = 'darwin';
+      expect(create).toThrow('--vm needs a Linux host with KVM; this one is darwin');
+    });
+
+    it('without /dev/kvm', () => {
+      system.exists = () => false;
+      expect(create).toThrow('/dev/kvm is missing');
+    });
+
+    it('without GOLDEN_VM_IMAGE', () => {
+      goldenImage = '';
+      expect(create).toThrow('--vm needs GOLDEN_VM_IMAGE in .env');
+    });
+
+    it('naming every tool missing from PATH', () => {
+      onPath.delete('socat');
+      onPath.delete('genisoimage');
+      expect(create).toThrow('--vm needs socat, genisoimage on PATH');
+    });
+
+    it('without a tool its spec needs, as numactl for a GPU on a NUMA node', () => {
+      vi.mocked(requiredHostTools).mockReturnValue([...QEMU_TOOLS, 'numactl']);
+      expect(create).toThrow('--vm needs numactl on PATH');
+      expect(requiredHostTools).toHaveBeenCalledWith(spec);
+
+      onPath.add('numactl');
+      expect(create).not.toThrow();
+    });
+
+    it('with GPUs, when its QEMU has no iommufd (older than 9.0)', () => {
+      system.canPassGpus = () => false;
+      expect(create).toThrow('--vm needs QEMU 9.0 or newer to pass GPUs through');
+    });
+
+    it('but not a VM without GPUs on a QEMU without iommufd', () => {
+      system.canPassGpus = vi.fn(() => false);
+      system.readVmSpec = vi.fn(() => ({ ...spec, gpus: [] }));
+      expect(create).not.toThrow();
+      expect(system.canPassGpus).not.toHaveBeenCalled();
+    });
+
+    it('when its user cannot boot the VMs, naming every gap', () => {
+      system.findAccessProblems = vi.fn(() => ['cannot open /dev/kvm', 'GPU busy']);
+      expect(create).toThrow(
+        '--vm cannot boot VMs as this user: prepare the host for it with `sudo nosana-node ' +
+          'vm-setup --gpu <gpus>`, run the node as root, or fix:\n' +
+          '  - cannot open /dev/kvm\n  - GPU busy',
+      );
+      expect(system.findAccessProblems).toHaveBeenCalledWith(spec, '/mnt/md1/nosana/vms');
+    });
+
+    it('builds nothing when it refuses', () => {
+      system.exists = () => false;
+      expect(create).toThrow();
+      expect(QemuHypervisor).not.toHaveBeenCalled();
+      expect(VmJobRuntime).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -5,6 +5,8 @@ import { MarketHandler } from './market/marketHandler.js';
 import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
 import { JobHandler } from './job/jobHandler.js';
+import type { JobRuntimeEnvironment } from './job/JobRuntimeEnvironment.js';
+import { selectJobRuntimeEnvironment } from './job/selectJobRuntimeEnvironment.js';
 import { DB } from '../db/index.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { Provider } from '../provider/Provider.js';
@@ -46,6 +48,8 @@ export class BasicNode {
   private repository: NodeRepository;
   private resourceManager: ResourceManager;
   private provider: Provider;
+  /** Where each job's runtime runs. */
+  private environment: JobRuntimeEnvironment;
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
   private shutdownAfterJob = false;
@@ -74,9 +78,15 @@ export class BasicNode {
 
     this.provider = new Provider(
       this.containerOrchestration,
-      this.repository,
       this.resourceManager,
     );
+
+    this.environment = selectJobRuntimeEnvironment(options, {
+      containerOrchestration: this.containerOrchestration,
+      repository: this.repository,
+      resourceManager: this.resourceManager,
+      dataDir: store.dir,
+    });
 
     this.apiHandler = new ApiHandler(
       nodeAddress(),
@@ -88,8 +98,8 @@ export class BasicNode {
     );
     this.balanceHandler = new BalanceHandler(this.kit);
 
-    this.jobHandler = new JobHandler(this.kit, this.provider, this.repository, store.dir);
-    this.marketHandler = new MarketHandler(this.kit, this.provider, store.dir);
+    this.jobHandler = new JobHandler(this.kit, this.environment, this.repository, store.dir);
+    this.marketHandler = new MarketHandler(this.kit, this.environment, store.dir);
     this.runHandler = new RunHandler(this.kit, this.repository);
 
     this.keyHandler = new KeyHandler(this.kit);
@@ -219,7 +229,7 @@ export class BasicNode {
    */
   async setup(liveJob?: string): Promise<void> {
     await this.resourceManager.resyncResourcesDB(liveJob);
-    await this.provider.removeOrphanedJobContainers(liveJob).catch((error) =>
+    await this.environment.sweep(liveJob).catch((error) =>
       console.error(`Failed to remove what earlier jobs left: ${(error as Error).message}`),
     );
     await this.jobHandler.removeLeftoverJobs(liveJob);
@@ -237,7 +247,7 @@ export class BasicNode {
    */
   async pullJobRuntimeImage(): Promise<void> {
     try {
-      await this.provider.pullJobRuntimeImage();
+      await this.environment.prepare();
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       console.error(

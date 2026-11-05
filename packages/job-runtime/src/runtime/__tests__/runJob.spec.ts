@@ -29,7 +29,7 @@ const h = vi.hoisted(() => ({
   orchestration: {} as any,
   orchestrationArgs: [] as unknown[],
   host: {} as any,
-  /** Every status written, in order. */
+  /** Every status the node took, in order. */
   statuses: [] as unknown[],
 }));
 
@@ -63,17 +63,6 @@ vi.mock('@nosana/container-orchestrator', async (original) => ({
     return h.orchestration;
   },
 }));
-
-vi.mock('../../utils/files.js', async (original) => {
-  const actual = await original<typeof import('../../utils/files.js')>();
-  return {
-    ...actual,
-    writeJsonAtomic: (file: string, data: unknown) => {
-      if (file.endsWith('status.json')) h.statuses.push(data);
-      actual.writeJsonAtomic(file, data);
-    },
-  };
-});
 
 vi.mock('../../provider/ContainerProvider.js', async (original) => {
   const actual = await original<typeof import('../../provider/ContainerProvider.js')>();
@@ -169,8 +158,8 @@ describe('runJob', () => {
     return runtime;
   };
 
-  /** The status in the job's directory, as the node reads it. */
-  const last = () => readJson<JobRuntimeStatus>(path.join(hostDir, 'status.json'))!;
+  /** The last status the node took. */
+  const last = () => statuses.at(-1)!;
 
   beforeEach(() => {
     job = addressOf(randomBytes(32));
@@ -185,6 +174,7 @@ describe('runJob', () => {
     h.host = {
       waitForStop: vi.fn(() => stop),
       signAuth: vi.fn(async () => 'node-signature'),
+      reportStatus: vi.fn(async (status: unknown) => void h.statuses.push(status)),
     };
     h.orchestration = {
       name: 'docker',
@@ -247,6 +237,52 @@ describe('runJob', () => {
       expect(status.running).toBe(true);
       expect(status.result).toBeUndefined();
     }
+  });
+
+  it('sends its statuses to the node and writes none in the job’s directory', async () => {
+    await (await start()).done;
+
+    expect(h.host.reportStatus).toHaveBeenCalled();
+    expect(fs.existsSync(path.join(hostDir, 'status.json'))).toBe(false);
+  });
+
+  it('sends one status at a time, the latest waiting, and the result last', async () => {
+    let inFlight = 0;
+    let most = 0;
+    h.host.reportStatus.mockImplementation(async (status: unknown) => {
+      most = Math.max(most, ++inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight--;
+      h.statuses.push(status);
+    });
+
+    await (await start()).done;
+
+    expect(most).toBe(1);
+    expect(last()).toMatchObject({ result: { ipfsHash: 'QmResult' } });
+    expect(statuses.filter((status) => status.result)).toHaveLength(1);
+  });
+
+  it('runs the job on while the node does not take its statuses', async () => {
+    h.host.reportStatus.mockImplementation(async (status: JobRuntimeStatus) => {
+      if (!status.result) throw new Error('socket hang up');
+      h.statuses.push(status);
+    });
+
+    await (await start()).done;
+
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(statuses).toEqual([expect.objectContaining({ result: { ipfsHash: 'QmResult' } })]);
+  });
+
+  it('is over all the same when the node never takes its result', async () => {
+    h.host.reportStatus.mockRejectedValue(new Error('aborted'));
+
+    await (await start()).done;
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(`The node did not take the result of job ${job}`),
+    );
   });
 
   it('stamps the job and the node on everything it starts', async () => {

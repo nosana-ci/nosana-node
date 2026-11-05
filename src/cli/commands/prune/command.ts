@@ -1,4 +1,5 @@
 import { Command, Option } from 'commander';
+import { configOption } from '../sharedOptions/index.js';
 import { pruneResources } from './action.js';
 
 export const nodePruneCommand = new Command('prune')
@@ -9,10 +10,5 @@ export const nodePruneCommand = new Command('prune')
       'Podman/Docker socket path',
     ).default('~/.nosana/podman/podman.sock'),
   )
-  .addOption(
-    new Option(
-      '-c, --config <path>',
-      'Config path (to store the flows database and other config)',
-    ).default('~/.nosana/'),
-  )
+  .addOption(configOption)
   .action(pruneResources);
