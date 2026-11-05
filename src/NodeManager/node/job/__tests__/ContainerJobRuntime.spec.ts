@@ -57,9 +57,7 @@ vi.mock('@nosana/common', async () => {
 describe('ContainerJobRuntime', () => {
   let orchestration: any;
   let resourceManager: any;
-  let repository: any;
   let runtime: ContainerJobRuntime;
-  let gpus: unknown[];
   let inspectSidecar: ReturnType<typeof vi.fn>;
   let sidecar: any;
 
@@ -74,7 +72,6 @@ describe('ContainerJobRuntime', () => {
 
   beforeEach(() => {
     kit.config.solana.rpcEndpoint = TEST_RPC;
-    gpus = [{ index: 0 }];
     socket(999);
     vi.mocked(fs.chmod).mockResolvedValue(undefined);
     orchestration = {
@@ -117,8 +114,7 @@ describe('ContainerJobRuntime', () => {
       jobCacheSnapshot: vi.fn(() => ({ images: {}, volumes: {}, marketImages: ['m:1'], marketVolumes: [] })),
       applyJobCacheChanges: vi.fn(),
     };
-    repository = { getNodeInfo: () => ({ gpus: { devices: gpus } }) };
-    runtime = new ContainerJobRuntime(orchestration, repository, resourceManager);
+    runtime = new ContainerJobRuntime(orchestration, resourceManager);
   });
 
   describe('isOutdated', () => {
@@ -164,7 +160,6 @@ describe('ContainerJobRuntime', () => {
       expect(sidecarArgs()).toEqual({
         name: `job-runtime-${TEST_JOB}`,
         group_add: ['999'],
-        gpu: true,
         networks: { NOSANA_GATEWAY: {} },
         aliases: [`job-runtime-${TEST_JOB}`],
         env: {
@@ -312,14 +307,6 @@ describe('ContainerJobRuntime', () => {
         orchestration.stopAndDeleteContainer.mock.invocationCallOrder[0],
       ).toBeLessThan(orchestration.runFlowContainer.mock.invocationCallOrder[0]);
       expect(orchestration.deleteVolume).not.toHaveBeenCalled();
-    });
-
-    it('gives a node without GPUs a sidecar without one', async () => {
-      gpus = [];
-
-      await runtime.start(TEST_JOB, TEST_HOST_DIR, 'onchain');
-
-      expect(sidecarArgs()).not.toHaveProperty('gpu');
     });
 
     it('passes the TEE runtime the node offers', async () => {

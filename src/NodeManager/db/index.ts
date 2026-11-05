@@ -6,8 +6,6 @@ import { JSONFileSyncPreset } from 'lowdb/node';
 import type { ResourceHistory, VolumeResource } from '@nosana/job-runtime/resources';
 import type { VmRecord } from '@nosana/vm-orchestrator';
 
-import { CudaCheckSuccessResponse } from '../types/index.js';
-
 export type NodeDb = {
   resources: Resources;
   /**
@@ -16,9 +14,6 @@ export type NodeDb = {
    * still holds (see RunHandler).
    */
   finishedJob?: string;
-  info: {
-    gpus: CudaCheckSuccessResponse;
-  };
 };
 
 export type Resources = {
@@ -62,14 +57,6 @@ const initial_state: NodeDb = {
     containers: {},
     vms: {},
   },
-  info: {
-    gpus: {
-      devices: [],
-      runtime_version: 0,
-      cuda_driver_version: 0,
-      nvml_driver_version: '0.0.0',
-    },
-  },
 };
 
 export class DB {
@@ -103,17 +90,12 @@ export class DB {
       this.db.data.resources.vms = {};
     }
 
-    // A job's records are its runtime's now. Node versions that ran jobs
+    // A job's records are its runtime's now, and the node's specs are
+    // host-manager's. Node versions that ran jobs and collected specs
     // themselves kept them here.
-    for (const legacy of ['flows', 'sshKeyGrants', 'sshHostKeys']) {
+    for (const legacy of ['flows', 'sshKeyGrants', 'sshHostKeys', 'info']) {
       delete (this.db.data as Record<string, unknown>)[legacy];
     }
-
-    // The node stopped collecting its specs; host-manager has them. Only the
-    // GPU list is still read (see Provider.startJobRuntime).
-    this.db.data.info = {
-      gpus: this.db.data.info?.gpus ?? initial_state.info.gpus,
-    };
 
     this.db.write();
   }

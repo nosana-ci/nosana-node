@@ -40,14 +40,6 @@ describe("DB", () => {
         containers: {},
         vms: {},
       },
-      info: {
-        gpus: {
-          devices: [],
-          runtime_version: 0,
-          cuda_driver_version: 0,
-          nvml_driver_version: "0.0.0",
-        },
-      },
     });
   });
 

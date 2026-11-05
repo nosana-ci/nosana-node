@@ -84,10 +84,6 @@ export class NodeRepository {
     }
   }
 
-  public getNodeInfo(): NodeDb['info'] {
-    return this.db.data.info;
-  }
-
   public getFinishedJob(): string | undefined {
     return this.db.data.finishedJob;
   }

@@ -3,8 +3,8 @@
 #
 # Build from the repo root:
 #   docker build -f packages/job-runtime/Dockerfile -t nosana/job-runtime:local .
-# Run with GPU access, which is how the node will start it (the NVIDIA
-# runtime bind-mounts nvidia-smi into the container):
+# Run with GPU access for its GPU stats (the NVIDIA runtime bind-mounts
+# nvidia-smi into the container; the node itself does not ask for a GPU):
 #   docker run --rm --gpus all nosana/job-runtime:local
 
 # Stage 1: compile the package. The repo's lifecycle scripts (host-manager
