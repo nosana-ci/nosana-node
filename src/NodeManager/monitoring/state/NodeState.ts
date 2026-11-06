@@ -32,8 +32,9 @@ export class NodeState {
   private since = Date.now();
   private history: {
     status: string;
-    state: { [key: string]: string };
+    state: { [key: string]: any };
     timestamp: number;
+    updatedAt: number;
   }[] = [];
   private observers: StateObserver[] = [];
 
@@ -66,6 +67,7 @@ export class NodeState {
         status: h.status,
         details: h.state,
         at: new Date(h.timestamp).toISOString(),
+        updatedAt: new Date(h.updatedAt).toISOString(),
       })),
     };
   }
@@ -88,17 +90,47 @@ export class NodeState {
     }
   }
 
+  /** A status the same as the current one updates its entry instead of adding one. */
   addState(status: string, state: { [key: string]: string }) {
     const timestamp = Date.now();
-    this.status = status;
+    const last = this.history[this.history.length - 1];
     this.state = { ...this.shared, ...state };
-    this.since = timestamp;
-    this.history.push({ status, state: this.state, timestamp });
-    if (this.history.length > HISTORY_SIZE) {
-      this.history.shift();
+    if (last && this.status === status) {
+      last.state = this.state;
+      last.updatedAt = timestamp;
+    } else {
+      this.status = status;
+      this.since = timestamp;
+      this.history.push({ status, state: this.state, timestamp, updatedAt: timestamp });
+      if (this.history.length > HISTORY_SIZE) {
+        this.history.shift();
+      }
     }
 
     this.notifyObservers(this.status, this.state, timestamp);
+  }
+
+  /**
+   * A progress bar's step: kept as `progress` in the current state's details,
+   * so the status and the history stay what the node is doing. Observers get
+   * the step as before.
+   */
+  private setProgress(
+    status: string,
+    details: { [key: string]: any },
+    progress?: { [key: string]: any },
+  ) {
+    const timestamp = Date.now();
+    if (progress) {
+      this.state.progress = {
+        ...this.state.progress,
+        ...progress,
+        updatedAt: new Date(timestamp).toISOString(),
+      };
+    } else {
+      delete this.state.progress;
+    }
+    this.notifyObservers(status, { ...this.shared, ...details }, timestamp);
   }
 
   public process(data: LogEntry) {
@@ -744,54 +776,32 @@ export class NodeState {
       }
     }
 
-    if (data.class === 'ProgressBarReporter') {
-      if (data.method === 'start' && data.type == 'call') {
-        this.addState('process-bar-start', {
-          desc: data.arguments[0],
-          optProgressBar: data.arguments[1],
-          total: data.arguments[2],
-          startValue: data.arguments[3],
-          payload: data.arguments[4],
-          progressBarPreset: data.arguments[5],
-        });
+    for (const [cls, prefix] of [
+      ['ProgressBarReporter', 'process-bar'],
+      ['MultiProgressBarReporter', 'multi-process-bar'],
+    ]) {
+      if (data.class !== cls || data.type != 'call') continue;
+      const [first, optProgressBar, total, startValue, payload, progressBarPreset] =
+        data.arguments;
+
+      if (data.method === 'start') {
+        this.setProgress(
+          `${prefix}-start`,
+          { desc: first, optProgressBar, total, startValue, payload, progressBarPreset },
+          { desc: first, total, current: startValue },
+        );
       }
 
-      if (data.method === 'update' && data.type == 'call') {
-        this.addState('process-bar-update', {
-          current: data.arguments[0],
-          payload: data.arguments[1],
-        });
+      if (data.method === 'update') {
+        const details =
+          cls === 'ProgressBarReporter'
+            ? { current: first, payload: optProgressBar }
+            : { event: first };
+        this.setProgress(`${prefix}-update`, details, details);
       }
 
-      if (data.method === 'stop' && data.type == 'call') {
-        this.addState('process-bar-stop', {
-          desc: data.arguments[0],
-        });
-      }
-    }
-
-    if (data.class === 'MultiProgressBarReporter') {
-      if (data.method === 'start' && data.type == 'call') {
-        this.addState('multi-process-bar-start', {
-          desc: data.arguments[0],
-          optProgressBar: data.arguments[1],
-          total: data.arguments[2],
-          startValue: data.arguments[3],
-          payload: data.arguments[4],
-          progressBarPreset: data.arguments[5],
-        });
-      }
-
-      if (data.method === 'update' && data.type == 'call') {
-        this.addState('multi-process-bar-update', {
-          event: data.arguments[0],
-        });
-      }
-
-      if (data.method === 'stop' && data.type == 'call') {
-        this.addState('multi-process-bar-stop', {
-          desc: data.arguments[0],
-        });
+      if (data.method === 'stop') {
+        this.setProgress(`${prefix}-stop`, { desc: first });
       }
     }
   }
