@@ -90,6 +90,7 @@ export default class NodeManager {
      * registration below, and that is readable here
      */
     if (!this.apiStarted) {
+      await this.apiHandler.preventMultipleApiStarts();
       await this.apiHandler.listenLocally();
     }
 
@@ -107,7 +108,6 @@ export default class NodeManager {
      * we call this here in the init so the api survives restarts between jobs
      */
     if (!this.apiStarted) {
-      await this.apiHandler.preventMultipleApiStarts();
       await this.apiHandler.start();
 
       /**
