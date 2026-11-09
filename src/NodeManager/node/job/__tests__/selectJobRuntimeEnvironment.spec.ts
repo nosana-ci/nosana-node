@@ -89,7 +89,6 @@ describe('selectJobRuntimeEnvironment', () => {
     expect(environment).toBeInstanceOf(ContainerJobRuntime);
     expect(ContainerJobRuntime).toHaveBeenCalledWith(
       deps.containerOrchestration,
-      deps.repository,
       deps.resourceManager,
     );
     expect(system.readVmSpec).not.toHaveBeenCalled();

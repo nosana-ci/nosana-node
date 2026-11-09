@@ -6,10 +6,6 @@ import { JSONFileSyncPreset } from 'lowdb/node';
 import type { ResourceHistory, VolumeResource } from '@nosana/job-runtime/resources';
 import type { VmRecord } from '@nosana/vm-orchestrator';
 
-import { CudaCheckSuccessResponse } from '../types/index.js';
-
-import { pkg } from '../../static/index.js';
-
 export type NodeDb = {
   resources: Resources;
   /**
@@ -18,26 +14,6 @@ export type NodeDb = {
    * still holds (see RunHandler).
    */
   finishedJob?: string;
-  info: {
-    version: string;
-    country: string;
-    network: {
-      ip: string;
-      ping_ms: number;
-      download_mbps: number;
-      upload_mbps: number;
-    };
-    system_environment: string;
-    cpu: {
-      model: string;
-      physical_cores: number;
-      logical_cores: number;
-    };
-    disk_gb: number;
-    ram_mb: number;
-    gpus: CudaCheckSuccessResponse;
-    protocol: string;
-  };
 };
 
 export type Resources = {
@@ -81,31 +57,6 @@ const initial_state: NodeDb = {
     containers: {},
     vms: {},
   },
-  info: {
-    version: pkg.version,
-    country: '',
-    network: {
-      ip: '',
-      ping_ms: 0,
-      download_mbps: 0,
-      upload_mbps: 0,
-    },
-    system_environment: '',
-    cpu: {
-      model: '',
-      physical_cores: 0,
-      logical_cores: 0,
-    },
-    disk_gb: 0,
-    ram_mb: 0,
-    gpus: {
-      devices: [],
-      runtime_version: 0,
-      cuda_driver_version: 0,
-      nvml_driver_version: '0.0.0',
-    },
-    protocol: '',
-  },
 };
 
 export class DB {
@@ -139,27 +90,12 @@ export class DB {
       this.db.data.resources.vms = {};
     }
 
-    // A job's records are its runtime's now. Node versions that ran jobs
+    // A job's records are its runtime's now, and the node's specs are
+    // host-manager's. Node versions that ran jobs and collected specs
     // themselves kept them here.
-    for (const legacy of ['flows', 'sshKeyGrants', 'sshHostKeys']) {
+    for (const legacy of ['flows', 'sshKeyGrants', 'sshHostKeys', 'info']) {
       delete (this.db.data as Record<string, unknown>)[legacy];
     }
-
-    if (!this.db.data.info) {
-      this.db.data.info = initial_state.info;
-    }
-
-    if (this.db.data.info) {
-      this.db.data.info = { ...initial_state.info, ...this.db.data.info };
-    }
-
-    // @ts-ignore
-    if (this.db.data.info.disk) {
-      // @ts-ignore
-      delete this.db.data.info.disk; // remove old key
-    }
-
-    this.db.data.info.version = pkg.version;
 
     this.db.write();
   }

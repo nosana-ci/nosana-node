@@ -227,7 +227,10 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
   attributed: that needs the sidecar to run with `--pid=host`, which a rootless
   or user-namespaced runtime refuses (crun: ``mount `proc` to `proc`: operation
   not permitted``), and a sidecar that cannot start is worse than an
-  overestimate on a shared device.
+  overestimate on a shared device. The node does not ask the runtime for a GPU
+  for the sidecar, so the block is there only where the runtime mounts
+  `nvidia-smi` into it regardless (NVIDIA as docker's default runtime, through
+  the image's `NVIDIA_VISIBLE_DEVICES`).
 - `/log` streams the job's phases (pulls and their progress, resource downloads,
   containers, workload stdout, the sidecar's own phases) in the node's frames,
   and `/status` the flow's status. `/endpoints` reports a service `ONLINE` once
@@ -291,7 +294,6 @@ container:
   socket that is root's alone (podman's) to its group first; where the socket
   can be neither read nor changed the sidecar runs as root, with a warning,
   rather than not at all.
-- GPU access on a node with GPUs, for the GPU stats.
 - The runtime socket mounted read-only at `/var/run/docker.sock`
   (`/run/podman/podman.sock` on podman), the same mount the SSH sidecar uses. A
   read-only mount still allows API calls over the socket.
@@ -404,11 +406,10 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   limits that: every route checks the owner's signature first; the only onchain
   lookup an unauthenticated client can trigger is the sidecar's own job (cached
   30 s); WS frames are capped at 1 MiB; the container runs with every capability
-  dropped, `no-new-privileges` and a pid limit, as an unprivileged user. It
-  also gets the GPU. Not done: a socket proxy that allows only the calls the
-  sidecar makes, and a way to attribute GPU processes to the job's containers
-  without the host pid namespace (the whole device stands in for the job, see
-  `/stats` above).
+  dropped, `no-new-privileges` and a pid limit, as an unprivileged user. Not
+  done: a socket proxy that allows only the calls the sidecar makes, and a way
+  to attribute GPU processes to the job's containers without the host pid
+  namespace (the whole device stands in for the job, see `/stats` above).
 - **The job's socket and directory are reachable by anyone who can reach the
   node's data directory**: the socket is mode `0666` and the directory `0777`,
   so a sidecar running as another user than the node can use them. Under

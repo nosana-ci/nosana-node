@@ -79,6 +79,13 @@ export class ApiHandler {
     // if not stop the reverse proxy and set it up again
   }
 
+  /** Listens on the local port only; start() adds the public tunnel and listens anew. */
+  public async listenLocally(): Promise<void> {
+    if (!this.server) {
+      await this.listen();
+    }
+  }
+
   public async start(): Promise<string> {
     try {
       const server = await this.restartApiProxy();

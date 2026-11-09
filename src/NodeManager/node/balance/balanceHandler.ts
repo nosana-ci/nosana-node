@@ -49,21 +49,27 @@ export class BalanceHandler {
     }).finally(() => clearInterval(balancePollingInterval));
   }
 
-  public async check(wait = false): Promise<void> {
-    const solBalance = this.balances.sol;
-    if (solBalance < MINIMUM_SOL_BALANCE) {
-      const insufficentSolMessage = `SOL balance ${solBalance} should be 0.005 or higher. Send some SOL to your node address ${this.address} `;
+  private insufficientSolMessage(): string {
+    return `SOL balance ${this.balances.sol} should be ${MINIMUM_SOL_BALANCE} or higher. Send some SOL to your node address ${this.address} `;
+  }
 
-      if (!wait) {
-        throw new Error(insufficentSolMessage);
-      }
+  public sufficient(): boolean {
+    return this.balances.sol >= MINIMUM_SOL_BALANCE;
+  }
 
-      const spinner = ora({
-        text: chalk.yellow(insufficentSolMessage),
-        discardStdin: false,
-      }).start();
-      await this.waitForSufficentSol();
-      spinner.succeed();
+  /** Waits for SOL to arrive; a state of its own through the logging proxy. */
+  public async waitForSol(): Promise<void> {
+    const spinner = ora({
+      text: chalk.yellow(this.insufficientSolMessage()),
+      discardStdin: false,
+    }).start();
+    await this.waitForSufficentSol();
+    spinner.succeed();
+  }
+
+  public async check(): Promise<void> {
+    if (!this.sufficient()) {
+      throw new Error(this.insufficientSolMessage());
     }
   }
 

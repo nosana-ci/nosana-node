@@ -31,6 +31,7 @@ export function applyLoggingProxyToClass(instance: any) {
     'expiryHandler',
     'progressBarReporter',
     'registerHandler',
+    'balanceHandler',
   ];
 
   properties.forEach((property) => {

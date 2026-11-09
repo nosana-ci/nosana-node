@@ -84,15 +84,6 @@ export class NodeRepository {
     }
   }
 
-  public updateNodeInfo(updatedFields: Partial<NodeDb['info']>): void {
-    Object.assign(this.db.data.info, updatedFields);
-    this.persist();
-  }
-
-  public getNodeInfo(): NodeDb['info'] {
-    return this.db.data.info;
-  }
-
   public getFinishedJob(): string | undefined {
     return this.db.data.finishedJob;
   }

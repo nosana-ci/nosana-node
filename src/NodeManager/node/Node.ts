@@ -154,10 +154,6 @@ export class BasicNode {
     return nodeAddress();
   }
 
-  public getSystemEnvironment(): string {
-    return this.repository.getNodeInfo().system_environment;
-  }
-
   async stop(): Promise<void> {
     await this.marketHandler.stop();
     await this.runHandler.stop();
@@ -183,8 +179,11 @@ export class BasicNode {
   }
 
   async start(): Promise<void> {
-    if (await this.balanceHandler.balance()) {
-      await this.balanceHandler.check(true);
+    if (
+      (await this.balanceHandler.balance()) &&
+      !this.balanceHandler.sufficient()
+    ) {
+      await this.balanceHandler.waitForSol();
     }
 
     /**

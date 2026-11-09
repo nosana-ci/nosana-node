@@ -23,11 +23,6 @@ export async function startNode(
       // Failed because the node is stopping, and that shutdown owns the exit.
       if (nodeManager.isStopping()) return;
 
-      if (error.name === 'WSLBlockedError') {
-        await nodeManager.stop();
-        process.exit(1);
-      }
-
       const formattedError = `
       ========== ERROR ==========
       Timestamp: ${new Date().toISOString()}

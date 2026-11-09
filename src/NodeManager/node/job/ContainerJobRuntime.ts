@@ -2,7 +2,6 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { configs } from '../../configs/configs.js';
-import { NodeRepository } from '../../repository/NodeRepository.js';
 import { ResourceManager } from '../resource/resourceManager.js';
 import type { Readable } from 'stream';
 import { applyLoggingProxyToClass } from '@nosana/common';
@@ -72,7 +71,6 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
   private readonly jobRuntimeUrls = new Map<string, { url: string; at: number }>();
   constructor(
     private containerOrchestration: ContainerOrchestrationInterface,
-    private repository: NodeRepository,
     /** The node's image and resource cache, which a job's sidecar starts from. */
     private resourceManager: ResourceManager,
   ) {
@@ -169,9 +167,6 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
       ...(socketGroup === undefined
         ? { user: '0:0' }
         : { group_add: [String(socketGroup)] }),
-      // GPU stats need the device; a node without GPUs (which may have no
-      // GPU driver either) gives its sidecar none.
-      ...(this.repository.getNodeInfo().gpus.devices.length > 0 ? { gpu: true } : {}),
       networks: { NOSANA_GATEWAY: {} },
       aliases: [name],
       env: {

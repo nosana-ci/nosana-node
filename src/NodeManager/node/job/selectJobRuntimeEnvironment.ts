@@ -78,11 +78,11 @@ export function selectJobRuntimeEnvironment(
   options: JobRuntimeEnvironmentOptions,
   deps: JobRuntimeEnvironmentDeps,
 ): JobRuntimeEnvironment {
-  const { containerOrchestration, repository, resourceManager } = deps;
+  const { containerOrchestration, resourceManager } = deps;
   if (!options.vm) {
     // The container runtime selects GPUs by index.
     if (hasPciAddress(options.gpu)) throw new Error('PCI addresses in --gpu need --vm');
-    return new ContainerJobRuntime(containerOrchestration, repository, resourceManager);
+    return new ContainerJobRuntime(containerOrchestration, resourceManager);
   }
 
   const system: VmHostSystem = {
