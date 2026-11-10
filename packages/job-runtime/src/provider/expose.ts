@@ -2,8 +2,17 @@ import {
   ExposedPort,
   HttpHealthCheck,
   Operation,
+  ServiceType,
 } from '@nosana/kit';
 import { generateExposeId } from '@nosana/common';
+
+/**
+ * A port exposed as raw TCP (`type: 'tcp'` in the job definition). It is
+ * published as a tcpmux proxy behind the FRP server's HTTP CONNECT port, the
+ * way the SSH sidecar publishes sshgw, instead of as an HTTP vhost.
+ */
+export const isTcpPort = (exposedPort: ExposedPort): boolean =>
+  exposedPort.type === ServiceType.TCP;
 
 export function generateProxyConfig(
   serverAddr: string,
@@ -21,6 +30,10 @@ export function generateProxyConfig(
     localPorts: exposedPort.port.toString(),
     opId: op.id,
     customDomain: generatedId + '.' + serverAddr,
+    ...(isTcpPort(exposedPort) && {
+      type: 'tcpmux',
+      multiplexer: 'httpconnect',
+    }),
     ...(generatedDeploymentId && {
       deploymentDomain: generatedDeploymentId + '.' + serverAddr,
       deploymentLoadBalancerGroup: `${generatedDeploymentId}-${exposedPort.port}`,
@@ -56,7 +69,9 @@ export const generateProxies = (
 
     // When an op exposes more than one port, include the port in the id so each
     // port gets a distinct deployment endpoint instead of colliding on a shared one.
-    const generatedDeploymentId = deploymentId
+    // A TCP port never joins the deployment's endpoint: that is an HTTP
+    // load-balancer group, and a TCP session has to land on this replica.
+    const generatedDeploymentId = deploymentId && !isTcpPort(exposedPort)
       ? generateExposeId(
           deploymentId,
           op.id,
