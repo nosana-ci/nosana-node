@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import { ContainerCreateOptions } from "dockerode";
 import type { RestartPolicy } from '@nosana/types';
 import { RunContainerArgs } from "../interface.js";
@@ -103,6 +105,10 @@ export function createDockerRunOptions(
       ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
       ...(security?.noNewPrivileges
         ? { SecurityOpt: ['no-new-privileges'] }
+        : {}),
+      // MemorySwap is memory plus swap: equal to Memory, it leaves no swap.
+      ...(security?.noSwap
+        ? { Memory: os.totalmem(), MemorySwap: os.totalmem() }
         : {}),
       ...(group_add ? { GroupAdd: group_add } : {}),
       ...(shm_size ? { ShmSize: shm_size } : {}),

@@ -137,6 +137,11 @@ export interface InlineJob {
   project: string;
   /** Surfaced to workloads as %%global.host%%. */
   host: string;
+  /**
+   * Keeps every operation's container out of swap, so nothing a workload
+   * holds in memory is written to the host's disk.
+   */
+  noSwap?: boolean;
 }
 
 export interface SignAuthResponse {

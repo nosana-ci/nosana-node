@@ -45,6 +45,7 @@ export type RunContainerArgs = {
     pidsLimit?: number;
     /** Keeps the container's processes from gaining privileges (setuid etc.). */
     noNewPrivileges?: boolean;
+    noSwap?: boolean;
   };
   /** The user (`uid[:gid]`) the container runs as; the image's by default. */
   user?: string;

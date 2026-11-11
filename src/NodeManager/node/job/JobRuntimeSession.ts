@@ -41,6 +41,7 @@ export interface JobRuntimeSessionOptions {
   project: string;
   /** An inline run's definition; absent for an onchain job. */
   inline?: JobDefinition;
+  noSwap?: boolean;
   /** The sidecar's status as it sends it, while the socket is served. */
   onStatus?: (status: JobRuntimeStatus) => void;
   /** What the sidecar's console carries (see JobRuntimeConsole). */
@@ -120,11 +121,20 @@ export class JobRuntimeSession {
       // sees this one.
       await fs.chmod(this.dir, 0o777);
 
-      const { environment, inline, project } = this.options;
+      const { environment, inline, project, noSwap } = this.options;
       const seed: JobRuntimeSeed = {
         version: JOB_RUNTIME_SEED_VERSION,
         resources: environment.cacheSnapshot(),
-        ...(inline ? { inline: { definition: inline, project, host: project } } : {}),
+        ...(inline
+          ? {
+            inline: {
+              definition: inline,
+              project,
+              host: project,
+              ...(noSwap ? { noSwap: true } : {}),
+            },
+          }
+          : {}),
       };
       writeJsonAtomic(path.join(this.dir, JOB_RUNTIME_FILES.seed), seed);
 

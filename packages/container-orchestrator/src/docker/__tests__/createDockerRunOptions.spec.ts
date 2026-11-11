@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import { describe, it, expect } from 'vitest';
 
 import { createDockerRunOptions } from '../createDockerRunOptions.js';
@@ -73,5 +75,21 @@ describe('createDockerRunOptions', () => {
     expect(
       createDockerRunOptions('ubuntu', { name: 'test' }, 'all').HostConfig,
     ).not.toHaveProperty('SecurityOpt');
+  });
+
+  it('keeps the container out of swap when asked: memory and memory+swap both the host RAM', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      { name: 'test', security: { noSwap: true } },
+      'all',
+    );
+    expect(options.HostConfig?.Memory).toBe(os.totalmem());
+    expect(options.HostConfig?.MemorySwap).toBe(os.totalmem());
+  });
+
+  it('sets no memory limits otherwise', () => {
+    const options = createDockerRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(options.HostConfig).not.toHaveProperty('Memory');
+    expect(options.HostConfig).not.toHaveProperty('MemorySwap');
   });
 });

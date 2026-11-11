@@ -59,4 +59,6 @@ export type ContainerProviderConfig = {
   frp: { serverAddr: string; serverPort: number; containerImage: string };
   /** Adds a `gpu` block to a GPU operation's stats. */
   gpu?: GpuSampler;
+  /** Keeps every operation's container out of swap (see InlineJob.noSwap). */
+  noSwap?: boolean;
 };

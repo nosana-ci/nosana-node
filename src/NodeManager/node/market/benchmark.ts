@@ -77,6 +77,7 @@ export class Benchmark {
       jobAddress: this.benchmarkId,
       project: node,
       inline: this.jobDefinition,
+      noSwap: true,
       onStatus: (status: JobRuntimeStatus) =>
         emitBenchmark('progress', 'call', {
           completed: status.opStates.filter((op) =>

@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import type { RestartPolicy } from '@nosana/types';
 
 import { ifStringCastToArray } from '../../utils/ifStringCastToArray.js';
@@ -67,6 +69,15 @@ export function createPodmanRunOptions(
     devices.push({ path: '/dev/sev-guest' });
   }
 
+  // libpod takes limits under resource_limits; a top-level key is ignored.
+  // memory.swap is memory plus swap: equal to the limit, it leaves no swap.
+  const resourceLimits = {
+    ...(security?.pidsLimit ? { pids: { limit: security.pidsLimit } } : {}),
+    ...(security?.noSwap
+      ? { memory: { limit: os.totalmem(), swap: os.totalmem() } }
+      : {}),
+  };
+
   return {
     image,
     name,
@@ -105,9 +116,8 @@ export function createPodmanRunOptions(
     cgroups_mode: 'enabled',
     work_dir,
     ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
-    // libpod takes limits under resource_limits; a top-level key is ignored.
-    ...(security?.pidsLimit
-      ? { resource_limits: { pids: { limit: security.pidsLimit } } }
+    ...(Object.keys(resourceLimits).length > 0
+      ? { resource_limits: resourceLimits }
       : {}),
     ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
     ...(user ? { user } : {}),
