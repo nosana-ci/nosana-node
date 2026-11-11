@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import { describe, it, expect } from 'vitest';
 
 import { createPodmanRunOptions } from '../createPodmanRunOptions.js';
@@ -59,5 +61,34 @@ describe('createPodmanRunOptions', () => {
     expect(
       createPodmanRunOptions('ubuntu', { name: 'test' }, 'all'),
     ).not.toHaveProperty('no_new_privileges');
+  });
+
+  it('keeps the container out of swap when asked: memory and memory+swap both the host RAM', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      { name: 'test', security: { noSwap: true } },
+      'all',
+    );
+    expect(options).toHaveProperty('resource_limits', {
+      memory: { limit: os.totalmem(), swap: os.totalmem() },
+    });
+  });
+
+  it('sets the pids and memory limits together', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      { name: 'test', security: { noSwap: true, pidsLimit: 64 } },
+      'all',
+    );
+    expect(options).toHaveProperty('resource_limits', {
+      pids: { limit: 64 },
+      memory: { limit: os.totalmem(), swap: os.totalmem() },
+    });
+  });
+
+  it('sets no resource limits otherwise', () => {
+    expect(
+      createPodmanRunOptions('ubuntu', { name: 'test' }, 'all'),
+    ).not.toHaveProperty('resource_limits');
   });
 });

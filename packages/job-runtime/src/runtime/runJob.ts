@@ -201,7 +201,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     store,
     resources,
     (jobId, sidecar) => sshAccess.prepare(jobId, sidecar),
-    { frp: config.frp, gpu: createGpuSampler() },
+    { frp: config.frp, gpu: createGpuSampler(), noSwap: inline?.noSwap === true },
   );
 
   // Aborts what is in flight when the node stops the job: resolution, the

@@ -86,6 +86,7 @@ describe('Benchmark', () => {
       jobAddress: 'bench-1',
       project: NODE,
       dataDir: '/data',
+      noSwap: true,
     });
     expect(session.options.sdk).toBe(h.kit);
     expect(h.kit.authorization.generate).toHaveBeenCalledWith(NODE);

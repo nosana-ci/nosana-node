@@ -571,6 +571,42 @@ describe('ContainerProvider', () => {
         expect(findWorkloadArgs().shm_size).toBe(8 * 1024 ** 3);
       });
 
+      it('keeps the workload out of swap when the run asks for it', async () => {
+        const noSwapProvider = new ContainerProvider(
+          mockContainerOrchestration,
+          mockFlows,
+          mockResources,
+          seedSshSidecar,
+          {
+            frp: {
+              serverAddr: TEST_SERVER_ADDRESS,
+              serverPort: TEST_SERVER_PORT,
+              containerImage: TEST_FRPC_IMAGE,
+            },
+            noSwap: true,
+          },
+        );
+        await noSwapProvider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findWorkloadArgs().security).toEqual({ noSwap: true });
+      });
+
+      it('leaves swap alone otherwise', async () => {
+        await provider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(findWorkloadArgs()).not.toHaveProperty('security');
+      });
+
       it('leaves shm_size unset when the op does not set it', async () => {
         await provider.taskManagerContainerRunOperation(
           baseFlow,
