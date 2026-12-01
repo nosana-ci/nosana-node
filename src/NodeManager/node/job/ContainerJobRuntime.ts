@@ -2,7 +2,12 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { configs } from '../../configs/configs.js';
-import { ResourceManager } from '../resource/resourceManager.js';
+import {
+  ResourceManager,
+  normalizeMarketImages,
+  normalizeMarketResources,
+} from '../resource/resourceManager.js';
+import { HostManager } from '../market/hostManager.js';
 import type { Readable } from 'stream';
 import { applyLoggingProxyToClass } from '@nosana/common';
 import {
@@ -442,6 +447,47 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
       return () => output.destroy();
     } catch {
       return undefined;
+    }
+  }
+
+  /**
+   * Has the job runtime fetch the market's required images and resources itself, in a one-shot
+   * container (`--market-resources`), for a runtime that runs its jobs elsewhere: the node then
+   * fetches none of them (MARKET_RESOURCES_IN_JOB_RUNTIME).
+   */
+  public async fetchMarketResources(market: string): Promise<void> {
+    const data = await HostManager.getMarketRequiredResources(market);
+    if (!data) return;
+    const { jobRuntime, frp, network } = configs();
+    const name = `${JOB_RUNTIME_CONTAINER_PREFIX}market-resources`;
+    await this.containerOrchestration.stopAndDeleteContainer(name);
+    await this.containerOrchestration.pullImage(jobRuntime.containerImage);
+    const container = await this.containerOrchestration.runFlowContainer(jobRuntime.containerImage, {
+      name,
+      cmd: ['--market-resources'],
+      env: {
+        ...buildJobRuntimeEnv({
+          jobAddress: market,
+          kind: 'inline',
+          consoleOutput: 'text',
+          nodeAddress: nodeAddress(),
+          network,
+          rpc: getKit().config.solana.rpcEndpoint,
+          frp,
+          resourceManagerImage: this.resourceManager.volumes.resourceManagerImage,
+          nodeVersion: pkg.version,
+        }),
+        MARKET_RESOURCES: JSON.stringify({
+          images: normalizeMarketImages(data.required_images).map((image) => image.name),
+          resources: normalizeMarketResources(data.required_remote_resources),
+        }),
+      },
+      labels: { [NODE_LABEL]: nodeAddress(), [SERVICE_LABEL]: 'job-runtime-market-resources' },
+    });
+    const { StatusCode } = await container.wait({ condition: 'not-running' });
+    await this.containerOrchestration.stopAndDeleteContainer(name);
+    if (StatusCode !== 0) {
+      throw new Error(`The job runtime could not fetch the market's resources (exited ${StatusCode})`);
     }
   }
 

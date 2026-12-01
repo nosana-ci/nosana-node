@@ -8,11 +8,15 @@
  * stats sampling depends on, and that it runs unprivileged, and prints what
  * it found. Exit code 0 means the image is fit to host the sidecar on this
  * machine.
+ *
+ * With `--market-resources` it fetches a market's required images and resources (in
+ * MARKET_RESOURCES) where it runs jobs, for the node (see marketResources.ts).
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
 import { readJobRuntimeServerConfig } from './config.js';
+import { fetchMarketResources } from './marketResources.js';
 import { runJob } from './runtime/runJob.js';
 
 const run = promisify(execFile);
@@ -72,6 +76,13 @@ async function serve(): Promise<void> {
 
 if (process.argv.includes('--probe')) {
   await probe();
+} else if (process.argv.includes('--market-resources')) {
+  await fetchMarketResources(JSON.parse(process.env.MARKET_RESOURCES ?? '{"images":[],"resources":[]}'))
+    .then(() => process.exit(0))
+    .catch((error) => {
+      console.error(error instanceof Error ? error.message : error);
+      process.exit(1);
+    });
 } else {
   await serve().catch((error) => {
     console.error(error instanceof Error ? error.message : error);
