@@ -338,6 +338,7 @@ during. A sidecar that cannot be started finishes the job as failed.
 | `JOB_RUNTIME_CONSOLE`, `FORCE_COLOR` | `entries` and `1`, for `nosana node run` only (see Inline runs); unset, the console is text. |
 | `NOSANA_NODE_VERSION` | The node's version (`%%global.version%%`). |
 | `JOB_RUNTIME_PORT` | `8080`. |
+| `<NAME>` | For each `JOB_RUNTIME_ENV_<NAME>` set on the node: the operator's own settings. They never replace the variables above. |
 
 `JOB_RUNTIME_DATA_DIR` (`/nosana-job-runtime`) and `JOB_RUNTIME_HOST_DIR`
 (`/nosana-host`) keep their defaults.

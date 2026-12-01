@@ -46,9 +46,13 @@ export interface JobRuntimeEnvSource extends JobRuntimeNodeSettings {
  * containers are run with. What the sidecar's own host adds (its container runtime, its GPUs)
  * is each environment's.
  */
-export function buildJobRuntimeEnv(source: JobRuntimeEnvSource): Record<string, string> {
+export function buildJobRuntimeEnv(
+  source: JobRuntimeEnvSource,
+  nodeEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
   const { frp, rpc, consoleOutput } = source;
   return {
+    ...extraJobRuntimeEnv(nodeEnv),
     JOB_ADDRESS: source.jobAddress,
     JOB_KIND: source.kind,
     NODE_ADDRESS: source.nodeAddress,
@@ -63,4 +67,17 @@ export function buildJobRuntimeEnv(source: JobRuntimeEnvSource): Record<string, 
     // The entries carry their colours; the container has no terminal.
     ...(consoleOutput === 'entries' ? { JOB_RUNTIME_CONSOLE: 'entries', FORCE_COLOR: '1' } : {}),
   };
+}
+
+const EXTRA_ENV_PREFIX = 'JOB_RUNTIME_ENV_';
+
+/** The operator's own settings for the sidecar: `JOB_RUNTIME_ENV_<NAME>` on the node is `<NAME>`. */
+function extraJobRuntimeEnv(nodeEnv: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(nodeEnv).flatMap(([key, value]) =>
+      key.startsWith(EXTRA_ENV_PREFIX) && value !== undefined
+        ? [[key.slice(EXTRA_ENV_PREFIX.length), value]]
+        : [],
+    ),
+  );
 }
