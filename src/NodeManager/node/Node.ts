@@ -6,6 +6,7 @@ import { NodeNotRegisteredError } from '../errors/NodeNotRegisteredError.js';
 import { RunHandler } from './run/runHandler.js';
 import { JobHandler } from './job/jobHandler.js';
 import type { JobRuntimeEnvironment } from './job/JobRuntimeEnvironment.js';
+import { ContainerJobRuntime } from './job/ContainerJobRuntime.js';
 import { selectJobRuntimeEnvironment } from './job/selectJobRuntimeEnvironment.js';
 import { DB } from '../db/index.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
@@ -235,6 +236,13 @@ export class BasicNode {
   }
 
   async fetchMarketResources(market: Market): Promise<void> {
+    // For a job runtime that runs its jobs elsewhere: it fetches them there instead.
+    if (
+      process.env.MARKET_RESOURCES_IN_JOB_RUNTIME === 'true' &&
+      this.environment instanceof ContainerJobRuntime
+    ) {
+      return this.environment.fetchMarketResources(market.address.toString());
+    }
     await this.resourceManager.fetchMarketRequiredResources(market);
   }
 
