@@ -7,6 +7,9 @@ export const KVM_DEVICE = '/dev/kvm';
 /** The vhost-vsock device behind the guest's vsock (see buildQemuArgs). */
 export const VSOCK_DEVICE = '/dev/vhost-vsock';
 
+/** The AMD SEV device QEMU opens to launch a confidential (SEV-SNP) VM. */
+export const SEV_DEVICE = '/dev/sev';
+
 /** The iommufd device QEMU's GPU passthrough opens (see buildQemuArgs). */
 export const IOMMUFD_DEVICE = '/dev/iommu';
 

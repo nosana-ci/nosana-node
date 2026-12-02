@@ -4,10 +4,13 @@ import path from 'path';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import {
   createVmImageResolver,
+  discoverUefiBios,
   findVmHostAccessProblems,
+  hostHasSevSnp,
   KVM_DEVICE,
   QemuHypervisor,
   qemuSupportsIommufd,
+  qemuSupportsSevSnp,
   requiredHostTools,
   VM_IMAGE_CACHE_DIR,
   type VmSpec,
@@ -32,6 +35,8 @@ import { VmJobRuntime } from './VmJobRuntime.js';
 export interface JobRuntimeEnvironmentOptions extends VmNodeOptions {
   /** Run each job's runtime in a VM (`--vm`), not a container beside the node. */
   vm?: boolean;
+  /** Boot those VMs as confidential (AMD SEV-SNP) guests (`--cvm`, which sets `vm` too). */
+  cvm?: boolean;
   /** Power cap in watts the guest applies to each GPU (`--gpu-power-limit`). */
   gpuPowerLimit?: number;
 }
@@ -46,6 +51,12 @@ export interface VmHostSystem {
   isOnPath: (binary: string) => boolean;
   /** Whether the host's QEMU can pass GPUs through (its iommufd backend, QEMU 9.0 or newer). */
   canPassGpus: () => boolean;
+  /** Whether the host kernel runs AMD SEV-SNP. */
+  hasSevSnp: () => boolean;
+  /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 9.2 or newer). */
+  canBootSevSnp: () => boolean;
+  /** The OVMF firmware a confidential VM boots; undefined when the host has none. */
+  findUefiFirmware: () => string | undefined;
   /** Reads the VM every job boots from the node's limits and the host. */
   readVmSpec: typeof readVmSpec;
   /** What stops the node's user from booting the VMs under the work root; none when it can. */
@@ -70,9 +81,9 @@ export interface JobRuntimeEnvironmentDeps {
 
 /**
  * Where this node runs its jobs' runtimes: a sidecar container beside the node by default, a
- * golden VM per job with `--vm`. Both composition roots (the node, `nosana node run`) choose
- * here. A `--vm` host that cannot boot a VM is refused now, with what it lacks, rather than at
- * its first job.
+ * golden VM per job with `--vm`, a confidential one with `--cvm`. Both composition roots (the
+ * node, `nosana node run`) choose here. A host that cannot boot those VMs is refused now, with
+ * what it lacks, rather than at its first job.
  */
 export function selectJobRuntimeEnvironment(
   options: JobRuntimeEnvironmentOptions,
@@ -90,6 +101,9 @@ export function selectJobRuntimeEnvironment(
     exists: fs.existsSync,
     isOnPath,
     canPassGpus: qemuSupportsIommufd,
+    hasSevSnp: () => hostHasSevSnp(),
+    canBootSevSnp: () => qemuSupportsSevSnp(),
+    findUefiFirmware: () => discoverUefiBios(),
     readVmSpec,
     findAccessProblems: findVmHostAccessProblems,
     makeVmWorkRoot,
@@ -100,9 +114,11 @@ export function selectJobRuntimeEnvironment(
   if (!settings.vm.image) {
     throw new Error('--vm needs GOLDEN_VM_IMAGE in .env: the golden image each job’s VM boots');
   }
-  const spec = system.readVmSpec(options);
+  const nodeSpec = system.readVmSpec(options);
+  const spec: VmSpec = options.cvm ? { ...nodeSpec, confidential: true } : nodeSpec;
   assertVmToolsOnPath(spec, system);
   assertQemuCanPassGpus(spec, system);
+  assertCanLaunchConfidentialVms(spec, system);
   const workRoot = system.makeVmWorkRoot(deps.dataDir);
   assertCanBootVms(spec, workRoot, system);
   const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
@@ -146,6 +162,26 @@ function assertQemuCanPassGpus(spec: VmSpec, system: VmHostSystem): void {
   throw new Error(
     '--vm needs QEMU 9.0 or newer to pass GPUs through (its iommufd backend); this host’s ' +
       'qemu-system-x86_64 has no iommufd: upgrade QEMU',
+  );
+}
+
+/**
+ * A confidential VM needs a host kernel running SEV-SNP, the OVMF firmware that launches it, and
+ * a QEMU that boots it with GPUs passed through. Every gap is named at once.
+ */
+function assertCanLaunchConfidentialVms(spec: VmSpec, system: VmHostSystem): void {
+  if (!spec.confidential) return;
+  const problems = [
+    ...(system.hasSevSnp()
+      ? []
+      : ['AMD SEV-SNP in the host kernel: enable it in the BIOS and in kvm_amd (sev_snp=Y)']),
+    ...(system.findUefiFirmware() ? [] : ['OVMF firmware: install the ovmf package']),
+    ...(system.canBootSevSnp() ? [] : ['QEMU 9.2 or newer: upgrade qemu-system-x86_64']),
+  ];
+  if (problems.length === 0) return;
+  throw new Error(
+    '--cvm cannot launch confidential VMs on this host; it needs:\n' +
+      problems.map((problem) => `  - ${problem}`).join('\n'),
   );
 }
 

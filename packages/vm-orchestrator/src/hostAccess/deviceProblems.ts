@@ -16,3 +16,11 @@ export function deviceProblems(host: VmHostAccess): string[] {
   }
   return problems;
 }
+
+/** What stops the user from opening the SEV device a confidential VM's launch needs. */
+export function sevDeviceProblems(host: VmHostAccess): string[] {
+  if (!fs.existsSync(host.sevDevice)) {
+    return [`${host.sevDevice} is missing: load kvm_amd with SEV-SNP enabled`];
+  }
+  return canOpen(host, host.sevDevice) ? [] : [cannotOpenMessage(host.sevDevice)];
+}

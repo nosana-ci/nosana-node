@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {
   bindGpusToVfio,
   IOMMUFD_DEVICE,
+  SEV_DEVICE,
   SYSFS_PCI_ROOT,
   VFIO_DEVICES_DIR,
   VSOCK_DEVICE,
@@ -32,6 +33,8 @@ export interface PrepareVmHostSystem {
   pciRoot: string;
   vsockDevice: string;
   iommufdDevice: string;
+  /** The SEV device a confidential VM's launch opens; present only on an SEV host. */
+  sevDevice: string;
   /** Where the kernel puts each vfio-pci device's node (`/dev/vfio/devices`). */
   vfioDevicesDir: string;
   /** The pam_limits file the user's memlock limit is written to. */
@@ -53,6 +56,7 @@ export function defaultPrepareVmHostSystem(): PrepareVmHostSystem {
     pciRoot: SYSFS_PCI_ROOT,
     vsockDevice: VSOCK_DEVICE,
     iommufdDevice: IOMMUFD_DEVICE,
+    sevDevice: SEV_DEVICE,
     vfioDevicesDir: VFIO_DEVICES_DIR,
     limitsFile: MEMLOCK_LIMITS_FILE,
   };

@@ -13,6 +13,7 @@ const GIB = 1024 * 1024 * 1024;
 
 const cpuSpec: VmSpec = { vcpus: 4, memoryMiB: 8192, gpus: [] };
 const gpuSpec: VmSpec = { ...cpuSpec, gpus: [GPU] };
+const confidentialSpec: VmSpec = { ...cpuSpec, confidential: true };
 
 /**
  * A fake host: a sysfs PCI root with the GPU's slot, /dev nodes as files, a work root, and a
@@ -27,7 +28,9 @@ async function fakeHost() {
   let memlock: number | undefined = Infinity;
   await fs.mkdir(path.join(dev, 'vfio', 'devices'), { recursive: true });
   await fs.mkdir(workRoot);
-  for (const node of ['kvm', 'vhost-vsock', 'iommu']) await fs.writeFile(path.join(dev, node), '');
+  for (const node of ['kvm', 'vhost-vsock', 'iommu', 'sev']) {
+    await fs.writeFile(path.join(dev, node), '');
+  }
 
   const host: VmHostAccess = {
     isRoot: false,
@@ -35,6 +38,7 @@ async function fakeHost() {
     kvmDevice: path.join(dev, 'kvm'),
     vsockDevice: path.join(dev, 'vhost-vsock'),
     iommufdDevice: path.join(dev, 'iommu'),
+    sevDevice: path.join(dev, 'sev'),
     vfioDevicesDir: path.join(dev, 'vfio', 'devices'),
     canAccess: (file) => !denied.has(file),
     memlockLimitBytes: () => memlock,
@@ -89,6 +93,25 @@ describe('findVmHostAccessProblems', () => {
     expect(problems(cpuSpec)).toEqual([
       expect.stringContaining(`cannot open ${h.host.kvmDevice}: add this user to the kvm group`),
       expect.stringContaining(`cannot open ${h.host.vsockDevice}`),
+    ]);
+  });
+
+  it('finds none for a confidential VM whose user can open /dev/sev', () => {
+    expect(problems(confidentialSpec)).toEqual([]);
+  });
+
+  it('names /dev/sev closed to the user of a confidential VM, and not of a plain one', () => {
+    h.denied.add(h.host.sevDevice);
+    expect(problems(confidentialSpec)).toEqual([
+      expect.stringContaining(`cannot open ${h.host.sevDevice}`),
+    ]);
+    expect(problems(cpuSpec)).toEqual([]);
+  });
+
+  it('names a missing /dev/sev for a confidential VM', async () => {
+    await fs.rm(h.host.sevDevice);
+    expect(problems(confidentialSpec)).toEqual([
+      expect.stringContaining('load kvm_amd with SEV-SNP enabled'),
     ]);
   });
 

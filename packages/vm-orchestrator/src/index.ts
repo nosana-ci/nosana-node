@@ -7,12 +7,15 @@ export type {
 export { VmNotRunningError } from './Hypervisor.js';
 export type { Hypervisor, VmInstance, VmRecord, BootOptions } from './Hypervisor.js';
 export { HOST_VSOCK_PORT_BASE } from './vsockBridge.js';
-export { qemuSupportsIommufd, requiredHostTools } from './hostTools.js';
+export { qemuSupportsIommufd, qemuSupportsSevSnp, requiredHostTools } from './hostTools.js';
+export { hostHasSevSnp } from './sevSnp.js';
+export { discoverUefiBios } from './firmware.js';
 export { findVmHostAccessProblems } from './hostAccess/index.js';
 export { bindGpusToVfio } from './vfioBinding.js';
 export {
   IOMMUFD_DEVICE,
   KVM_DEVICE,
+  SEV_DEVICE,
   SYSFS_PCI_ROOT,
   VFIO_DEVICES_DIR,
   VSOCK_DEVICE,

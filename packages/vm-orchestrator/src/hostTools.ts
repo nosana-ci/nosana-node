@@ -46,6 +46,27 @@ export function qemuSupportsIommufd(run: RunSync = runSync): boolean {
   }
 }
 
+/** The oldest QEMU that boots an SEV-SNP guest with a GPU passed through by VFIO. */
+const MIN_SEV_SNP_QEMU = { major: 9, minor: 2 };
+
+/**
+ * Whether the host's QEMU can boot the confidential VMs: SEV-SNP with VFIO passthrough needs
+ * QEMU 9.2 or newer, read from `--version`. False when QEMU cannot run or names no version.
+ */
+export function qemuSupportsSevSnp(run: RunSync = runSync): boolean {
+  let banner: string;
+  try {
+    banner = run(QEMU_BINARY, ['--version']);
+  } catch {
+    return false;
+  }
+  const match = /version (\d+)\.(\d+)/.exec(banner);
+  if (!match) return false;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  if (major !== MIN_SEV_SNP_QEMU.major) return major > MIN_SEV_SNP_QEMU.major;
+  return minor >= MIN_SEV_SNP_QEMU.minor;
+}
+
 function runSync(command: string, args: string[]): string {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }

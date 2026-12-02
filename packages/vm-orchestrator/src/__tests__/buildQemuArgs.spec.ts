@@ -134,3 +134,50 @@ describe('buildQemuArgs', () => {
     expect(joined).toContain('vhost-vsock-pci,guest-cid=7');
   });
 });
+
+describe('buildQemuArgs for a confidential VM', () => {
+  const confidential: VmSpec = { vcpus: 16, memoryMiB: 90112, gpus: [], confidential: true };
+  const OVMF = '/usr/share/ovmf/OVMF.fd';
+  const VIRTIO_PROPS = 'iommu_platform=on,disable-legacy=on,romfile=';
+
+  it('launches the SEV-SNP guest the CC hosts run, GPU and all', () => {
+    const args = buildQemuArgs({ ...confidential, gpus: ['0000:75:00.0'] }, paths, {
+      guestCid: 6,
+      biosPath: OVMF,
+    });
+    expect(args.join(' ')).toBe(
+      [
+        '-machine q35,accel=kvm,confidential-guest-support=sev0 -cpu host -smp 16 -m 90112',
+        '-display none -no-reboot',
+        '-object sev-snp-guest,id=sev0,cbitpos=51,reduced-phys-bits=1,policy=196608',
+        `-bios ${OVMF}`,
+        '-drive file=/run/vm/overlay.qcow2,if=none,id=disk0,format=qcow2,cache=none',
+        `-device virtio-blk-pci,drive=disk0,${VIRTIO_PROPS}`,
+        '-drive file=/run/vm/seed.iso,if=none,id=seed,format=raw,readonly=on',
+        `-device virtio-blk-pci,drive=seed,${VIRTIO_PROPS}`,
+        '-netdev user,id=net0,ipv6=off',
+        `-device virtio-net-pci,netdev=net0,${VIRTIO_PROPS}`,
+        '-chardev socket,id=serial0,path=/run/vm/serial.sock,server=on,wait=off',
+        '-serial chardev:serial0 -qmp unix:/run/vm/qmp.sock,server=on,wait=off',
+        `-device vhost-vsock-pci,guest-cid=6,${VIRTIO_PROPS}`,
+        '-object iommufd,id=iommufd0',
+        '-device pcie-root-port,id=pcie.gpu0,bus=pcie.0,chassis=1',
+        '-device vfio-pci,host=0000:75:00.0,bus=pcie.gpu0,iommufd=iommufd0,romfile=',
+      ].join(' '),
+    );
+  });
+
+  it('boots OVMF without GPUs too: the firmware runs the SEV-SNP launch', () => {
+    expect(flagValue(buildQemuArgs(confidential, paths, { biosPath: OVMF }), '-bios')).toBe(OVMF);
+  });
+
+  it('refuses to build a confidential VM without firmware', () => {
+    expect(() => buildQemuArgs(confidential, paths)).toThrow(/confidential VM boots OVMF/);
+  });
+
+  it('launches no SEV-SNP guest for a plain VM', () => {
+    const joined = buildQemuArgs(spec, paths, { biosPath: OVMF, guestCid: 6 }).join(' ');
+    expect(joined).not.toContain('sev');
+    expect(joined).not.toContain('confidential-guest-support');
+  });
+});

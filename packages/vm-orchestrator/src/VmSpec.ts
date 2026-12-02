@@ -21,6 +21,8 @@ export interface VmSpec {
   gpus: string[];
   /** The disk size in MiB, capped by the space free; undefined: sized from the free space. */
   diskMiB?: number;
+  /** Booted as an AMD SEV-SNP guest, its memory encrypted (`--cvm`); a plain VM otherwise. */
+  confidential?: boolean;
 }
 
 /**
