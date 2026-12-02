@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { logEmitter, type LogEntry } from '@nosana/common';
 
 import { log, type LogObserver, type NodeLogEntry } from '../NodeLog.js';
+import { trackVmSetup, VM_SETUP_NODE_LOG_METHOD } from '../vmSetupLog.js';
 
 chalk.level = 0;
 
@@ -53,6 +54,20 @@ describe('NodeLog', () => {
       expiry: 300,
       startedAt: 1_700_000_000_000,
     });
+  });
+
+  it('says why a job’s VM could not be set up', async () => {
+    const failure = new Error('QEMU exited during boot (code 1).');
+    const setup = trackVmSetup('job', () => Promise.reject(failure));
+
+    await expect(setup).rejects.toBe(failure);
+    expect(entries.at(-1)).toEqual(
+      expect.objectContaining({
+        method: VM_SETUP_NODE_LOG_METHOD,
+        type: 'error',
+        log: 'Failed to set up the VM: QEMU exited during boot (code 1).',
+      }),
+    );
   });
 
   it('shows a job’s phases as the job runtime sidecar does', () => {

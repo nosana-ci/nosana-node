@@ -52,11 +52,11 @@ describe('qemuSupportsSevSnp', () => {
   const banner = (version: string) => () =>
     `QEMU emulator version ${version} (Debian 1:${version}+ds-5ubuntu2)\nCopyright (c) 2003-2025\n`;
 
-  it.each(['9.2.0', '9.2.4', '10.0.0', '10.1.0'])('accepts QEMU %s', (version) => {
+  it.each(['10.1.0', '10.2.1', '11.0.0'])('accepts QEMU %s', (version) => {
     expect(qemuSupportsSevSnp(banner(version))).toBe(true);
   });
 
-  it.each(['8.2.2', '9.0.0', '9.1.3'])(
+  it.each(['8.2.2', '9.2.0', '10.0.2'])(
     'refuses QEMU %s, before SEV-SNP with VFIO',
     (version) => {
       expect(qemuSupportsSevSnp(banner(version))).toBe(false);

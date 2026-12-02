@@ -100,6 +100,28 @@ docker hub latest:
     - job: npm publish prod
   script: docker buildx imagetools create $CONTAINER_TEST --tag $REG_REPOSITORY:latest
 
+# The image of a node that runs its jobs in VMs (`--vm`, `--cvm`) from its
+# container: the Dockerfile's `vm` target. Built and tagged as the node's own
+# image is: `<version>-vm` with each release tag, `vm` when prd is pressed.
+vm build:
+  extends: build
+  variables:
+    CONTAINER_TEST: $CI_REGISTRY_IMAGE/vm:$CI_COMMIT_SHA
+    # build passes this unquoted, so it splits into the target flag and the context.
+    DOCKERFILE_DIR: --target vm ./auto-update/
+
+vm push reg:
+  extends: push reg
+  script: docker buildx imagetools create $CI_REGISTRY_IMAGE/vm:$CI_COMMIT_SHA
+    --tag $REG_REPOSITORY:$CI_COMMIT_TAG-vm
+
+docker hub vm:
+  extends: push reg
+  needs:
+    - job: npm publish prod
+  script: docker buildx imagetools create $CI_REGISTRY_IMAGE/vm:$CI_COMMIT_SHA
+    --tag $REG_REPOSITORY:vm
+
 # Checks that the job runtime image named in .env was built from the job
 # runtime as it is now: nothing its image is built from changed since the
 # commit that last set JOB_RUNTIME_IMAGE. On main a stale image holds the

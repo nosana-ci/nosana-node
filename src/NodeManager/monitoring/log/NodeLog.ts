@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
+import { describeError, logEmitter, LogEntry, translateJobPhaseLog } from '@nosana/common';
 import { SECONDS_PER_DAY } from '../../utils/utils.js';
 import { LogMonitoringRegistry } from '../LogMonitoringRegistry.js';
 import {
@@ -239,12 +239,18 @@ class NodeLog {
     }
   }
 
-  /** A job VM's setup is one spinner; its boot steps are not shown (see vmSetupLog). */
+  /**
+   * A job VM's setup is one spinner; its boot steps are not shown (see vmSetupLog). A failed
+   * setup says why: otherwise only the job's result, on IPFS, does.
+   */
   private handleVmSetup(data: LogEntry) {
     const outcome = {
       call: { type: 'process', log: chalk.cyan('Setting up VM') },
       return: { type: 'success', log: chalk.green('VM is ready') },
-      error: { type: 'error', log: chalk.red('Failed to set up the VM') },
+      error: {
+        type: 'error',
+        log: chalk.red(`Failed to set up the VM: ${describeError(data.error)}`),
+      },
     }[data.type];
     this.addLog({
       method: VM_SETUP_NODE_LOG_METHOD,
