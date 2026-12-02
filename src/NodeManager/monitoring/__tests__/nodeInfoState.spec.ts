@@ -52,6 +52,47 @@ describe('what /node/info says about the node', () => {
     expect(nodeState.getNodeInfo().status).toBe('node-restarted');
   });
 
+  it('keeps the phase while the node pulls images and runs containers in it', () => {
+    const nodeState = new NodeState('node');
+    nodeState.addState('benchmark-running', {});
+    nodeState.addState('pulling-image', { image: 'ollama/ollama' });
+    nodeState.addState('running-container-success', {});
+    let info = nodeState.getNodeInfo();
+    expect(info.state).toBe('BENCHMARKING');
+    expect(info.status).toBe('running-container-success');
+
+    nodeState.addState('benchmark-finished', {});
+    nodeState.addState('stopping-container', { id: 'job-runtime' });
+    expect(nodeState.getNodeInfo().state).toBe('OTHER');
+
+    nodeState.addState('health-check-running', {});
+    nodeState.addState('pulling-image', { image: 'vllm/vllm-openai' });
+    expect(nodeState.getNodeInfo().state).toBe('HEALTHCHECK');
+  });
+
+  it('says when it downloads the market resources', async () => {
+    const nodeState = new NodeState('node');
+    const node = createLoggingProxy(
+      { fetchMarketResources: vi.fn((_market: { address: string }) => Promise.resolve()) },
+      'BasicNode',
+    );
+    nodeState.addState('health-check-running', {});
+    const fetching = node.fetchMarketResources({ address: 'Market1' });
+    nodeState.addState('pulling-image', { image: 'vllm/vllm-openai' });
+    let info = nodeState.getNodeInfo();
+    expect(info.state).toBe('DOWNLOADING_RESOURCES');
+    expect(info.history.find((h) => h.status === 'downloading-market-resources')?.details.market).toBe('Market1');
+
+    await fetching;
+    expect(nodeState.getNodeInfo().status).toBe('downloading-market-resources-success');
+  });
+
+  it('is OTHER for steps outside any phase', () => {
+    const nodeState = new NodeState('node');
+    nodeState.addState('pulling-image', { image: 'nosana/frpc' });
+    expect(nodeState.getNodeInfo().state).toBe('OTHER');
+  });
+
   it('keeps one entry for a repeated status, with its latest details', () => {
     const nodeState = new NodeState('node');
     nodeState.addState('queueing-in-market-position', { position: '3', count: '12' });

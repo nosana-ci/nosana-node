@@ -1,5 +1,5 @@
 import { logEmitter, LogEntry } from '@nosana/common';
-import { classifyState } from './classifyState.js';
+import { classifyPhase } from './classifyState.js';
 
 export interface StateObserver {
   update(
@@ -59,7 +59,7 @@ export class NodeState {
   public getNodeInfo() {
     return {
       ...this.info,
-      state: classifyState(this.status),
+      state: classifyPhase(this.history.map((h) => h.status)),
       status: this.status,
       details: this.state,
       since: new Date(this.since).toISOString(),
@@ -400,6 +400,25 @@ export class NodeState {
           } else {
             this.addState('benchmark-failed', { node: this.shared.node });
           }
+        }
+      }
+
+      if (data.method == 'fetchMarketResources') {
+        const market = `${data.arguments[0]?.address ?? ''}`;
+        if (data.type == 'call') {
+          this.addState('downloading-market-resources', { node: this.shared.node, market });
+        }
+
+        if (data.type == 'error') {
+          this.addState('downloading-market-resources-failed', {
+            node: this.shared.node,
+            market,
+            error: `${data.error}`,
+          });
+        }
+
+        if (data.type == 'return') {
+          this.addState('downloading-market-resources-success', { node: this.shared.node, market });
         }
       }
 
