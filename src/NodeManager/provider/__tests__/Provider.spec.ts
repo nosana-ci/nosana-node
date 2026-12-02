@@ -140,5 +140,40 @@ describe('Provider', () => {
       expect(frpcContainerCall).toBeDefined();
       expect(frpcContainerCall[0]).toBe(TEST_FRPC_IMAGE);
     });
+
+    it('runs the API proxy in managed mode', async () => {
+      await provider.setUpReverseProxyApi(testAddress, TEST_API_PORT);
+
+      const args = mockContainerOrchestration.runFlowContainer.mock.calls.find(
+        (call: any[]) => call[0] === TEST_FRPC_IMAGE,
+      )[1];
+
+      expect(args.name).toBe('frpc-api-' + testAddress);
+      expect(args.env.APP_MODE).toBe('managed');
+    });
+
+    it('requests a GPU only on a node that runs its jobs in containers', async () => {
+      const containerNode = new Provider(
+        mockContainerOrchestration,
+        mockResourceManager,
+        true,
+      );
+      const vmNode = new Provider(
+        mockContainerOrchestration,
+        mockResourceManager,
+        false,
+      );
+
+      const gpuOf = async (p: Provider) => {
+        mockContainerOrchestration.runFlowContainer.mockClear();
+        await p.setUpReverseProxyApi(testAddress, TEST_API_PORT);
+        return mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          (call: any[]) => call[0] === TEST_FRPC_IMAGE,
+        )[1].gpu;
+      };
+
+      expect(await gpuOf(containerNode)).toBe(true);
+      expect(await gpuOf(vmNode)).toBe(false);
+    });
   });
 });
