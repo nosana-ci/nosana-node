@@ -53,7 +53,7 @@ export interface VmHostSystem {
   canPassGpus: () => boolean;
   /** Whether the host kernel runs AMD SEV-SNP. */
   hasSevSnp: () => boolean;
-  /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 9.2 or newer). */
+  /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 10.1 or newer). */
   canBootSevSnp: () => boolean;
   /** The OVMF firmware a confidential VM boots; undefined when the host has none. */
   findUefiFirmware: () => string | undefined;
@@ -176,7 +176,7 @@ function assertCanLaunchConfidentialVms(spec: VmSpec, system: VmHostSystem): voi
       ? []
       : ['AMD SEV-SNP in the host kernel: enable it in the BIOS and in kvm_amd (sev_snp=Y)']),
     ...(system.findUefiFirmware() ? [] : ['OVMF firmware: install the ovmf package']),
-    ...(system.canBootSevSnp() ? [] : ['QEMU 9.2 or newer: upgrade qemu-system-x86_64']),
+    ...(system.canBootSevSnp() ? [] : ['QEMU 10.1 or newer: upgrade qemu-system-x86_64']),
   ];
   if (problems.length === 0) return;
   throw new Error(

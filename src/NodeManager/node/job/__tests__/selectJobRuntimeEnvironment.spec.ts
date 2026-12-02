@@ -186,14 +186,14 @@ describe('selectJobRuntimeEnvironment', () => {
           '  - AMD SEV-SNP in the host kernel: enable it in the BIOS and in kvm_amd ' +
           '(sev_snp=Y)\n' +
           '  - OVMF firmware: install the ovmf package\n' +
-          '  - QEMU 9.2 or newer: upgrade qemu-system-x86_64',
+          '  - QEMU 10.1 or newer: upgrade qemu-system-x86_64',
       );
       expect(QemuHypervisor).not.toHaveBeenCalled();
     });
 
     it('when only its QEMU is too old', () => {
       system.canBootSevSnp = () => false;
-      expect(create).toThrow(/needs:\n {2}- QEMU 9\.2 or newer: upgrade qemu-system-x86_64$/);
+      expect(create).toThrow(/needs:\n {2}- QEMU 10\.1 or newer: upgrade qemu-system-x86_64$/);
     });
   });
 

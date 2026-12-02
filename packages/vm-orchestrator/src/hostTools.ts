@@ -46,12 +46,16 @@ export function qemuSupportsIommufd(run: RunSync = runSync): boolean {
   }
 }
 
-/** The oldest QEMU that boots an SEV-SNP guest with a GPU passed through by VFIO. */
-const MIN_SEV_SNP_QEMU = { major: 9, minor: 2 };
+/**
+ * The oldest QEMU that boots an SEV-SNP guest with a GPU passed through by VFIO. An SNP guest's
+ * memory is private (guest_memfd), and only 10.1 lets VFIO map it: 10.0 boots the guest but
+ * exits at the GPU with "Cannot set discarding of RAM broken: Device or resource busy".
+ */
+const MIN_SEV_SNP_QEMU = { major: 10, minor: 1 };
 
 /**
  * Whether the host's QEMU can boot the confidential VMs: SEV-SNP with VFIO passthrough needs
- * QEMU 9.2 or newer, read from `--version`. False when QEMU cannot run or names no version.
+ * QEMU 10.1 or newer, read from `--version`. False when QEMU cannot run or names no version.
  */
 export function qemuSupportsSevSnp(run: RunSync = runSync): boolean {
   let banner: string;

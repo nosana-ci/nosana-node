@@ -34,12 +34,14 @@ guest).
   open (a display server, a container) or one whose IOMMU group holds a device
   the host uses. A GPU stays on `vfio-pci` after its VM, until the host
   reboots or an operator binds it back.
-- The node run natively on the host: not in the node's container, which
-  cannot reach KVM or VFIO. As root, or as a normal user once
+- The node run natively on the host, as root or as a normal user once
   `sudo nosana-node vm-setup` has prepared the host for it (see
-  [Running without root](#running-without-root-vm-setup)). The host still
-  needs the node's container runtime (docker, or podman), which runs the
-  node's own API proxy.
+  [Running without root](#running-without-root-vm-setup)); or in the node's
+  VM image, which carries the tools above (see
+  [Running in a container](#running-in-a-container)). The default node image
+  has neither QEMU nor the host's devices. Either way the host needs the
+  node's container runtime (docker, or podman), which runs the node's own API
+  proxy.
 - For GPU VMs, Linux 6.6 or newer: iommufd passthrough opens each GPU's VFIO
   device node (`/dev/vfio/devices/vfioN`, `CONFIG_VFIO_DEVICE_CDEV`).
 - The node's data directory (`--config`, default `~/.nosana`) on a real disk
@@ -93,6 +95,42 @@ terminals may take their limits from the user's systemd manager instead, so
 one still on the old limit raises it with
 `sudo prlimit --pid $$ --memlock=unlimited:unlimited`.
 
+## Running in a container
+
+`nosana/nosana-node:vm` (`:<version>-vm` for a release) is the node's image
+with QEMU 10.2, OVMF, `socat`, `genisoimage` and `numactl` (the Dockerfile's
+`vm` target, on Ubuntu 26.04). Like the default image it runs the
+auto-update wrapper, which installs `@nosana/node` from npm and keeps it up
+to date. One container per node:
+
+```sh
+docker run -d --name nosana-node-0 --restart unless-stopped \
+  --network NOSANA_GATEWAY --privileged --pid host --ulimit memlock=-1:-1 \
+  -v /srv/nosana/node-0:/root/.nosana \
+  -v /srv/nosana/wallets/node-0.json:/root/.nosana/nosana_key.json:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /run/nosana/vsock-cids:/run/nosana/vsock-cids \
+  -e FRP_NODE_INTERNAL_HOSTNAME=nosana-node-0 \
+  nosana/nosana-node:vm \
+  start --cvm --gpu 0 --docker /var/run/docker.sock
+```
+
+- `--privileged`: the node opens `/dev/kvm`, `/dev/vhost-vsock`, `/dev/iommu`,
+  the GPUs' VFIO nodes and `/dev/sev`, and moves the GPUs to `vfio-pci` in
+  sysfs; it runs as root in the container, so `vm-setup` is not needed.
+- `--pid host`: the vsock CID locks record the PID of the QEMU that holds each
+  CID, and every node on the host must read them alike.
+- `/run/nosana/vsock-cids`: the host's one CID registry, shared by every node
+  container on it (and any node run natively), so no two VMs claim a CID.
+- `--ulimit memlock`: VFIO pins the guest's RAM.
+- The data directory (`/root/.nosana`) on a real disk with room for the VMs
+  (see the prerequisites); the wallet beside it.
+- The host's docker socket, with `--docker` naming it: the node runs its API
+  proxy and benchmarks there.
+- `NOSANA_GATEWAY` and `FRP_NODE_INTERNAL_HOSTNAME` set to the container's
+  name: the API proxy reaches the node by that name on that network. Several
+  nodes on a host each take their own name.
+
 ## Flags and environment
 
 | Flag | Env fallback | What |
@@ -128,8 +166,9 @@ On top of `--vm`'s prerequisites the host needs:
   `/sys/module/kvm_amd/parameters/sev_snp` reads `Y`;
 - the OVMF firmware (`ovmf` package), which runs the SEV-SNP launch, with or
   without GPUs;
-- QEMU 9.2 or newer, the first to boot an SEV-SNP guest with a GPU passed
-  through;
+- QEMU 10.1 or newer, the first to pass a GPU through to an SEV-SNP guest
+  (10.0 boots the guest, then exits at the GPU: "Cannot set discarding of RAM
+  broken");
 - `/dev/sev` open to the node's user (`vm-setup` grants it to the `kvm` group).
 
 The node checks all of it at start and refuses `--cvm` naming every gap.
