@@ -51,6 +51,7 @@ describe('prepareVmHost', () => {
       pciRoot: path.join(root, 'sys'),
       vsockDevice: path.join(root, 'dev', 'vhost-vsock'),
       iommufdDevice: path.join(root, 'dev', 'iommu'),
+      sevDevice: path.join(root, 'dev', 'sev'),
       vfioDevicesDir: path.join(root, 'dev', 'vfio', 'devices'),
       limitsFile: path.join(root, 'limits.conf'),
       findSudoCaller: () => 4242,
@@ -90,6 +91,13 @@ describe('prepareVmHost', () => {
       'Lifted the locked-memory limit of the shell that ran sudo (pid 4242)',
       expect.stringContaining('Gave the kvm group'),
     ]);
+  });
+
+  it('gives the kvm group the SEV device on an SEV host, for --cvm nodes', async () => {
+    fs.writeFileSync(system.sevDevice, '');
+    await prepareVmHost({ user: 'matt', gpus: [], configDir: '~/.nosana/' }, system);
+    expect([...chowned.keys()]).toEqual([system.vsockDevice, system.sevDevice]);
+    expect(modeOf(system.sevDevice)).toBe(0o660);
   });
 
   it('lifts no shell’s limit when sudo did not run it', async () => {

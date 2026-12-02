@@ -25,8 +25,8 @@ describe('startNodeCommand', () => {
     expect(startNodeCommand.args[0]).toBe('market address');
   });
 
-  it('should have 14 options', () => {
-    expect(startNodeCommand.options.length).toBe(14);
+  it('should have 15 options', () => {
+    expect(startNodeCommand.options.length).toBe(15);
   });
 
   it.each([
@@ -43,6 +43,7 @@ describe('startNodeCommand', () => {
     ['--disk', undefined, undefined],
     ['--gpu-power-limit', undefined, undefined],
     ['--vm', undefined, undefined],
+    ['--cvm', undefined, undefined],
   ])('should have %s option', (long, short, defaultValue) => {
     const option = startNodeCommand.options.find((i) => i.long === long);
     expect(option?.long).toBe(long);

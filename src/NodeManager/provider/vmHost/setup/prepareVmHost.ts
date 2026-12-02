@@ -21,10 +21,11 @@ export interface PrepareVmHostOptions {
 }
 
 /**
- * Prepares the host, as root, for a `--vm` node run by `user`: puts the user in the kvm
- * group, moves the GPUs to vfio-pci, gives the kvm group QEMU's devices (vhost-vsock, iommufd,
- * the GPUs' VFIO nodes), lifts the user's locked-memory limit (VFIO pins the guest's RAM) and
- * hands the user the VM work root an earlier root run left. The binding and the devices'
+ * Prepares the host, as root, for a `--vm` or `--cvm` node run by `user`: puts the user in the
+ * kvm group, moves the GPUs to vfio-pci, gives the kvm group QEMU's devices (vhost-vsock,
+ * iommufd, the GPUs' VFIO nodes, and on an SEV host the SEV device), lifts the user's
+ * locked-memory limit (VFIO pins the guest's RAM) and hands the user the VM work root an
+ * earlier root run left. The binding and the devices'
  * modes last until reboot. Answers what it did, one line each.
  */
 export async function prepareVmHost(
@@ -50,6 +51,8 @@ export async function prepareVmHost(
     done.push(...(await bindGpus(gpus, system)), ...liftMemlockLimit(account, system));
     devices.push(system.iommufdDevice, ...vfioNodes(gpus, system));
   }
+  // On an SEV host the user's node may launch confidential VMs (`--cvm`).
+  if (fs.existsSync(system.sevDevice)) devices.push(system.sevDevice);
   done.push(...grantDevices(devices, kvmGid, system));
   done.push(...handOverWorkRoot(account, configDir, system));
   return done;

@@ -1,4 +1,4 @@
-# VM runtime (`--vm`)
+# VM runtime (`--vm`, `--cvm`)
 
 A node started with `--vm` runs each job's runtime in a VM of its own instead
 of a sidecar container beside the node. The VM boots the **golden image**
@@ -9,7 +9,8 @@ the node claims, watches, stops and submits the job, and the runtime resolves,
 runs and pins it (see [`job-runtime-sidecar.md`](job-runtime-sidecar.md)).
 Why it is built this way is in [`vm-runtime-plan.md`](vm-runtime-plan.md).
 
-Plain VMs only: confidential VMs (`--cvm`) are a later stage.
+With `--cvm` each VM boots as a confidential AMD SEV-SNP guest, its memory
+encrypted; see [Confidential VMs](#confidential-vms---cvm).
 
 Code: `src/NodeManager/node/job/VmJobRuntime.ts` (the node's side),
 `src/NodeManager/node/job/selectJobRuntimeEnvironment.ts` (where `--vm` is
@@ -72,8 +73,9 @@ For that user it:
 1. adds them to the `kvm` group if they are not in it (at their next login);
 2. loads `vhost_vsock`, and moves the GPUs to `vfio-pci` as a boot does
    (loading `vfio-pci` and `iommufd`, refusing a GPU in use);
-3. gives the `kvm` group read-write access to `/dev/vhost-vsock`, `/dev/iommu`
-   and each GPU's `/dev/vfio/devices/vfioN`, keeping root as their owner;
+3. gives the `kvm` group read-write access to `/dev/vhost-vsock`, `/dev/iommu`,
+   each GPU's `/dev/vfio/devices/vfioN` and, on an SEV host, `/dev/sev`,
+   keeping root as their owner;
 4. lifts their locked-memory limit (VFIO pins the guest's RAM) in
    `/etc/security/limits.d/99-nosana-vm.conf`, at their next login, and at
    once in the shell that ran `sudo` (`prlimit`), so it can start the node;
@@ -96,6 +98,7 @@ one still on the old limit raises it with
 | Flag | Env fallback | What |
 | --- | --- | --- |
 | `--vm` | | Run jobs in VMs. On `nosana node start` and `nosana node run`. |
+| `--cvm` | | Run jobs in confidential (SEV-SNP) VMs; sets `--vm` too. On `nosana node start` and `nosana node run`. |
 | `--gpu <list\|all>` | | The GPUs the VMs get, each an NVIDIA index (PCI-bus order, as `nvidia-smi` numbers them) or a PCI address (`0000:07:00.0`); default every NVIDIA GPU on the host. |
 | `--cores <n>` | `VM_NODE_CPUS` | vCPUs per VM; default all but `VM_HOST_RESERVE_CPUS` (1). |
 | `--ram <gib>` | `VM_NODE_MEMORY` | Memory per VM; default all but `VM_HOST_RESERVE_MEMORY` (max 2 GiB, 10%). |
@@ -108,6 +111,43 @@ NUMA node, which its VM's cores and memory are pinned to.
 
 Several nodes can share a host by splitting it with these flags, one
 `nosana node start --vm` per slice with its own `--config` and GPUs.
+
+## Confidential VMs (`--cvm`)
+
+A `--cvm` node boots each job's VM as an AMD SEV-SNP guest: the host cannot
+read its memory. Everything else is as for `--vm`: the same golden image, the
+same sidecar, the GPUs passed through the same way. A GPU in NVIDIA
+confidential-computing mode keeps the job's GPU memory and its transfers
+private too; putting the cards in that mode is the host's part (NVIDIA's
+`nvtrust` tools), and the image makes a CC-mode card ready at boot
+(`images/golden-vm/README.md`, "Confidential guests").
+
+On top of `--vm`'s prerequisites the host needs:
+
+- an AMD EPYC with SEV-SNP enabled in the BIOS and the kernel:
+  `/sys/module/kvm_amd/parameters/sev_snp` reads `Y`;
+- the OVMF firmware (`ovmf` package), which runs the SEV-SNP launch, with or
+  without GPUs;
+- QEMU 9.2 or newer, the first to boot an SEV-SNP guest with a GPU passed
+  through;
+- `/dev/sev` open to the node's user (`vm-setup` grants it to the `kvm` group).
+
+The node checks all of it at start and refuses `--cvm` naming every gap.
+
+What changes in the VM's QEMU command (`buildQemuArgs`): the machine is backed
+by an `sev-snp-guest` object (C-bit 51 and one reduced physical address bit,
+as on every SNP-capable EPYC; policy `0x30000`), it always boots OVMF, and
+every virtio device (the disks, the network, vsock) carries
+`iommu_platform=on,disable-legacy=on,romfile=`. A confidential guest's memory
+is private by default, and those options make a device's DMA go through pages
+the guest shares; without them a confidential VM with a GPU aborts at boot.
+
+Inside the guest, the image loads `sev-guest`, so the guest has
+`/dev/sev-guest`, and the launcher then sets the sidecar's
+`TEE_RUNTIME=SEV-GUEST`: an operation with `trusted_execution_env` gets that
+device and can ask for its attestation report. Nothing checks such a report
+for the node: a market that needs confidential nodes gates them by its own
+metrics.
 
 ## How a job runs
 

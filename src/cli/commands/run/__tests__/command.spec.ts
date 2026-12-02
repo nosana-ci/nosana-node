@@ -25,8 +25,8 @@ describe('runNodeCommand', () => {
     expect(runNodeCommand.args[0]).toBe('job definition path');
   });
 
-  it('should have 11 options', () => {
-    expect(runNodeCommand.options.length).toBe(11);
+  it('should have 12 options', () => {
+    expect(runNodeCommand.options.length).toBe(12);
   });
 
   it.each([
@@ -41,6 +41,7 @@ describe('runNodeCommand', () => {
     ['--disk', undefined, undefined],
     ['--gpu-power-limit', undefined, undefined],
     ['--vm', undefined, undefined],
+    ['--cvm', undefined, undefined],
   ])('should have %s option', (long, short, defaultValue) => {
     const option = runNodeCommand.options.find((i) => i.long === long);
     expect(option?.long).toBe(long);

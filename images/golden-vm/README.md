@@ -179,8 +179,8 @@ mode. Three parts of the image serve that case and do nothing otherwise:
   container can. A failed flip fails the unit. The card's NVIDIA attestation is not
   done in the guest.
 
-Starting the VM confidentially is the node's part (`--cvm`), which main does not
-have yet.
+Starting the VM confidentially is the node's part: `--cvm`
+(`docs/vm-runtime.md`, "Confidential VMs").
 
 **The NVIDIA driver** is baked in because VFIO passes the guest the PCI device, not
 the driver, which is software in whichever OS owns the card: on the host the GPU is

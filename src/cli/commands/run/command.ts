@@ -11,6 +11,7 @@ import {
   diskOption,
   gpuPowerLimitOption,
   vmOption,
+  cvmOption,
 } from '../sharedOptions/index.js';
 
 export * from './action.js';
@@ -35,5 +36,6 @@ export const runNodeCommand = new Command('run')
   .addOption(diskOption)
   .addOption(gpuPowerLimitOption)
   .addOption(vmOption)
+  .addOption(cvmOption)
   .addOption(verboseOption)
   .action(runJob);

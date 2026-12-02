@@ -3,6 +3,7 @@ import fs from 'fs';
 import {
   IOMMUFD_DEVICE,
   KVM_DEVICE,
+  SEV_DEVICE,
   SYSFS_PCI_ROOT,
   VFIO_DEVICES_DIR,
   VSOCK_DEVICE,
@@ -18,6 +19,7 @@ export interface VmHostAccess {
   kvmDevice: string;
   vsockDevice: string;
   iommufdDevice: string;
+  sevDevice: string;
   /** Where the kernel puts each vfio-pci device's node (`/dev/vfio/devices`). */
   vfioDevicesDir: string;
   /** Whether the node's user may access `file` in `mode` (fs.constants R_OK, W_OK, X_OK). */
@@ -34,6 +36,7 @@ export function defaultVmHostAccess(): VmHostAccess {
     kvmDevice: KVM_DEVICE,
     vsockDevice: VSOCK_DEVICE,
     iommufdDevice: IOMMUFD_DEVICE,
+    sevDevice: SEV_DEVICE,
     vfioDevicesDir: VFIO_DEVICES_DIR,
     canAccess,
     memlockLimitBytes: () => readMemlockLimit(),

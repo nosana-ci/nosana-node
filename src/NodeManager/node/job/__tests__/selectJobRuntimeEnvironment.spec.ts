@@ -45,6 +45,9 @@ vi.mock('@nosana/vm-orchestrator', () => ({
   VM_IMAGE_CACHE_DIR: 'nosana-vm-images',
   requiredHostTools: vi.fn(),
   qemuSupportsIommufd: vi.fn(),
+  qemuSupportsSevSnp: vi.fn(),
+  hostHasSevSnp: vi.fn(),
+  discoverUefiBios: vi.fn(),
   findVmHostAccessProblems: vi.fn(() => []),
   KVM_DEVICE: '/dev/kvm',
 }));
@@ -77,6 +80,9 @@ describe('selectJobRuntimeEnvironment', () => {
       exists: (file) => file === '/dev/kvm',
       isOnPath: (binary) => onPath.has(binary),
       canPassGpus: () => true,
+      hasSevSnp: () => true,
+      canBootSevSnp: () => true,
+      findUefiFirmware: () => '/usr/share/ovmf/OVMF.fd',
       readVmSpec: vi.fn(() => spec),
       findAccessProblems: vi.fn(() => []),
       makeVmWorkRoot: vi.fn((dataDir: string) => `${dataDir}/vms`),
@@ -138,6 +144,57 @@ describe('selectJobRuntimeEnvironment', () => {
         resolveImage: 'resolver',
       },
     );
+  });
+
+  it('runs it in a confidential VM with --cvm, its user checked for that VM', () => {
+    const confidentialSpec: VmSpec = { ...spec, confidential: true };
+
+    const environment = selectJobRuntimeEnvironment({ vm: true, cvm: true }, { ...deps, system });
+
+    expect(environment).toBeInstanceOf(VmJobRuntime);
+    expect(VmJobRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ spec: confidentialSpec }),
+      expect.anything(),
+    );
+    expect(system.findAccessProblems).toHaveBeenCalledWith(
+      confidentialSpec,
+      '/mnt/md1/nosana/vms',
+    );
+  });
+
+  it('checks nothing of SEV-SNP for a plain --vm node', () => {
+    system.hasSevSnp = vi.fn(() => false);
+    system.canBootSevSnp = vi.fn(() => false);
+    system.findUefiFirmware = vi.fn(() => undefined);
+
+    expect(() => selectJobRuntimeEnvironment({ vm: true }, { ...deps, system })).not.toThrow();
+    expect(system.hasSevSnp).not.toHaveBeenCalled();
+    expect(system.canBootSevSnp).not.toHaveBeenCalled();
+    expect(system.findUefiFirmware).not.toHaveBeenCalled();
+  });
+
+  describe('refuses --cvm on a host that cannot launch confidential VMs', () => {
+    const create = () =>
+      selectJobRuntimeEnvironment({ vm: true, cvm: true }, { ...deps, system });
+
+    it('naming every gap', () => {
+      system.hasSevSnp = () => false;
+      system.findUefiFirmware = () => undefined;
+      system.canBootSevSnp = () => false;
+      expect(create).toThrow(
+        '--cvm cannot launch confidential VMs on this host; it needs:\n' +
+          '  - AMD SEV-SNP in the host kernel: enable it in the BIOS and in kvm_amd ' +
+          '(sev_snp=Y)\n' +
+          '  - OVMF firmware: install the ovmf package\n' +
+          '  - QEMU 9.2 or newer: upgrade qemu-system-x86_64',
+      );
+      expect(QemuHypervisor).not.toHaveBeenCalled();
+    });
+
+    it('when only its QEMU is too old', () => {
+      system.canBootSevSnp = () => false;
+      expect(create).toThrow(/needs:\n {2}- QEMU 9\.2 or newer: upgrade qemu-system-x86_64$/);
+    });
   });
 
   describe('refuses --vm on a host that cannot boot a VM', () => {
