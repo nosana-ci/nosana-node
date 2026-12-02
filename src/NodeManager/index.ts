@@ -16,6 +16,7 @@ import { IN_JOB_LOOP_ENV } from '../exitCodes.js';
 import { reportError } from './monitoring/reportError.js';
 import { reportPodmanDiagnostics } from './monitoring/reportPodmanDiagnostics.js';
 import { OperatorInput } from './input/OperatorInput.js';
+import { clearDrain, drainRequested } from './node/drain.js';
 
 export default class NodeManager {
   private node: BasicNode;
@@ -137,6 +138,16 @@ export default class NodeManager {
      * with a benchmark, which would run next to the job and compete for its GPU.
      */
     const liveJob = await this.node.liveJob();
+
+    /**
+     * drain
+     *
+     * asked to stop before the next job (see drain.ts); this is also where
+     * every job cycle starts again, so a job that runs is finished first
+     */
+    if (!liveJob && drainRequested(this.configLocation)) {
+      return await this.shutdown();
+    }
 
     /**
      * job runtime image
@@ -364,6 +375,7 @@ export default class NodeManager {
     this.node.exit();
 
     await this.stop();
+    clearDrain(this.configLocation); // only now: whoever asked waits for this to see the node out
     process.exit();
   }
 
