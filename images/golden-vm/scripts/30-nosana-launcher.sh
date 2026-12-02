@@ -19,6 +19,7 @@ install_files() {
   install -m 0644 /tmp/nosana-job-runtime.service /etc/systemd/system/nosana-job-runtime.service
   install -m 0755 /tmp/nosana-job-runtime /usr/local/sbin/nosana-job-runtime
   install -m 0644 /tmp/nosana-nvidia-runtime.service /etc/systemd/system/nosana-nvidia-runtime.service
+  install -m 0644 /tmp/nosana-cc-ready.service /etc/systemd/system/nosana-cc-ready.service
   install -m 0644 /tmp/nosana-containers.slice /etc/systemd/system/nosana-containers.slice
   install -m 0755 /tmp/nosana-container-memory /usr/local/sbin/nosana-container-memory
   install -m 0644 /tmp/nosana-container-memory.service /etc/systemd/system/nosana-container-memory.service
@@ -37,6 +38,7 @@ enable_units() {
   systemctl enable nosana-host-bridge.service
   systemctl enable nosana-job-runtime.service
   systemctl enable nosana-nvidia-runtime.service
+  systemctl enable nosana-cc-ready.service
   systemctl enable nosana-container-memory.service
 }
 

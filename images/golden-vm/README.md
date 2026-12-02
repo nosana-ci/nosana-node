@@ -90,6 +90,13 @@ loop and verifies it against the `.sha256`. Requires `qemu-img`, `sha256sum`,
 in place never reaches a node that has it. Only a base or launcher change needs a
 new image.
 
+**Security updates** reach VMs only this way. The base masks apt's daily timers
+(`apt-daily`, `apt-daily-upgrade`): left on, every VM would install the updates
+released since the build at 06:00 UTC (plus up to an hour), and needrestart would
+restart the guest's network and containerd under the running job, ending every
+job that crosses that hour. So rebuild the base (`FORCE_BASE=1`) and publish
+regularly, and at once for an update that matters to a job VM.
+
 ## Test
 
 [`test/RUNBOOK.md`](test/RUNBOOK.md): boot the image with a hand-written seed and a
@@ -104,6 +111,7 @@ publishing.
 | `files/nosana-job-runtime.service`, `files/nosana-job-runtime` | the launcher (below) |
 | `files/nosana-containers.slice`, `files/nosana-container-memory{,.service}` | every container, the sidecar included, under one memory budget (dockerd's `cgroup-parent`): the VM's RAM minus max(2 GiB, 5%), no swap, set at each boot since the VM's size is the node's choice |
 | `files/nosana-nvidia-runtime.service` | makes the nvidia runtime Docker's default at boot; skipped on a CPU-only image |
+| `files/nosana-cc-ready.service` | sets a CC-mode GPU's ready state at boot (confidential guests, below) |
 | `scripts/*.sh` | the provisioning scripts of the two stages |
 | `test/` | the boot test (`RUNBOOK.md`) |
 
@@ -116,7 +124,8 @@ style, never sourced): the sidecar's environment of `docs/job-runtime-sidecar.md
 `GPU_POWER_LIMIT` (watts per GPU, optional). The node does not pass
 `CONTAINER_RUNTIME`, `DOCKER_SOCKET` or `GPU`: the launcher adds
 `CONTAINER_RUNTIME=docker`, `DOCKER_SOCKET=/var/run/docker.sock` and `GPU=all` (the
-VM's GPUs are exactly the job's, renumbered from 0).
+VM's GPUs are exactly the job's, renumbered from 0), and in a confidential guest
+`TEE_RUNTIME=SEV-GUEST` (below).
 
 **`nosana-host-bridge.service`** runs `socat UNIX-LISTEN:/var/lib/nosana/host/host.sock,fork,unlink-early,mode=0666 VSOCK-CONNECT:2:${HOST_VSOCK_PORT}`;
 the node runs the mirror (`socat VSOCK-LISTEN:<port>,fork UNIX-CONNECT:<job dir>/host.sock`)
@@ -155,6 +164,23 @@ guest is needed any more, and a launcher failure ends the job without the node
 waiting on it. A node that never returns leaves a sidecar that stops the job at its
 own expiry backstop and exits, so a VM never outlives its job's expiry by more than
 that retry.
+
+**Confidential guests.** The same image boots as an AMD SEV-SNP guest when the
+host starts it confidentially, with the card in NVIDIA confidential-computing (CC)
+mode. Three parts of the image serve that case and do nothing otherwise:
+
+- the `sev-guest` module (from `linux-modules-extra`, which the cloud image leaves
+  out), loaded at boot, gives the guest `/dev/sev-guest`, through which it asks for
+  its SNP attestation report;
+- the launcher then sets the sidecar's `TEE_RUNTIME=SEV-GUEST`, so an operation
+  with `trusted_execution_env` gets `/dev/sev-guest` in its container;
+- `nosana-cc-ready.service` sets a CC-mode card's ready state before the launcher
+  starts: such a card refuses CUDA work until the guest OS's root does, which no job
+  container can. A failed flip fails the unit. The card's NVIDIA attestation is not
+  done in the guest.
+
+Starting the VM confidentially is the node's part (`--cvm`), which main does not
+have yet.
 
 **The NVIDIA driver** is baked in because VFIO passes the guest the PCI device, not
 the driver, which is software in whichever OS owns the card: on the host the GPU is
