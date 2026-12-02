@@ -58,6 +58,14 @@ detect_gpu() {
   fi
 }
 
+# Sets TEE_RUNTIME to SEV-GUEST when this VM is a confidential (SEV-SNP) guest,
+# whose kernel then has /dev/sev-guest: the sidecar gives that device to an
+# operation that asks for a trusted execution environment. Empty otherwise.
+detect_tee() {
+  TEE_RUNTIME=""
+  if [ -c /dev/sev-guest ]; then TEE_RUNTIME=SEV-GUEST; fi
+}
+
 # Caps every GPU at GPU_POWER_LIMIT watts, when set. Only the guest can: a
 # passed-through card is out of the host's reach.
 cap_gpu_power() {
@@ -152,16 +160,18 @@ open_job_dir() {
 
 # Runs the sidecar in the foreground as ContainerJobRuntime.start does: as the
 # image's unprivileged user with the docker socket's group added. In addition:
-# - the env only the guest knows: this VM's docker socket and runtime, and every
-#   GPU in it (the passed-through cards, renumbered from 0);
+# - the env only the guest knows: this VM's docker socket and runtime, every GPU
+#   in it (the passed-through cards, renumbered from 0) and its TEE runtime, if
+#   it is a confidential guest;
 # - its API published on the guest port the node forwards to;
 # - --oom-score-adj: it shares the containers' memory budget with the job
 #   (nosana-containers.slice) and must not be what the kernel kills when the job
 #   runs out of it.
 run_sidecar() {
-  local socket_group code=0 gpu_args=()
+  local socket_group code=0 gpu_args=() tee_args=()
   socket_group="$(stat -c %g "$DOCKER_SOCKET")"
   if [ "$HAS_GPU" = 1 ]; then gpu_args=(--gpus all); fi
+  if [ -n "$TEE_RUNTIME" ]; then tee_args=(--env "TEE_RUNTIME=${TEE_RUNTIME}"); fi
   log "starting ${SIDECAR_NAME} from ${JOB_RUNTIME_IMAGE}"
   docker run --name "$SIDECAR_NAME" \
     --group-add "$socket_group" \
@@ -173,6 +183,7 @@ run_sidecar() {
     --env CONTAINER_RUNTIME=docker \
     --env "DOCKER_SOCKET=${DOCKER_SOCKET}" \
     --env GPU=all \
+    ${tee_args[@]+"${tee_args[@]}"} \
     --volume "${HOST_DIR}:/nosana-host" \
     --volume "${SIDECAR_NAME}:/nosana-job-runtime" \
     --volume "${DOCKER_SOCKET}:${DOCKER_SOCKET}:ro" \
@@ -200,6 +211,7 @@ main() {
   trap 'trap - EXIT; exit 143' TERM INT
   read_runtime_env
   detect_gpu
+  detect_tee
   cap_gpu_power
   ensure_network
   pull_runtime_image

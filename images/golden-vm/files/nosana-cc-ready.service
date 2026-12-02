@@ -1,0 +1,26 @@
+# Sets a confidential-computing (CC) mode GPU's ready state. Such a card boots
+# not ready and refuses CUDA work until the guest OS's root flips it, which no job
+# container can do (`nvidia-smi conf-compute -srs 1` there fails for lack of
+# permission), so it happens here, at boot. Only the mechanical half: the NVIDIA
+# attestation of the card is not done in the guest.
+#
+# A card reports `CC State: ON` only when the host started the VM confidentially
+# with the card in CC mode: on a plain VM, or one without a GPU, this logs and
+# does nothing.
+[Unit]
+Description=Set a CC-mode NVIDIA GPU's ready state (before the job starts)
+Before=nosana-job-runtime.service
+# No-op on a CPU-only image (no driver) instead of failing the boot.
+ConditionPathExists=/usr/bin/nvidia-smi
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A failed flip fails the unit, on the journal and the serial console, before the
+# job's CUDA work fails on the card.
+ExecStart=/bin/bash -c 'if nvidia-smi conf-compute -q 2>/dev/null | grep -Eiq "CC (State|status)[[:space:]]*:[[:space:]]*ON"; then echo "CC-mode GPU: setting its ready state"; nvidia-smi conf-compute -srs 1; else echo "no CC-mode GPU: nothing to set"; fi'
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

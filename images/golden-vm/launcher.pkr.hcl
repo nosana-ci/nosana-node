@@ -48,6 +48,7 @@ build {
       "files/nosana-job-runtime.service",
       "files/nosana-job-runtime",
       "files/nosana-nvidia-runtime.service",
+      "files/nosana-cc-ready.service",
       "files/nosana-containers.slice",
       "files/nosana-container-memory",
       "files/nosana-container-memory.service",
