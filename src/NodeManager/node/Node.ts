@@ -80,6 +80,7 @@ export class BasicNode {
     this.provider = new Provider(
       this.containerOrchestration,
       this.resourceManager,
+      !options.vm && !options.cvm,
     );
 
     this.environment = selectJobRuntimeEnvironment(options, {
