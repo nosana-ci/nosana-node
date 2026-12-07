@@ -13,11 +13,11 @@
       ],
       "dependencies": {
         "@inquirer/prompts": "^4.3.0",
-        "@nosana/kit": "^2.24.5",
+        "@nosana/kit": "^2.26.1",
         "@nosana/pools-program": "^2.24.3",
         "@nosana/rewards-program": "^2.24.3",
-        "@nosana/ssh": "^2.24.5",
-        "@nosana/types": "^2.24.5",
+        "@nosana/ssh": "^2.26.0",
+        "@nosana/types": "^2.26.0",
         "@solana/kit": "^8.3.0",
         "chalk": "^5.3.0",
         "cli-progress": "^3.12.0",
@@ -1281,14 +1281,14 @@
       }
     },
     "node_modules/@nosana/api": {
-      "version": "2.24.5",
-      "resolved": "https://registry.npmjs.org/@nosana/api/-/api-2.24.5.tgz",
-      "integrity": "sha512-dYHjetjUnsS2BKaUsDkFL/8tXV9u4d7hamMVoTK32FhqPdooLFAvjCD97rrPEtsLe8EeiHaYJKU8Wur1A4OQCA==",
+      "version": "2.26.0",
+      "resolved": "https://registry.npmjs.org/@nosana/api/-/api-2.26.0.tgz",
+      "integrity": "sha512-/VF+ehimfP7sMPz/rIdPQQ0s8E8uPw3a/6fDNVxW4EwtURmpasgZlwRK95np/R6UZ78Y0xCBapAArNs2tX+Aag==",
       "license": "MIT",
       "dependencies": {
         "@nosana/authorization": "2.24.3",
-        "@nosana/ssh": "2.24.5",
-        "@nosana/types": "2.24.5",
+        "@nosana/ssh": "2.26.0",
+        "@nosana/types": "2.26.0",
         "eventsource": "^4.1.0",
         "openapi-fetch": "^0.14.0"
       },
@@ -1356,12 +1356,12 @@
       "link": true
     },
     "node_modules/@nosana/endpoints": {
-      "version": "2.24.5",
-      "resolved": "https://registry.npmjs.org/@nosana/endpoints/-/endpoints-2.24.5.tgz",
-      "integrity": "sha512-oEfzOafCX1voZa+W08oc1rAgJuvX8g809kEXZRJofK6eeP8N0sOjtf9PAcgYlmOg3m5FGMHijTyUbTMWrsIBEQ==",
+      "version": "2.26.0",
+      "resolved": "https://registry.npmjs.org/@nosana/endpoints/-/endpoints-2.26.0.tgz",
+      "integrity": "sha512-2vfJC31cOMENm4AJioV+VxwZRCefniLgSEcrmctv+ueQN+j/FvUwU18nLkod3VGpwoU40I5Q6t3YAnLoGu4Q2w==",
       "license": "MIT",
       "dependencies": {
-        "@nosana/types": "2.24.5",
+        "@nosana/types": "2.26.0",
         "bs58": "^6.0.0",
         "tweetnacl": "^1.0.3"
       },
@@ -1386,9 +1386,9 @@
       "link": true
     },
     "node_modules/@nosana/jobs-program": {
-      "version": "2.24.3",
-      "resolved": "https://registry.npmjs.org/@nosana/jobs-program/-/jobs-program-2.24.3.tgz",
-      "integrity": "sha512-nxV+z3qjobq0joqDbVLy3Uq2dNnsBinsU76LhhpNckXNa8mzaM1Een/57IWFJt9taIzzMWT6fyhnTOilDGsjZQ==",
+      "version": "2.26.1",
+      "resolved": "https://registry.npmjs.org/@nosana/jobs-program/-/jobs-program-2.26.1.tgz",
+      "integrity": "sha512-iaejFYG2PsFXQiK6ZlWT60SgtlFSrpaFOjOzuVugqiC6H5jqhR53mu/sonxq2OAAEg02V4uWEzAHdKIbg9ZlPg==",
       "license": "MIT",
       "dependencies": {
         "@solana/kit": "8.3.0"
@@ -1398,23 +1398,23 @@
       }
     },
     "node_modules/@nosana/kit": {
-      "version": "2.24.5",
-      "resolved": "https://registry.npmjs.org/@nosana/kit/-/kit-2.24.5.tgz",
-      "integrity": "sha512-IdjtGHyAPo6DeHTwyiGJm5LTKP1oP5rY5NAmTyNL5FWnVHHyjTXlKgrDWpLMWlZRJakT+DnvaCb31g78hNgtaw==",
+      "version": "2.26.1",
+      "resolved": "https://registry.npmjs.org/@nosana/kit/-/kit-2.26.1.tgz",
+      "integrity": "sha512-iGDewI5vgSykB2xMBVOXvOwYXBgbdhvmGj62I6m/Ejp+4DW75O7bbRQD1JXL0ERncQsBpMZb2t7cnMrEvASXSQ==",
       "license": "MIT",
       "dependencies": {
-        "@nosana/api": "2.24.5",
+        "@nosana/api": "2.26.0",
         "@nosana/authorization": "2.24.3",
         "@nosana/connect": "2.24.3",
-        "@nosana/endpoints": "2.24.5",
+        "@nosana/endpoints": "2.26.0",
         "@nosana/ipfs": "2.24.3",
-        "@nosana/jobs-program": "2.24.3",
+        "@nosana/jobs-program": "2.26.1",
         "@nosana/merkle-distributor-program": "2.24.3",
         "@nosana/pools-program": "2.24.3",
         "@nosana/rewards-program": "2.24.3",
-        "@nosana/ssh": "2.24.5",
+        "@nosana/ssh": "2.26.0",
         "@nosana/stake-program": "2.24.3",
-        "@nosana/types": "2.24.5",
+        "@nosana/types": "2.26.0",
         "@solana-program/compute-budget": "0.18.1",
         "@solana-program/system": "0.14.1",
         "@solana-program/token": "0.16.1",
@@ -1493,12 +1493,12 @@
       }
     },
     "node_modules/@nosana/ssh": {
-      "version": "2.24.5",
-      "resolved": "https://registry.npmjs.org/@nosana/ssh/-/ssh-2.24.5.tgz",
-      "integrity": "sha512-t1/uXr13lQIxXbbDlqoMb1mA3Q9VR3avv+gJ8G9ZNHvWqcZQTSJF1SUsCjGS6hIrlcbfaBbDgzPDpOEbKEU8qA==",
+      "version": "2.26.0",
+      "resolved": "https://registry.npmjs.org/@nosana/ssh/-/ssh-2.26.0.tgz",
+      "integrity": "sha512-GnBaBHVt7MovE6dFLtiU5bSrE7ImseuoZkHsGrSxxHPjKrPeK5qDfRcYOGRP3rfdaXchhVN4NZHNR2XBaXrbJQ==",
       "license": "MIT",
       "dependencies": {
-        "@nosana/types": "2.24.5",
+        "@nosana/types": "2.26.0",
         "tweetnacl": "^1.0.3"
       },
       "engines": {
@@ -1518,9 +1518,9 @@
       }
     },
     "node_modules/@nosana/types": {
-      "version": "2.24.5",
-      "resolved": "https://registry.npmjs.org/@nosana/types/-/types-2.24.5.tgz",
-      "integrity": "sha512-attQnO3bh4nBOF/EwzbXz/EV+rbwzbJEKNWj6nYgYTFOAGoL7MSRWCebEgjHkJWOK5mYsJFFHGUQFBX/CbluPA==",
+      "version": "2.26.0",
+      "resolved": "https://registry.npmjs.org/@nosana/types/-/types-2.26.0.tgz",
+      "integrity": "sha512-X40k/BvsPyy58e7pkFEUUEcqRc6ommBqDcODPquoTpIHvP/KoP2Hs2R7VvYhgk3RnDYd80DUCFd27kmEAlhvhg==",
       "license": "MIT",
       "dependencies": {
         "typia": "^10.0.2"
