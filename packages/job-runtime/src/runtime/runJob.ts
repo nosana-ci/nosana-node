@@ -5,11 +5,9 @@ import { JSONFileSync } from 'lowdb/node';
 import {
   createIpfsClient,
   JobState,
-  validateJobDefinition,
   type FlowState,
   type Job,
   type JobDefinition,
-  type OperationArgsMap,
 } from '@nosana/kit';
 import { createLoggingProxy, describeError } from '@nosana/common';
 import {
@@ -56,9 +54,12 @@ import { createInitialFlow } from '../taskManager/helpers/createInitialFlow.js';
 import { configureJobRuntime } from '../taskManager/runtimeConfig.js';
 import TaskManager, { StopReasons, type StopReason } from '../taskManager/TaskManager.js';
 import { TaskManagerRegistry } from '../taskManager/TaskManagerRegistry.js';
+import { cleanupJobDefinitions } from './deferredCleanup.js';
+import { JobRevisionRunner, resolveStoredEnvelope } from './JobRevisionRunner.js';
 import { retrieveJobDefinitionWithRetry } from './retrieveJobDefinition.js';
 import { RuntimeLog } from './RuntimeLog.js';
 import { LogStream, StateStream } from './streams.js';
+import { checkJobDefinition } from './validateDefinition.js';
 import { abortable, retry } from '../utils/abort.js';
 import { readJson } from '../utils/files.js';
 
@@ -208,9 +209,9 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   // api-listen waits, requests to the node.
   const stopping = new AbortController();
   let stopReason: StopReason | undefined;
-  let tm: TaskManager | undefined;
   let result: JobRuntimeResult | undefined;
   let serviceReady = false;
+  const revisions = new JobRevisionRunner(job, store, provider, stopping.signal, config.teeRuntime);
 
   // Who the job is for, and its onchain IPFS definition: that, not the one
   // send logistics resolve, carries the receive logistics.
@@ -252,7 +253,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     endExpiryBackstop();
     stopReason ??= reason;
     stopping.abort(reason);
-    void tm?.stop(reason).catch(() => undefined);
+    revisions.stopActive(reason);
   };
 
   // The node's stop: expiry, a stop onchain, the node quitting.
@@ -288,6 +289,9 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         ssh: sshAccess,
         terminal: createRuntimeTerminal(orchestration),
         network: config.network,
+        teeRuntime: config.teeRuntime,
+        updateJobDefinition: (def) =>
+          revisions.requestUpdate(def, (msg) => runtimeLog.phase('info', msg)),
       },
       job,
     );
@@ -313,7 +317,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       let definition: JobDefinition | undefined;
 
       if (existing && existing.state.status !== 'waiting-for-job-definition') {
-        envelope = resolved.onchain && existing.jobDefinition;
+        envelope = resolved.onchain && resolveStoredEnvelope(store, job, existing.jobDefinition);
         // Over before this sidecar restarted: only its result is left.
         if (existing.state.endTime) return;
         // A sidecar restarted mid-job takes the job up from its records.
@@ -322,6 +326,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         if (resolved.onchain) {
           envelope = await resolveEnvelope(resolved.onchain);
           if (!envelope) return stoppedBeforeRun();
+          store.setEnvelope(job, envelope);
           definition = await resolveDefinition(envelope);
         } else {
           definition = resolved.definition;
@@ -329,8 +334,11 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         if (!definition || !validate(definition)) return;
       }
 
-      tm = new TaskManager(provider, store, job, project, { host: resolved.host }, definition);
-      await runTaskManager(tm);
+      await revisions.run(project, resolved.host, definition, {
+        execute: runTaskManager,
+        onBeforeStart: () => { serviceReady = false; },
+        onInterruptedUpdate: () => endFlow('stopped'),
+      });
     } catch (error) {
       runtimeLog.phase('error', `Job failed: ${describeError(error)}`);
       endFlow('failed', error);
@@ -340,6 +348,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   /** What is left once the job is over: its result, for the node. */
   async function finish(): Promise<void> {
     endExpiryBackstop();
+    await cleanupJobDefinitions(orchestration, job, store.getJobDefinitions(job));
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the
@@ -532,28 +541,16 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   function validate(definition: JobDefinition): boolean {
     runtimeLog.phase('process', 'Validating job definition');
 
-    const validation = validateJobDefinition(definition);
-    let error: unknown = validation.success ? undefined : validation.errors;
-
-    // Only a definition that validated has ops to look at.
-    const wantsTee =
-      !error &&
-      definition.ops.some(
-        (op) =>
-          op.type === 'container/run' &&
-          (op.args as OperationArgsMap['container/run']).trusted_execution_env,
-      );
-    if (wantsTee && !config.teeRuntime) {
-      error = 'Node does not support Trusted Execution Environments';
-    }
-
-    if (!error) {
+    const checked = checkJobDefinition(definition, {
+      teeRuntime: config.teeRuntime,
+    });
+    if (checked.ok) {
       runtimeLog.phase('success', 'Job definition validated successfully');
       return true;
     }
 
     runtimeLog.phase('error', 'Job definition validation failed');
-    endFlow('validation-error', error, definition);
+    endFlow('validation-error', checked.error, definition);
     return false;
   }
 

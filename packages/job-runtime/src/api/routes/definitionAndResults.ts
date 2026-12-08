@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import type { JobDefinition } from '@nosana/kit';
 
+import { checkJobDefinition } from '../../runtime/validateDefinition.js';
 import { JobRuntimeRequest } from '../types.js';
 
 export function getJobResultsRoute(req: JobRuntimeRequest, res: Response) {
@@ -62,7 +63,20 @@ export function postJobDefinitionRoute(
     return res.status(400).send('cannot send job definition at this time');
   }
 
-  deps.events.emit('job-definition', { jobDefinition, id: jobId });
+  const checked = checkJobDefinition(jobDefinition, {
+    teeRuntime: deps.teeRuntime,
+  });
+  if (!checked.ok) {
+    return res.status(400).json({
+      error: 'Invalid job definition',
+      details: checked.error,
+    });
+  }
+
+  deps.events.emit('job-definition', {
+    jobDefinition: checked.definition,
+    id: jobId,
+  });
   res.status(200).send('Job definition received');
 }
 

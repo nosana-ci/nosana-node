@@ -6,6 +6,7 @@ export const StopReasons = {
   QUIT: 'quit',
   UNKNOWN: 'unknown',
   RESTART: 'restart',
+  UPDATE: 'update',
 } as const;
 
 export type StopReason = (typeof StopReasons)[keyof typeof StopReasons];

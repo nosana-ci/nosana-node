@@ -6,9 +6,14 @@ import { FlowReader, JobRuntimeRequest, TaskSource, TaskView } from '../types.js
 
 type TaskStatus = Record<string, string | null>;
 type RedactedFlowState = Omit<OpState, 'logs' | 'providerId'>;
+type RedactedFlowStateRevision = { opStates: RedactedFlowState[] };
+type FlowStateWithRevisions = FlowState & {
+  revisions?: Array<{ opStates: OpState[] }>;
+};
 
 type RedactedFlowStateWithOpStates = Omit<FlowState, 'opStates'> & {
   opStates: RedactedFlowState[];
+  revisions?: RedactedFlowStateRevision[];
 };
 
 type TaskResponse = {
@@ -21,16 +26,34 @@ export type JobInfoResponse = RedactedFlowStateWithOpStates & {
   operations: TaskResponse | null;
 };
 
+function redactOpState({
+  logs,
+  providerId,
+  ...opState
+}: OpState): RedactedFlowState {
+  void logs;
+  void providerId;
+  return opState;
+}
+
 export function buildInfoObject(
   flowState: FlowState,
   task: TaskView | undefined,
 ): JobInfoResponse {
-  const { opStates, ...flowStateWithoutOpStates } = flowState;
+  const { opStates, revisions, ...flowStateWithoutOpStates } =
+    flowState as FlowStateWithRevisions;
 
   return {
     ...flowStateWithoutOpStates,
     errors: flowState.errors ?? [],
-    opStates: opStates.map(({ logs, providerId, ...opState }) => opState),
+    opStates: opStates.map(redactOpState),
+    ...(revisions
+      ? {
+          revisions: revisions.map((revision) => ({
+            opStates: revision.opStates.map(redactOpState),
+          })),
+        }
+      : {}),
     operations: task
       ? {
           all: task.getOperationsStatus(),

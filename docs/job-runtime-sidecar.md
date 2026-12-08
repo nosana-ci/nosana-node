@@ -237,6 +237,14 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
   an exposed port's startup health check passed.
 - The job's SSH keys live in the sidecar's records and reach its operations'
   SSH sidecars from there.
+- `PUT /job-definition` replaces a running job's definition mid-job on the job
+  API (never routed through a node-side bridge, so confidential VMs keep the
+  definition off the host). The new definition is validated before active
+  containers are stopped; remote resource volumes, job volumes, and private
+  images stay in place for reuse until the job finishes; existing SSH keys
+  remain unchanged; replaced revisions' `opStates` are stored under
+  `FlowState.revisions` in chronological order while `FlowState.opStates` holds
+  the current revision's ops with their original IDs.
 
 ## The node's job API
 

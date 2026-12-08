@@ -58,13 +58,7 @@ export function getJobStatsStreamRoute(req: JobRuntimeRequest, res: Response) {
   const intervalMs = intervalParam * 1000;
   let lastTimestamp = 0;
 
-  const statsInterval = setInterval(() => {
-    const stats = task.getLatestStatPerOp(lastTimestamp);
-    if (stats.length > 0) {
-      sendIfChanged(stats);
-      lastTimestamp = Math.max(...stats.map((s) => s.timestamp));
-    }
-  }, intervalMs);
+  let currentTask = task;
 
   const onFlowUpdated = ({ type }: { type: string }) => {
     if (type === 'status:end' || type === 'status:failed') {
@@ -72,11 +66,31 @@ export function getJobStatsStreamRoute(req: JobRuntimeRequest, res: Response) {
     }
   };
 
-  task.getEventsEmitter().on('flow:updated', onFlowUpdated);
+  currentTask.getEventsEmitter().on('flow:updated', onFlowUpdated);
+
+  const statsInterval = setInterval(() => {
+    if (deps.flows.getFlowState(jobId)?.endTime) {
+      cleanup();
+      return;
+    }
+
+    const activeTask = deps.tasks.get(jobId);
+    if (activeTask && activeTask !== currentTask) {
+      currentTask.getEventsEmitter().off('flow:updated', onFlowUpdated);
+      currentTask = activeTask;
+      currentTask.getEventsEmitter().on('flow:updated', onFlowUpdated);
+    }
+
+    const stats = currentTask.getLatestStatPerOp(lastTimestamp);
+    if (stats.length > 0) {
+      sendIfChanged(stats);
+      lastTimestamp = Math.max(...stats.map((s) => s.timestamp));
+    }
+  }, intervalMs);
 
   const cleanup = () => {
     clearInterval(statsInterval);
-    task.getEventsEmitter().off('flow:updated', onFlowUpdated);
+    currentTask.getEventsEmitter().off('flow:updated', onFlowUpdated);
     closeEventSource();
   };
 
