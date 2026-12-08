@@ -511,20 +511,6 @@ export class ContainerProvider implements OrchestrationProvider {
       }
 
       await this.containerOrchestration.deleteNetwork(name);
-
-      if (
-        (
-          flow.jobDefinition.ops[index]
-            .args as OperationArgsMap['container/run']
-        ).authentication?.docker
-      ) {
-        await this.containerOrchestration.deleteImage(
-          (
-            flow.jobDefinition.ops[index]
-              .args as OperationArgsMap['container/run']
-          ).image,
-        );
-      }
     } catch (error) {
       emitter?.emit('log', error, 'error');
       throw error;

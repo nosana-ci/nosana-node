@@ -18,6 +18,11 @@ import { createOperationMap } from './executions/createOperationMap.js';
 import { createExecutionPlan } from './executions/createExecutionPlan.js';
 import { validateExecutionPlan } from './executions/validateExecutionPlan.js';
 import { stopAllTaskManagerOperations } from './operations/stopAllTaskManagerOperations.js';
+import { overtakeUpdateStop, resolveStopReason, stopLockKey } from './operations/overtakeUpdateStop.js';
+import {
+  cleanupTaskManagerOperations,
+  finalizeTaskManagerState,
+} from './operations/finalizeTaskManagerRun.js';
 import { createInitialFlow } from './helpers/createInitialFlow.js';
 import { createDependencyMap } from './executions/createDependencyMap.js';
 import {
@@ -27,14 +32,7 @@ import {
   getOperationsStatus,
   getOperationStatus,
 } from './operations/getOperationsInfos.js';
-import {
-  addLog,
-  getAllLogs,
-  getLogsByGroup,
-  getLogsByOp,
-  subscribe,
-  unsubscribe,
-} from './loggers/logManager.js';
+import { TaskLogStore } from './loggers/TaskLogStore.js';
 import {
   addStat,
   getAllStats,
@@ -223,24 +221,15 @@ export default class TaskManager {
   protected operationsEventEmitters: Map<string, EventEmitter> = new Map();
 
   /**
-   * save log buffer for streaming logs
+   * Job-scoped log buffer and `/flog` subscriber hub. Shared across mid-job
+   * definition updates when provided via `context.logStore`.
    */
-  protected opLogBuffers: Map<string, TaskLog[]> = new Map();
+  protected logStore: TaskLogStore;
 
   /**
    * save stat buffer for streaming container stats
    */
   protected opStatBuffers: Map<string, StatsBuffer> = new Map();
-
-  /**
-   * this list of ws sub to the task managers events
-   */
-  protected subscribers: Set<WebSocket> = new Set();
-
-  /**
-   * stores filters
-   */
-  protected logMatchers: Map<WebSocket, (log: TaskLog) => boolean> = new Map();
 
   /**
    * ws subscribers for stats streaming
@@ -298,12 +287,7 @@ export default class TaskManager {
     this.getCurrentGroupStatus = getCurrentGroupStatus.bind(this);
     this.getGroupStatus = getGroupStatus.bind(this);
 
-    this.addlog = addLog.bind(this);
-    this.getLogsByOp = getLogsByOp.bind(this);
-    this.getLogsByGroup = getLogsByGroup.bind(this);
-    this.getAllLogs = getAllLogs.bind(this);
-    this.subscribe = subscribe.bind(this);
-    this.unsubscribe = unsubscribe.bind(this);
+    this.logStore = context.logStore ?? new TaskLogStore();
 
     this.addStat = addStat.bind(this);
     this.getStatsByOp = getStatsByOp.bind(this);
@@ -374,13 +358,25 @@ export default class TaskManager {
   public getCurrentGroupStatus: () => Record<string, string | null>;
   public getGroupStatus: (group: string) => Record<string, string | null>;
 
-  public addlog: (log: TaskLog) => void;
+  public addlog(log: TaskLog): void {
+    this.logStore.addLog(log);
+  }
   /** `limit` keeps the newest logs; the read costs the size of that window. */
-  public getLogsByOp: (opid: string, limit?: number) => TaskLog[];
-  public getLogsByGroup: (group: string, limit?: number) => TaskLog[];
-  public getAllLogs: (limit?: number) => TaskLog[];
-  public subscribe: (ws: WebSocket, matcher: (log: TaskLog) => boolean) => void;
-  public unsubscribe: (ws: WebSocket) => void;
+  public getLogsByOp(opid: string, limit?: number): TaskLog[] {
+    return this.logStore.getLogsByOp(opid, limit);
+  }
+  public getLogsByGroup(group: string, limit?: number): TaskLog[] {
+    return this.logStore.getLogsByGroup(group, limit);
+  }
+  public getAllLogs(limit?: number): TaskLog[] {
+    return this.logStore.getAllLogs(limit);
+  }
+  public subscribe(ws: WebSocket, matcher: (log: TaskLog) => boolean): void {
+    this.logStore.subscribe(ws, matcher);
+  }
+  public unsubscribe(ws: WebSocket): void {
+    this.logStore.unsubscribe(ws);
+  }
 
   public addStat: (stat: TaskStat) => void;
   public getStatsByOp: (opId: string) => TaskStat[];
@@ -529,7 +525,7 @@ export default class TaskManager {
 
         this.repository.updateflowState(this.job, {
           status: this.status,
-          startTime: resumed ? flow.state.startTime : Date.now(),
+          startTime: flow.state.startTime || Date.now(),
         });
         this.events.emit('flow:updated', {
           jobId: this.job,
@@ -633,25 +629,7 @@ export default class TaskManager {
           }
         }
 
-        // The final status only reflects the workload outcome: 'failed' if any
-        // operation failed, 'success' otherwise. How the job ended (stopped,
-        // expired) is tracked in the op statuses/diagnostics, so
-        // ops that were merely stopped don't fail the job.
-        const hasFailedOp = this.repository
-          .getFlowState(this.job)
-          .opStates.some((opState) => opState.status === Statuses.FAILED);
-
-        this.status = hasFailedOp ? Statuses.FAILED : Statuses.SUCCESS;
-
-        this.repository.updateflowState(this.job, {
-          status: this.status,
-          endTime: Date.now(),
-          secrets: {},
-        });
-        this.events.emit('flow:updated', {
-          jobId: this.job,
-          type: 'status:end',
-        });
+        finalizeTaskManagerState.call(this);
       } catch (error) {
         // Any uncaught failure sets the flow to 'failed'
         this.repository.updateflowState(this.job, {
@@ -664,16 +642,7 @@ export default class TaskManager {
           type: 'status:failed',
         });
       } finally {
-        // Do a total operation clean up where we go through all the opmap and clean all operations
-        const closingOperationPromises = [];
-
-        for (const op of this.opMap.values()) {
-          closingOperationPromises.push(
-            this.provider.stopTaskManagerOperation(flow, op),
-          );
-        }
-
-        await Promise.all(closingOperationPromises);
+        await cleanupTaskManagerOperations.call(this, flow);
       }
     })();
 
@@ -694,10 +663,9 @@ export default class TaskManager {
    *   by the `start()` method’s final logic.
    */
   public async stop(reason: StopReason): Promise<void> {
-    const lockKey = `stop:${this.job}`;
+    const lockKey = stopLockKey(this.job);
 
-    // Ensure stop logic runs only once per job
-    if (this.lockedOperations.has(lockKey)) return;
+    if (this.lockedOperations.has(lockKey)) return overtakeUpdateStop.call(this, reason);
 
     this.lockedOperations.set(lockKey, reason);
 
@@ -791,11 +759,12 @@ export default class TaskManager {
       [StopReasons.EXPIRED]: { ops: Statuses.SUCCESS, flow: Statuses.SUCCESS },
       [StopReasons.STOPPED]: { ops: Statuses.STOPPED, flow: Statuses.STOPPED },
       [StopReasons.RESTART]: { ops: Statuses.STOPPED, flow: Statuses.STOPPED },
+      [StopReasons.UPDATE]: { ops: Statuses.STOPPED, flow: Statuses.STOPPED },
       [StopReasons.QUIT]: { ops: Statuses.FAILED, flow: Statuses.FAILED },
       [StopReasons.UNKNOWN]: { ops: Statuses.FAILED, flow: Statuses.FAILED },
     };
 
-    const stop = map[reason];
+    const stop = map[resolveStopReason.call(this, reason)];
 
     // A reason outside the known stops, undefined included, reads as unknown.
     // Reported, since it means the caller lost the reason and the flow is about

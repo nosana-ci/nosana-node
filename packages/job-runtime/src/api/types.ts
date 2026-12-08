@@ -6,6 +6,7 @@ import type {
   Address,
   Flow,
   FlowState,
+  JobDefinition,
   NosanaAuthorization,
 } from '@nosana/kit';
 
@@ -150,6 +151,17 @@ export interface JobRuntimeDeps {
   /** The node a terminal grant must name. Absent → the job's assigned node
    * (`job.node`). */
   nodeAddress?: string;
+  /** The node's configured TEE runtime (e.g. 'SEV-SNP'), if any. */
+  teeRuntime?: string;
+  /**
+   * Replaces a running job's definition mid-job (`POST /job-definition`) with
+   * one the route has already validated. Throws synchronously, before any
+   * container is stopped, an error with an HTTP `status` (409) when the job
+   * cannot take an update.
+   */
+  updateJobDefinition?: (
+    jobDefinition: JobDefinition,
+  ) => Promise<void> | void;
 }
 
 /**

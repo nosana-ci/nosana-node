@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   ipfs: { retrieve: vi.fn(), pin: vi.fn() },
   getJob: vi.fn(),
   run: vi.fn(),
+  stop: vi.fn(async () => undefined),
   orchestration: {} as any,
   orchestrationArgs: [] as unknown[],
   host: {} as any,
@@ -71,7 +72,7 @@ vi.mock('../../provider/ContainerProvider.js', async (original) => {
     // The real one, but for the operations' containers.
     ContainerProvider: class extends actual.ContainerProvider {
       runTaskManagerOperation = h.run;
-      stopTaskManagerOperation = vi.fn(async () => undefined);
+      stopTaskManagerOperation = h.stop;
     },
   };
 });
@@ -182,6 +183,9 @@ describe('runJob', () => {
       stopAndDeleteContainer: vi.fn(async () => undefined),
       runFlowContainer: vi.fn(async () => ({ id: 'frpc' })),
       getContainersByLabels: vi.fn(async () => []),
+      hasVolume: vi.fn(async () => false),
+      deleteVolume: vi.fn(async () => undefined),
+      deleteImage: vi.fn(async () => undefined),
     };
     h.getJob.mockResolvedValue({
       project: PROJECT,
@@ -446,11 +450,162 @@ describe('runJob', () => {
       headers: { authorization: 'owner', 'content-type': 'application/json' },
       body: JSON.stringify(definition()),
     });
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(202);
     await done;
 
     expect(h.run).toHaveBeenCalledOnce();
     expect(last()).toMatchObject({ phase: 'success' });
+  });
+
+  it('keeps waiting when an invalid api-listen definition is posted, and runs once a valid one arrives', async () => {
+    h.ipfs.retrieve.mockResolvedValue(
+      definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),
+    );
+
+    const { done } = await start();
+    await vi.waitFor(() =>
+      expect(statuses.at(-1)?.status).toBe('waiting-for-job-definition'),
+    );
+
+    const postDef = (body: unknown) =>
+      fetch(`${origin()}/job-definition`, {
+        method: 'POST',
+        headers: { authorization: 'owner', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Invalid schema, invalid dependency plan, and unsupported TEE are rejected
+    // with 400 without killing the waiting reservation.
+    expect((await postDef({ version: '0.1', ops: 'nope' })).status).toBe(400);
+    expect(
+      (
+        await postDef(
+          definition({
+            ops: [
+              {
+                type: 'container/run',
+                id: 'work',
+                args: { image: 'ubuntu' },
+                execution: { depends_on: ['missing'] },
+              },
+            ],
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await postDef(
+          definition({
+            ops: [
+              {
+                type: 'container/run',
+                id: 'work',
+                args: { image: 'ubuntu', trusted_execution_env: 'SEV-SNP' },
+              },
+            ],
+          }),
+        )
+      ).status,
+    ).toBe(400);
+
+    expect(h.run).not.toHaveBeenCalled();
+    expect(last()).toMatchObject({
+      status: 'waiting-for-job-definition',
+      running: true,
+    });
+
+    // A subsequent valid definition is accepted and runs normally.
+    expect((await postDef(definition())).status).toBe(202);
+    await done;
+
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(last()).toMatchObject({ phase: 'success' });
+  });
+
+  it('accepts POST /job-definition to start an api-listen reservation and update it mid-job', async () => {
+    h.ipfs.retrieve.mockResolvedValue(
+      definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),
+    );
+
+    const seenImages: string[] = [];
+    let call = 0;
+    h.run.mockImplementation(
+      async (_flow: Flow, op: any, controller: AbortController, emitter: EventEmitter) => {
+        call++;
+        seenImages.push(op.args.image);
+        emitter.emit('start');
+        if (call === 1 && !controller.signal.aborted) {
+          await new Promise<void>((resolve) =>
+            controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+          );
+        }
+        emitter.emit('exit', { exitCode: 0 });
+        emitter.emit('end');
+      },
+    );
+
+    const { done } = await start();
+    await vi.waitFor(() =>
+      expect(statuses.at(-1)?.status).toBe('waiting-for-job-definition'),
+    );
+
+    const postDef = (body: unknown) =>
+      fetch(`${origin()}/job-definition`, {
+        method: 'POST',
+        headers: { authorization: 'owner', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Invalid POST while waiting returns 400 and keeps waiting.
+    expect((await postDef({ version: '0.1', ops: 'bad' })).status).toBe(400);
+    expect(last()).toMatchObject({ status: 'waiting-for-job-definition', running: true });
+
+    // Valid POST delivers the initial definition and starts revision 1.
+    const firstDef = definition({
+      ops: [{ type: 'container/run', id: 'v1', args: { image: 'alpine:1' } }],
+    });
+    expect((await postDef(firstDef)).status).toBe(202);
+    await vi.waitFor(() => expect(seenImages).toEqual(['alpine:1']));
+
+    // A second POST mid-job replaces revision 1 with revision 2.
+    const secondDef = definition({
+      ops: [{ type: 'container/run', id: 'v2', args: { image: 'alpine:2' } }],
+    });
+    expect((await postDef(secondDef)).status).toBe(202);
+
+    await done;
+
+    expect(seenImages).toEqual(['alpine:1', 'alpine:2']);
+    expect(last()).toMatchObject({ phase: 'success' });
+    const pinned = h.ipfs.pin.mock.calls[0][0] as {
+      opStates: Array<{ operationId: string }>;
+      revisions?: Array<{ opStates: Array<{ operationId: string }> }>;
+    };
+    expect(pinned.revisions).toHaveLength(1);
+    expect(pinned.revisions?.[0].opStates[0].operationId).toBe('v1');
+    expect(pinned.opStates[0].operationId).toBe('v2');
+  });
+
+  it('ends a waiting api-listen reservation cleanly on POST /stop', async () => {
+    h.ipfs.retrieve.mockResolvedValue(
+      definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),
+    );
+
+    const { done } = await start();
+    await vi.waitFor(() =>
+      expect(statuses.at(-1)?.status).toBe('waiting-for-job-definition'),
+    );
+
+    const stopRes = await fetch(`${origin()}/stop`, {
+      method: 'POST',
+      headers: { authorization: 'owner' },
+    });
+    expect(stopRes.status).toBe(200);
+    await done;
+
+    expect(h.run).not.toHaveBeenCalled();
+    expect(last()).toMatchObject({ phase: 'stopped', running: false });
   });
 
   it('fetches an api definition signed by the node', async () => {
@@ -727,6 +882,547 @@ describe('runJob', () => {
       expect(h.run).not.toHaveBeenCalled();
       expect(last()).toMatchObject({ phase: 'failed', running: false });
       expect(last().errors.join()).toContain('carries no definition');
+    });
+  });
+
+  describe('mid-job definition updates (POST /job-definition)', () => {
+    const putDefinition = (body: unknown, auth = 'owner') =>
+      fetch(`${origin()}/job-definition`, {
+        method: 'POST',
+        headers: {
+          authorization: auth,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+
+    const SSH_KEY_A =
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB0XqCL4vLIsYRvd5VmtbOJ8IEKDJpjaVWQ5lmxWVTq5 user-a';
+    const SSH_KEY_B =
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKk3K5F6s2u6tY3u6f2gT3j6p7q8r9s0t1u2v3w4x5y6 user-b';
+    const sshKeyNamed = (suffix: string) =>
+      SSH_KEY_A.replace('VTq5 user-a', `VTq${suffix} user-${suffix}`);
+    const authorizeSshKey = (sshPublicKey: string) =>
+      fetch(`${origin()}/ssh/authorize`, {
+        method: 'POST',
+        headers: { authorization: 'owner', 'content-type': 'application/json' },
+        body: JSON.stringify({ sshPublicKey }),
+      });
+
+    it('stops active ops, starts a fresh TaskManager, and stores prior revisions under state.revisions in the final IPFS result', async () => {
+      const seenImages: string[] = [];
+      let call = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, op: any, controller: AbortController, emitter: EventEmitter) => {
+          call++;
+          seenImages.push(op.args.image);
+          emitter.emit('start');
+          // First two revisions stay running until updated; third completes on its own.
+          if (call < 3 && !controller.signal.aborted) {
+            await new Promise<void>((resolve) =>
+              controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          }
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({
+          ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v1' } }],
+        }),
+      );
+
+      const { done } = await start();
+      await vi.waitFor(() => expect(seenImages).toEqual(['app:v1']));
+
+      const v2 = definition({
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v2' } }],
+      });
+      const res1 = await putDefinition(v2);
+      expect(res1.status).toBe(202);
+
+      await vi.waitFor(() => expect(seenImages).toEqual(['app:v1', 'app:v2']));
+      // GET /job-definition reflects the updated definition immediately.
+      const currentDefRes = await fetch(`${origin()}/job-definition`, {
+        headers: { authorization: 'owner' },
+      });
+      expect(currentDefRes.status).toBe(200);
+      expect(JSON.parse(await currentDefRes.text())).toEqual(v2);
+
+      const v3 = definition({
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v3' } }],
+      });
+      const res2 = await putDefinition(v3);
+      expect(res2.status).toBe(202);
+
+      await done;
+      expect(seenImages).toEqual(['app:v1', 'app:v2', 'app:v3']);
+
+      const pinned = h.ipfs.pin.mock.calls[0][0] as {
+        status: string;
+        opStates: Array<{ operationId: string; status: string }>;
+        revisions?: Array<{ opStates: Array<{ operationId: string; status: string }> }>;
+      };
+      expect(pinned.status).toBe('success');
+      expect(
+        pinned.opStates.map(({ operationId, status }) => ({ operationId, status })),
+      ).toEqual([{ operationId: 'work', status: 'success' }]);
+      expect(
+        pinned.revisions?.map((rev) =>
+          rev.opStates.map(({ operationId, status }) => ({ operationId, status })),
+        ),
+      ).toEqual([
+        [{ operationId: 'work', status: 'stopped' }],
+        [{ operationId: 'work', status: 'stopped' }],
+      ]);
+    });
+
+    it('rejects invalid definitions (schema or execution plan) without disrupting the running job', async () => {
+      h.run.mockImplementation(operation({ untilStopped: true }));
+      const { done } = await start();
+      await vi.waitFor(() => expect(h.run).toHaveBeenCalledOnce());
+
+      // Schema failure
+      const badSchema = await putDefinition({ version: '0.1', ops: 'nope' });
+      expect(badSchema.status).toBe(400);
+
+      // Execution-plan failure (missing dependency)
+      const badDeps = await putDefinition(
+        definition({
+          ops: [
+            {
+              type: 'container/run',
+              id: 'work',
+              args: { image: 'ubuntu' },
+              execution: { depends_on: ['missing-op'] },
+            },
+          ],
+        }),
+      );
+      expect(badDeps.status).toBe(400);
+
+      // TEE requested without node TEE support
+      const badTee = await putDefinition(
+        definition({
+          ops: [
+            {
+              type: 'container/run',
+              id: 'work',
+              args: { image: 'ubuntu', trusted_execution_env: 'SEV-SNP' },
+            },
+          ],
+        }),
+      );
+      expect(badTee.status).toBe(400);
+
+      // Keys over the limit once the keys granted mid-job are carried over
+      for (const suffix of 'CDEFGHIJKL') {
+        expect((await authorizeSshKey(sshKeyNamed(suffix))).status).toBe(201);
+      }
+      const tooManyKeys = await putDefinition(
+        definition({ ssh: { public_keys: [SSH_KEY_B] } }),
+      );
+      expect(tooManyKeys.status).toBe(400);
+      expect(await tooManyKeys.json()).toMatchObject({
+        error: expect.stringContaining('at most 10'),
+      });
+
+      // Running op was never aborted or restarted.
+      expect(h.run).toHaveBeenCalledOnce();
+      stopNow('stopped');
+      await done;
+    });
+
+    it('rejects concurrent updates while a swap is in progress', async () => {
+      let releaseTeardown!: () => void;
+      const teardownBlocked = new Promise<void>((resolve) => {
+        releaseTeardown = resolve;
+      });
+      let calls = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, _op: any, controller: AbortController, emitter: EventEmitter) => {
+          calls++;
+          emitter.emit('start');
+          if (calls === 1) {
+            await new Promise<void>((resolve) =>
+              controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+            await teardownBlocked;
+          }
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      const { done } = await start();
+      await vi.waitFor(() => expect(calls).toBe(1));
+
+      const first = await putDefinition(
+        definition({ ops: [{ type: 'container/run', id: 'v2', args: { image: 'ubuntu' } }] }),
+      );
+      expect(first.status).toBe(202);
+
+      const second = await putDefinition(
+        definition({ ops: [{ type: 'container/run', id: 'v3', args: { image: 'ubuntu' } }] }),
+      );
+      expect(second.status).toBe(409);
+
+      releaseTeardown();
+      await done;
+    });
+
+    it('keeps SSH keys granted through the API and follows the definition keys the update changes', async () => {
+      let calls = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, _op: any, controller: AbortController, emitter: EventEmitter) => {
+          calls++;
+          emitter.emit('start');
+          if (!controller.signal.aborted) {
+            await new Promise<void>((resolve) =>
+              controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          }
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({ ssh: { public_keys: [SSH_KEY_A] } }),
+      );
+
+      const { done } = await start();
+      await vi.waitFor(() => expect(calls).toBe(1));
+      const apiKey = sshKeyNamed('C');
+      expect((await authorizeSshKey(apiKey)).status).toBe(201);
+
+      // Replace with a definition specifying a different SSH key.
+      const res = await putDefinition(
+        definition({
+          ssh: { public_keys: [SSH_KEY_B] },
+          ops: [{ type: 'container/run', id: 'work-v2', args: { image: 'ubuntu' } }],
+        }),
+      );
+      expect(res.status).toBe(202);
+      await vi.waitFor(() => expect(calls).toBe(2));
+
+      const keysRes = await fetch(`${origin()}/ssh/keys`, {
+        headers: { authorization: 'owner' },
+      });
+      expect(keysRes.status).toBe(200);
+      // The key granted through the API stays; the definition's key follows
+      // the new definition.
+      expect(await keysRes.json()).toMatchObject({
+        keys: [{ sshPublicKey: apiKey }, { sshPublicKey: SSH_KEY_B }],
+      });
+
+      stopNow('stopped');
+      await done;
+    });
+
+    it('keeps private Docker images and job volumes across updates and cleans them up at job finish', async () => {
+      let calls = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, op: any, controller: AbortController, emitter: EventEmitter) => {
+          emitter.emit('start');
+          if (op.type === 'container/run') {
+            calls++;
+            if (calls === 1 && !controller.signal.aborted) {
+              await new Promise<void>((resolve) =>
+                controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+              );
+            }
+          }
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+      h.orchestration.hasVolume.mockResolvedValue(true);
+
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({
+          ops: [
+            { type: 'container/create-volume', id: 'vol-op', args: { name: 'cache' } },
+            {
+              type: 'container/run',
+              id: 'work',
+              args: {
+                image: 'private.reg/app:v1',
+                authentication: {
+                  docker: { server: 'private.reg', username: 'u', password: 'p' },
+                },
+              },
+            },
+          ],
+        }),
+      );
+
+      const { done } = await start();
+      await vi.waitFor(() => expect(calls).toBe(1));
+
+      const res = await putDefinition(
+        definition({
+          ops: [
+            {
+              type: 'container/run',
+              id: 'work',
+              args: {
+                image: 'private.reg/app:v2',
+                authentication: {
+                  docker: { server: 'private.reg', username: 'u', password: 'p' },
+                },
+              },
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(202);
+
+      // Nothing deleted mid-job; both revisions' resources cleaned up once done.
+      await done;
+      expect(h.orchestration.deleteVolume).toHaveBeenCalledWith(`${job}-cache`);
+      expect(h.orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
+      expect(h.orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v2');
+    });
+
+    it.each([
+      { reason: 'stopped', opStatus: 'stopped', flag: 'jobStopped', phase: 'success' },
+      { reason: 'expired', opStatus: 'success', flag: 'jobExpired', phase: 'success' },
+      { reason: 'quit', opStatus: 'failed', flag: 'hostShutDown', phase: 'failed' },
+    ])(
+      'ends as a $reason stop, without starting the replacement, when it lands during update teardown',
+      async ({ reason, opStatus, flag, phase }) => {
+        let releaseTeardown!: () => void;
+        const teardownBlocked = new Promise<void>((resolve) => {
+          releaseTeardown = resolve;
+        });
+        let calls = 0;
+        h.run.mockImplementation(
+          async (_flow: Flow, _op: any, controller: AbortController, emitter: EventEmitter) => {
+            calls++;
+            emitter.emit('start');
+            await new Promise<void>((resolve) =>
+              controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+            await teardownBlocked;
+            emitter.emit('exit', { exitCode: 0 });
+            emitter.emit('end');
+          },
+        );
+
+        const { done } = await start();
+        await vi.waitFor(() => expect(calls).toBe(1));
+
+        const res = await putDefinition(
+          definition({ ops: [{ type: 'container/run', id: 'v2', args: { image: 'ubuntu' } }] }),
+        );
+        expect(res.status).toBe(202);
+
+        // The stop lands while the replaced revision is still tearing down.
+        const dbPath = path.join(dataDir, 'job.json');
+        const workDiagnostics = () =>
+          JSON.parse(fs.readFileSync(dbPath, 'utf8')).flows[job].state.opStates[0].diagnostics
+            .reason;
+        stopNow(reason);
+        await vi.waitFor(() => expect(workDiagnostics()).toMatchObject({ [flag]: true }));
+        releaseTeardown();
+        await done;
+
+        expect(calls).toBe(1);
+        const pinned = h.ipfs.pin.mock.calls[0][0] as {
+          opStates: Array<{ operationId: string; status: string }>;
+          revisions?: unknown;
+        };
+        expect(pinned.opStates).toEqual([
+          expect.objectContaining({ operationId: 'work', status: opStatus }),
+        ]);
+        expect(pinned.revisions).toBeUndefined();
+        expect(JSON.parse(fs.readFileSync(dbPath, 'utf8')).pendingDefinitions[job]).toBeUndefined();
+        expect(last()).toMatchObject({
+          phase,
+          running: false,
+          result: { ipfsHash: 'QmResult' },
+        });
+      },
+    );
+
+    it('resumes the updated definition and preserves archived opStates across a sidecar restart', async () => {
+      let calls = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, _op: any, controller: AbortController, emitter: EventEmitter) => {
+          calls++;
+          emitter.emit('start');
+          if (calls <= 2 && !controller.signal.aborted) {
+            await new Promise<void>((resolve) =>
+              controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          }
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      await start();
+      await vi.waitFor(() => expect(calls).toBe(1));
+
+      const v2 = definition({
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v2' } }],
+      });
+      expect((await putDefinition(v2)).status).toBe(202);
+      await vi.waitFor(() => expect(calls).toBe(2));
+
+      // Snapshot job.json as it sits on the volume while v2 is running (what a
+      // SIGTERM/crash leaves behind before finish() ever runs).
+      const dbPath = path.join(dataDir, 'job.json');
+      const midV2Snapshot = fs.readFileSync(dbPath, 'utf8');
+
+      await runtime!.close();
+      runtime = undefined;
+
+      // Restore the mid-v2 volume state and start a fresh sidecar on the same dataDir.
+      fs.writeFileSync(dbPath, midV2Snapshot);
+      const stop2 = new Promise<string>((resolve) => (stopNow = resolve));
+      h.host.waitForStop = vi.fn(() => stop2);
+      const seenAfterRestart: string[] = [];
+      h.run.mockImplementation(
+        async (_flow: Flow, op: any, _controller: AbortController, emitter: EventEmitter) => {
+          seenAfterRestart.push(op.args.image);
+          emitter.emit('start');
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.pin.mockClear();
+      const restarted = await start();
+      await restarted.done;
+
+      expect(seenAfterRestart).toEqual(['app:v2']);
+      const pinned = h.ipfs.pin.mock.calls[0][0] as {
+        status: string;
+        opStates: Array<{ operationId: string; status: string }>;
+        revisions?: Array<{ opStates: Array<{ operationId: string; status: string }> }>;
+      };
+      expect(pinned.status).toBe('success');
+      expect(
+        pinned.opStates.map(({ operationId, status }) => ({ operationId, status })),
+      ).toEqual([{ operationId: 'work', status: 'success' }]);
+      expect(
+        pinned.revisions?.map((rev) =>
+          rev.opStates.map(({ operationId, status }) => ({ operationId, status })),
+        ),
+      ).toEqual([[{ operationId: 'work', status: 'stopped' }]]);
+    });
+
+    it('recovers cleanly when the sidecar restarts mid-teardown after POST /job-definition', async () => {
+      const v1 = definition({
+        ssh: { public_keys: [SSH_KEY_A] },
+        ops: [
+          { type: 'container/create-volume', id: 'vol', args: { name: 'shared' } },
+          {
+            type: 'container/run',
+            id: 'work',
+            args: { image: 'app:v1' },
+          },
+        ],
+      });
+      h.ipfs.retrieve.mockResolvedValue(v1);
+
+      let releaseV1Teardown!: () => void;
+      const v1TeardownBlocked = new Promise<void>((resolve) => {
+        releaseV1Teardown = resolve;
+      });
+      const v1Running = new Promise<void>((resolve) => {
+        h.run.mockImplementation(
+          async (_flow: Flow, op: any, controller: AbortController, emitter: EventEmitter) => {
+            emitter.emit('start');
+            if (op.type === 'container/run' && op.args.image === 'app:v1') {
+              resolve();
+              if (!controller.signal.aborted) {
+                await new Promise<void>((onAbort) =>
+                  controller.signal.addEventListener('abort', () => onAbort(), { once: true }),
+                );
+              }
+              await v1TeardownBlocked;
+            }
+            emitter.emit('exit', { exitCode: 0 });
+            emitter.emit('end');
+          },
+        );
+      });
+
+      await start();
+      await v1Running;
+
+      const v2 = definition({
+        ssh: { public_keys: [SSH_KEY_B] },
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v2' } }],
+      });
+      expect((await putDefinition(v2)).status).toBe(202);
+
+      // Mid-teardown, job.json still holds v1 as the live flow and v2 as the
+      // pending update: what a sidecar crashing right now would leave behind.
+      const dbPath = path.join(dataDir, 'job.json');
+      const midTeardownSnapshot = fs.readFileSync(dbPath, 'utf8');
+      const snapshotData = JSON.parse(midTeardownSnapshot);
+      expect(snapshotData.flows[job].jobDefinition).toEqual(v1);
+      expect(snapshotData.flows[job].revisions).toBeUndefined();
+      expect(snapshotData.pendingDefinitions[job]).toEqual(v2);
+
+      // Tear down the first runtime instance, then restore the mid-teardown disk state.
+      const firstClose = runtime!.close();
+      releaseV1Teardown();
+      await firstClose;
+      runtime = undefined;
+
+      fs.writeFileSync(dbPath, midTeardownSnapshot);
+      const stop2 = new Promise<string>((resolve) => (stopNow = resolve));
+      h.host.waitForStop = vi.fn(() => stop2);
+      h.stop.mockClear();
+
+      const seenAfterRestart: string[] = [];
+      h.run.mockImplementation(
+        async (_flow: Flow, op: any, _controller: AbortController, emitter: EventEmitter) => {
+          seenAfterRestart.push(op.args.image);
+          emitter.emit('start');
+          emitter.emit('exit', { exitCode: 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.pin.mockClear();
+      const restarted = await start();
+      await restarted.done;
+
+      // Lingering v1 container was stopped (volume op skipped), and v2 ran instead of v1.
+      const stoppedOps = h.stop.mock.calls.map(([, op]) => (op as { id: string }).id);
+      expect(stoppedOps).toContain('work');
+      expect(stoppedOps).not.toContain('vol');
+      expect(seenAfterRestart).toEqual(['app:v2']);
+
+      const pinned = h.ipfs.pin.mock.calls[0][0] as {
+        status: string;
+        opStates: Array<{ operationId: string; status: string }>;
+        revisions?: Array<{
+          opStates: Array<{ operationId: string; status: string; endTime: number | null }>;
+        }>;
+      };
+      expect(pinned.status).toBe('success');
+      expect(
+        pinned.opStates.map(({ operationId, status }) => ({ operationId, status })),
+      ).toEqual([{ operationId: 'work', status: 'success' }]);
+      expect(pinned.revisions).toHaveLength(1);
+      expect(pinned.revisions?.[0].opStates[1]).toMatchObject({
+        operationId: 'work',
+        status: 'stopped',
+        endTime: expect.any(Number),
+      });
+
+      const finalData = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+      expect(finalData.pendingDefinitions[job]).toBeUndefined();
+      expect(finalData.sshKeyGrants[job]).toEqual([{ sshPublicKey: SSH_KEY_B }]);
     });
   });
 });

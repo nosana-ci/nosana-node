@@ -6,6 +6,7 @@ import TaskManager, { StopReasons } from '../TaskManager.js';
 import type { OrchestrationProvider } from '../ports/index.js';
 import { createInitialFlow } from '../helpers/createInitialFlow.js';
 import { MemoryFlowRepository } from './MemoryFlowRepository.js';
+import { TaskLogStore } from '../loggers/TaskLogStore.js';
 import { configureJobRuntime } from '../runtimeConfig.js';
 
 const reportError = vi.fn();
@@ -361,6 +362,144 @@ describe('TaskManager', () => {
       const serve = repository.getFlowState(TEST_JOB_ID).opStates[1];
       expect(serve.status).toBe('success');
       expect(serve.startTime).toBeGreaterThan(1500);
+    });
+  });
+
+  describe('stopping for a mid-job definition update', () => {
+    it('stops active containers without stamping endTime, emitting status:end, or deleting job volumes', async () => {
+      const ops: TaskManagerOps = [
+        {
+          id: 'data',
+          type: 'container/create-volume',
+          args: { name: 'shared' },
+        },
+        createRunOp('serve'),
+      ];
+      let releaseServe!: () => void;
+      const serveStarted = new Promise<void>((resolve) => {
+        releaseServe = resolve;
+      });
+      const provider: OrchestrationProvider = {
+        runTaskManagerOperation: vi.fn(
+          async (_flow, op, controller, emitter) => {
+            emitter.emit('start');
+            if (op.id === 'serve') {
+              releaseServe();
+              await new Promise<void>((resolve) =>
+                controller.signal.addEventListener('abort', () => resolve(), {
+                  once: true,
+                }),
+              );
+            }
+            emitter.emit('exit', { exitCode: 0 });
+            emitter.emit('end');
+          },
+        ),
+        stopTaskManagerOperation: vi.fn(async () => {}),
+      };
+
+      const repository = new MemoryFlowRepository();
+      const manager = new TaskManager(
+        provider,
+        repository,
+        TEST_JOB_ID,
+        TEST_PROJECT,
+        TEST_CONTEXT,
+        createJobDefinition(ops),
+      );
+      const events: string[] = [];
+      manager
+        .getEventsEmitter()
+        .on('flow:updated', ({ type }: { type: string }) => events.push(type));
+
+      manager.bootstrap();
+      const running = manager.start();
+      await serveStarted;
+
+      await manager.stop(StopReasons.UPDATE);
+      await running;
+
+      const state = repository.getFlowState(TEST_JOB_ID);
+      expect(state.status).toBe('updating');
+      expect(state.endTime).toBeNull();
+      expect(events).toContain('status:updating');
+      expect(events).not.toContain('status:end');
+      expect(state.opStates[1]).toMatchObject({
+        operationId: 'serve',
+        status: 'stopped',
+      });
+      // Only container/run ops are stopped during an update; job volumes stay intact.
+      const stoppedTypes = vi
+        .mocked(provider.stopTaskManagerOperation)
+        .mock.calls.map(([, op]) => op.type);
+      expect(stoppedTypes).toEqual(['container/run']);
+    });
+
+    it('shares a job-scoped TaskLogStore across replacement TaskManagers without duplicating close listeners', () => {
+      const repository = new MemoryFlowRepository();
+      const logStore = new TaskLogStore();
+      const first = new TaskManager(
+        createProvider(),
+        repository,
+        TEST_JOB_ID,
+        TEST_PROJECT,
+        { ...TEST_CONTEXT, logStore },
+        createJobDefinition([createRunOp('serve')]),
+      );
+      const second = new TaskManager(
+        createProvider(),
+        repository,
+        TEST_JOB_ID,
+        TEST_PROJECT,
+        { ...TEST_CONTEXT, logStore },
+        createJobDefinition([createRunOp('serve')]),
+      );
+
+      const sent: string[] = [];
+      const closeHandlers: Array<() => void> = [];
+      const fakeWs = {
+        OPEN: 1,
+        readyState: 1,
+        send: (frame: string) => sent.push(frame),
+        once: vi.fn((event: string, cb: () => void) => {
+          if (event === 'close') closeHandlers.push(cb);
+        }),
+      } as any;
+
+      first.subscribe(fakeWs, () => true);
+
+      first.addlog({
+        opId: 'serve',
+        group: 'serve',
+        type: 'container',
+        message: 'from-old',
+        timestamp: 100,
+      });
+      second.addlog({
+        opId: 'serve',
+        group: 'serve',
+        type: 'container',
+        message: 'from-new',
+        timestamp: 100,
+      });
+
+      expect(sent.map((frame) => JSON.parse(JSON.parse(frame).data).message)).toEqual([
+        'from-old',
+        'from-new',
+      ]);
+      const replayed = second.getAllLogs();
+      expect(replayed.map((log) => log.message)).toEqual(['from-old', 'from-new']);
+      expect(replayed[1].timestamp).toBeGreaterThan(replayed[0].timestamp);
+      expect(closeHandlers).toHaveLength(1);
+      closeHandlers[0]();
+      second.addlog({
+        opId: 'serve',
+        group: 'serve',
+        type: 'container',
+        message: 'after-close',
+        timestamp: 200,
+      });
+      expect(sent).toHaveLength(2);
     });
   });
 });

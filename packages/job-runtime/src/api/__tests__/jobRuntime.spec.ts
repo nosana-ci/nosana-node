@@ -4,6 +4,7 @@ import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createJobRuntimeHandler } from '../router.js';
+import { JobDefinitionUpdateError } from '../routes/postJobDefinition.js';
 import type { JobRuntimeDeps, JobRuntimeGroup } from '../types.js';
 import { serveJobRuntime } from './harness.js';
 
@@ -51,6 +52,7 @@ function makeDeps(flow: FlowStub) {
     stopTaskManagerGroupOperations: vi.fn().mockResolvedValue(undefined),
   };
 
+  const updateJobDefinition = vi.fn().mockResolvedValue(undefined);
   const deps: JobRuntimeDeps = {
     flows: {
       getFlow: (id: string) => (id === JOB ? flow : undefined),
@@ -67,9 +69,10 @@ function makeDeps(flow: FlowStub) {
     },
     events,
     serviceStatus: () => 'ONLINE',
+    updateJobDefinition,
   };
 
-  return { deps, events, task, subscribed };
+  return { deps, events, task, subscribed, updateJobDefinition };
 }
 
 function newFlow(): FlowStub {
@@ -111,11 +114,11 @@ describe('job API mounted at /job/:jobId', () => {
 
   const get = (path: string, auth = GOOD_AUTH) =>
     fetch(`${base}${path}`, { headers: { authorization: auth } });
-  const post = (path: string, body?: unknown) =>
+  const post = (path: string, body?: unknown, auth = GOOD_AUTH) =>
     fetch(`${base}${path}`, {
       method: 'POST',
       headers: {
-        authorization: GOOD_AUTH,
+        authorization: auth,
         'content-type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -178,25 +181,104 @@ describe('job API mounted at /job/:jobId', () => {
     expect((await get('/job-definition')).status).toBe(400);
   });
 
-  it('accepts the api-listen job-definition POST and relays it as an event', async () => {
+  it('accepts POST /job-definition while waiting-for-job-definition and relays it as an event', async () => {
+    flow.state.status = 'waiting-for-job-definition';
+    const emitted: any[] = [];
+    const definition = { version: '0.1', type: 'container', ops: [] };
+
+    // Without an api-listen listener waiting, POST rejects with 409.
+    const noListener = await post('/job-definition', definition);
+    expect(noListener.status).toBe(409);
+    expect(made.updateJobDefinition).not.toHaveBeenCalled();
+
+    made.events.on('job-definition', (data) => emitted.push(data));
+    const response = await post('/job-definition', definition);
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ message: 'Job definition received' });
+    expect(emitted).toEqual([{ id: JOB, jobDefinition: definition }]);
+    expect(made.updateJobDefinition).not.toHaveBeenCalled();
+  });
+
+  it('refuses an invalid api-listen job-definition POST with 400 without emitting job-definition', async () => {
     flow.state.status = 'waiting-for-job-definition';
     const emitted: any[] = [];
     made.events.on('job-definition', (data) => emitted.push(data));
 
-    const definition = { version: '0.1', type: 'container', ops: [] };
-    const response = await post('/job-definition', definition);
+    const badSchema = await post('/job-definition', { version: '0.1', ops: 'bad' });
+    expect(badSchema.status).toBe(400);
+    expect(await badSchema.json()).toMatchObject({
+      error: 'Invalid job definition',
+      details: expect.any(Array),
+    });
 
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe('Job definition received');
-    expect(emitted).toEqual([{ id: JOB, jobDefinition: definition }]);
+    const badDeps = await post('/job-definition', {
+      version: '0.1',
+      type: 'container',
+      ops: [
+        {
+          type: 'container/run',
+          id: 'work',
+          args: { image: 'ubuntu' },
+          execution: { depends_on: ['missing'] },
+        },
+      ],
+    });
+    expect(badDeps.status).toBe(400);
+
+    const badTee = await post('/job-definition', {
+      version: '0.1',
+      type: 'container',
+      ops: [
+        {
+          type: 'container/run',
+          id: 'work',
+          args: { image: 'ubuntu', trusted_execution_env: 'SEV-SNP' },
+        },
+      ],
+    });
+    expect(badTee.status).toBe(400);
+    expect(emitted).toEqual([]);
   });
 
-  it('refuses the job-definition POST when not waiting for one', async () => {
-    const response = await post('/job-definition', { ops: [] });
-    expect(response.status).toBe(400);
-    expect(await response.text()).toBe(
-      'cannot send job definition at this time',
+  it('accepts POST /job-definition while running and delegates to updateJobDefinition', async () => {
+    const nextDef = { version: '0.1', type: 'container', ops: [] };
+    const response = await post('/job-definition', nextDef);
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({
+      message: 'Job definition update initiated',
+    });
+    expect(made.updateJobDefinition).toHaveBeenCalledWith(nextDef);
+  });
+
+  it('rejects POST /job-definition with 401 without valid owner auth and maps update errors', async () => {
+    const validDef = { version: '0.1', type: 'container', ops: [] };
+    expect((await post('/job-definition', validDef, 'forged')).status).toBe(401);
+
+    const invalidSchema = await post('/job-definition', ['not-an-object']);
+    expect(invalidSchema.status).toBe(400);
+    expect(await invalidSchema.json()).toMatchObject({
+      error: 'Invalid job definition',
+      details: expect.any(Array),
+    });
+
+    made.updateJobDefinition.mockRejectedValueOnce(
+      new JobDefinitionUpdateError('Invalid job definition', 400, ['bad op']),
     );
+    const invalid = await post('/job-definition', validDef);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({
+      error: 'Invalid job definition',
+      details: ['bad op'],
+    });
+
+    made.updateJobDefinition.mockRejectedValueOnce(
+      new JobDefinitionUpdateError('Job is stopping', 409),
+    );
+    const conflict = await post('/job-definition', validDef);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({ error: 'Job is stopping' });
   });
 
   it('serves operation and group status from the task manager', async () => {
@@ -263,6 +345,13 @@ describe('job API mounted at /job/:jobId', () => {
   it('streams the redacted job info as server-sent events', async () => {
     flow.state.endTime = 2;
     flow.state.opStates = [{ operationId: 'op1', logs: ['x'], providerId: 'p' }];
+    // A replaced revision's definition stays in the flow, off the info.
+    (flow as any).revisions = [
+      {
+        jobDefinition: { version: '0.1', ops: [] },
+        opStates: [{ operationId: 'op1', logs: ['old'], providerId: 'old-p' }],
+      },
+    ];
 
     const response = await get('/info');
     expect(response.headers.get('content-type')).toBe('text/event-stream');
@@ -271,6 +360,7 @@ describe('job API mounted at /job/:jobId', () => {
 
     expect(body.startsWith(': connected\n\n')).toBe(true);
     expect(data.opStates).toEqual([{ operationId: 'op1' }]);
+    expect(data.revisions).toEqual([{ opStates: [{ operationId: 'op1' }] }]);
     expect(data.operations).toEqual({
       all: { op1: 'success' },
       currentGroup: 'group-1',

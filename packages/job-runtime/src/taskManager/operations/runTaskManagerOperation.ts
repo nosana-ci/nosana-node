@@ -25,6 +25,7 @@ import {
 import { stanatizeArrays } from '../globalStore/stanatizeArrays.js';
 import type { HealthcheckPayload } from '../ports/index.js';
 import { enforceOperationTimeout } from './enforceOperationTimeout.js';
+import { recordMainAbortDiagnostics } from './recordMainAbortDiagnostics.js';
 
 /**
  * Executes a full lifecycle of a container-based operation using internal class state.
@@ -86,24 +87,12 @@ export async function runTaskManagerOperation(
     this.operationStatus.set(op.id, OperationProgressStatuses.STOPPING);
     abort.abort(this.mainAbortController.signal.reason);
 
-    if (
-      [StopReasons.EXPIRED, StopReasons.STOPPED, StopReasons.QUIT].includes(
-        this.mainAbortController.signal.reason,
-      )
-    ) {
-      this.repository.setOpStateDiagnosticsReason(this.job, index, {
-        ...(this.mainAbortController.signal.reason === StopReasons.EXPIRED
-          ? { jobExpired: true }
-          : {}),
-        ...(this.mainAbortController.signal.reason === StopReasons.STOPPED
-          ? { jobStopped: true }
-          : {}),
-        ...(this.mainAbortController.signal.reason === StopReasons.QUIT
-          ? { hostShutDown: true }
-          : {}),
-        reason: `Operation stopped due to flow ${this.mainAbortController.signal.reason}`,
-      });
-    }
+    recordMainAbortDiagnostics(
+      this.repository,
+      this.job,
+      index,
+      this.mainAbortController.signal.reason,
+    );
   };
 
   this.mainAbortController.signal.addEventListener('abort', handleMainAbort);

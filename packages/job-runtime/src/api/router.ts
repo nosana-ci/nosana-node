@@ -17,10 +17,10 @@ import { createVerifyJobOwnerSignatureMiddleware } from './middlewares/verifyJob
 import {
   getJobResultsRoute,
   getJobDefinitionRoute,
-  postJobDefinitionRoute,
   postServiceStopRoute,
   getServiceUrlRoute,
 } from './routes/definitionAndResults.js';
+import { postJobDefinitionRoute } from './routes/postJobDefinition.js';
 import {
   getOperationsStatusHandler,
   getOperationStatusHandler,

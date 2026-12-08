@@ -858,6 +858,47 @@ describe('ContainerProvider', () => {
         expect(mockContainerOrchestration.runFlowContainer).toHaveBeenCalledWith('busybox', expect.anything());
       });
     });
+
+    describe('taskManagerContainerStopRunOperation', () => {
+      it('stops containers and network without deleting private Docker images', async () => {
+        const privateOp = {
+          ...baseOp,
+          args: {
+            ...baseOp.args,
+            authentication: {
+              docker: {
+                server: 'registry.example',
+                username: 'u',
+                password: 'p',
+              },
+            },
+          },
+        } as Operation<'container/run'>;
+        const privateFlow = {
+          ...baseFlow,
+          jobDefinition: { ...baseFlow.jobDefinition, ops: [privateOp] },
+        } as Flow;
+        mockContainerOrchestration.getContainerByName.mockResolvedValue({
+          id: 'op-id',
+        });
+        mockContainerOrchestration.getContainersByName.mockResolvedValue([
+          { id: 'frpc-id' },
+        ]);
+        mockContainerOrchestration.deleteImage = vi.fn().mockResolvedValue(undefined);
+
+        await provider.taskManagerContainerStopRunOperation(
+          privateFlow,
+          privateOp,
+        );
+
+        expect(mockContainerOrchestration.stopAndDeleteContainer).toHaveBeenCalledWith('op-id');
+        expect(mockContainerOrchestration.stopAndDeleteContainer).toHaveBeenCalledWith('frpc-id');
+        expect(mockContainerOrchestration.deleteNetwork).toHaveBeenCalledWith(
+          `${TEST_FLOW_ID}-0`,
+        );
+        expect(mockContainerOrchestration.deleteImage).not.toHaveBeenCalled();
+      });
+    });
   });
 });
 

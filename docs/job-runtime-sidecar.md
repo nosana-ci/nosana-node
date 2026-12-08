@@ -237,6 +237,26 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
   an exposed port's startup health check passed.
 - The job's SSH keys live in the sidecar's records and reach its operations'
   SSH sidecars from there.
+- `POST /job-definition` sets the job's definition on the job API — both
+  delivering the initial definition while waiting in `api-listen` mode and
+  replacing a running job's definition mid-job (never routed through a
+  node-side bridge, so confidential VMs keep the definition off the host). The
+  new definition is validated before active containers are stopped, and an
+  accepted update is kept in the sidecar's records until it is swapped in, so
+  a sidecar that restarts mid-teardown still applies it; remote resource
+  volumes, job volumes, and private images stay in place for reuse until the
+  job finishes; the job's SSH keys carry over, changed only where the update
+  changed `ssh.public_keys`: a key the new definition drops is removed and one
+  it adds is granted without expiry, while keys granted through the SSH routes
+  (which keep working across the update), their expiries and revocations stay
+  as they are, and an update whose keys would push the job over its SSH key
+  limits is refused with a 400; each replaced revision is kept, in
+  chronological order, on `Flow.revisions` with its definition and its
+  `opStates` (original IDs), while `FlowState.opStates` holds the current
+  revision's; the result and `/info` report the replaced revisions' op states,
+  not their definitions, under `revisions`. A stop (expiry, a stop onchain, the
+  node quitting) that lands while an update is tearing the old revision down
+  ends the job as that stop would have, without starting the new revision.
 
 ## The node's job API
 

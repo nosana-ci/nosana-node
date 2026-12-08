@@ -1,5 +1,4 @@
 import { Response } from 'express';
-import type { JobDefinition } from '@nosana/kit';
 
 import { JobRuntimeRequest } from '../types.js';
 
@@ -39,31 +38,6 @@ export function getJobDefinitionRoute(req: JobRuntimeRequest, res: Response) {
   }
 
   res.status(200).send(JSON.stringify(flow.jobDefinition));
-}
-
-export function postJobDefinitionRoute(
-  req: JobRuntimeRequest<Record<string, string>, JobDefinition>,
-  res: Response,
-) {
-  const { jobId, deps } = req.jobRuntime!;
-  const jobDefinition = req.body;
-
-  if (!jobDefinition) {
-    return res.status(400).send('job definition parameters not provided');
-  }
-
-  const flowState = deps.flows.getFlowState(jobId);
-
-  if (!flowState) {
-    return res.status(400).send('invalid job id');
-  }
-
-  if (flowState.status !== 'waiting-for-job-definition') {
-    return res.status(400).send('cannot send job definition at this time');
-  }
-
-  deps.events.emit('job-definition', { jobDefinition, id: jobId });
-  res.status(200).send('Job definition received');
 }
 
 export function postServiceStopRoute(req: JobRuntimeRequest, res: Response) {

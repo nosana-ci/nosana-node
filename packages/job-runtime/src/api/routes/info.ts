@@ -1,14 +1,20 @@
 import { Response } from 'express';
 import type { FlowState, OpState } from '@nosana/kit';
 
+import {
+  reportFlowState,
+  type ReportedFlowState,
+} from '../../store/reportFlowState.js';
 import { createEventSource, EventSource } from '../eventsource.js';
 import { FlowReader, JobRuntimeRequest, TaskSource, TaskView } from '../types.js';
 
 type TaskStatus = Record<string, string | null>;
 type RedactedFlowState = Omit<OpState, 'logs' | 'providerId'>;
+type RedactedFlowStateRevision = { opStates: RedactedFlowState[] };
 
 type RedactedFlowStateWithOpStates = Omit<FlowState, 'opStates'> & {
   opStates: RedactedFlowState[];
+  revisions?: RedactedFlowStateRevision[];
 };
 
 type TaskResponse = {
@@ -21,16 +27,33 @@ export type JobInfoResponse = RedactedFlowStateWithOpStates & {
   operations: TaskResponse | null;
 };
 
+function redactOpState({
+  logs,
+  providerId,
+  ...opState
+}: OpState): RedactedFlowState {
+  void logs;
+  void providerId;
+  return opState;
+}
+
 export function buildInfoObject(
-  flowState: FlowState,
+  flowState: ReportedFlowState,
   task: TaskView | undefined,
 ): JobInfoResponse {
-  const { opStates, ...flowStateWithoutOpStates } = flowState;
+  const { opStates, revisions, ...flowStateWithoutOpStates } = flowState;
 
   return {
     ...flowStateWithoutOpStates,
     errors: flowState.errors ?? [],
-    opStates: opStates.map(({ logs, providerId, ...opState }) => opState),
+    opStates: opStates.map(redactOpState),
+    ...(revisions
+      ? {
+          revisions: revisions.map((revision) => ({
+            opStates: revision.opStates.map(redactOpState),
+          })),
+        }
+      : {}),
     operations: task
       ? {
           all: task.getOperationsStatus(),
@@ -57,19 +80,19 @@ export function pollActiveJob(
     closeEventSource();
   };
 
-  const initialFlowState = flows.getFlowState(jobId);
+  const initialFlow = flows.getFlow(jobId);
   const initialTask = tasks.get(jobId);
 
-  if (!initialFlowState) {
+  if (!initialFlow) {
     stopPolling();
     return {
       stopPolling,
     };
   }
 
-  sendIfChanged(buildInfoObject(initialFlowState, initialTask));
+  sendIfChanged(buildInfoObject(reportFlowState(initialFlow), initialTask));
 
-  if (initialFlowState.endTime) {
+  if (initialFlow.state.endTime) {
     stopPolling();
     return {
       stopPolling,
@@ -77,17 +100,17 @@ export function pollActiveJob(
   }
 
   debounceTimer = setInterval(() => {
-    const flowState = flows.getFlowState(jobId);
+    const flow = flows.getFlow(jobId);
     const task = tasks.get(jobId);
 
-    if (!flowState) {
+    if (!flow) {
       stopPolling();
       return;
     }
 
-    sendIfChanged(buildInfoObject(flowState, task));
+    sendIfChanged(buildInfoObject(reportFlowState(flow), task));
 
-    if (flowState.endTime) {
+    if (flow.state.endTime) {
       stopPolling();
       return;
     }

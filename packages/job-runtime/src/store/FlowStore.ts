@@ -1,15 +1,33 @@
-import type { Flow, OpState, OpStateError, FlowState } from '@nosana/kit';
+import type {
+  Flow,
+  JobDefinition,
+  OpState,
+  OpStateError,
+  FlowState,
+} from '@nosana/kit';
 
 import type { SshKeyGrant } from '../provider/sshSidecar.js';
+import { reportFlowState, type ReportedFlowState } from './reportFlowState.js';
 
 const MAX_LOGS = 24999;
 
-/** What a flow store keeps: the flows, and each job's SSH keys. */
+/**
+ * What a flow store keeps: the flows, SSH keys, onchain envelopes, and
+ * definition updates waiting to be swapped in.
+ */
 export type FlowStoreData = {
   flows: { [key: string]: Flow };
   sshKeyGrants?: Record<string, SshKeyGrant[]>;
   /** One SSH host key (PKCS#8 PEM) per job, shared by all of its sidecars. */
   sshHostKeys?: Record<string, string>;
+  /** Original onchain definition envelope, kept for receive logistics across updates. */
+  envelopes?: Record<string, JobDefinition>;
+  /**
+   * A definition update accepted mid-job, kept until the running revision has
+   * torn down and it is swapped in, so a sidecar that restarts in between
+   * still applies it.
+   */
+  pendingDefinitions?: Record<string, JobDefinition>;
 };
 
 /** A synchronous JSON document store (lowdb's `LowSync`). */
@@ -72,6 +90,80 @@ export class FlowStore<D extends FlowStoreData = FlowStoreData> {
     delete this.db.data.flows[id];
     if (this.db.data.sshKeyGrants) delete this.db.data.sshKeyGrants[id];
     if (this.db.data.sshHostKeys) delete this.db.data.sshHostKeys[id];
+    if (this.db.data.envelopes) delete this.db.data.envelopes[id];
+    if (this.db.data.pendingDefinitions) delete this.db.data.pendingDefinitions[id];
+    this.persist();
+  }
+
+  /**
+   * The job's onchain definition envelope. A flow stored before envelopes were
+   * kept has only its own definition, which is the envelope it ran from.
+   */
+  public getEnvelope(id: string): JobDefinition | undefined {
+    return this.db.data.envelopes?.[id] ?? this.db.data.flows[id]?.jobDefinition;
+  }
+
+  public setEnvelope(id: string, envelope: JobDefinition): void {
+    this.db.data.envelopes ??= {};
+    this.db.data.envelopes[id] = envelope;
+    this.persist();
+  }
+
+  public getPendingDefinition(id: string): JobDefinition | undefined {
+    return this.db.data.pendingDefinitions?.[id];
+  }
+
+  public setPendingDefinition(id: string, definition: JobDefinition): void {
+    this.db.data.pendingDefinitions ??= {};
+    this.db.data.pendingDefinitions[id] = definition;
+    this.persist();
+  }
+
+  public clearPendingDefinition(id: string): void {
+    if (this.db.data.pendingDefinitions?.[id] === undefined) return;
+    delete this.db.data.pendingDefinitions[id];
+    this.persist();
+  }
+
+  /** All definitions this job has run (prior revisions plus the current flow). */
+  public getJobDefinitions(id: string): JobDefinition[] {
+    const flow = this.db.data.flows[id];
+    if (!flow) return [];
+    return [
+      ...(flow.revisions ?? []).map((rev) => rev.jobDefinition),
+      flow.jobDefinition,
+    ];
+  }
+
+  /** The flow's state as its result reports it; see {@link reportFlowState}. */
+  public getReportedFlowState(id: string): ReportedFlowState {
+    return reportFlowState(this.db.data.flows[id]);
+  }
+
+  /**
+   * Atomically archives the current revision, its definition (for end-of-job
+   * cleanup) and its opStates (for the final result, with their original op
+   * IDs), onto `nextFlow.revisions`; saves the SSH keys the job keeps for the
+   * new revision; clears the pending definition `nextFlow` replaces; and
+   * writes `nextFlow`.
+   */
+  public archiveAndReplaceFlow(
+    id: string,
+    nextFlow: Flow,
+    sshKeys: SshKeyGrant[],
+  ): void {
+    const current = this.db.data.flows[id];
+    this.db.data.sshKeyGrants ??= {};
+    this.db.data.sshKeyGrants[id] = sshKeys.map((key) => ({ ...key }));
+    if (this.db.data.pendingDefinitions) delete this.db.data.pendingDefinitions[id];
+
+    this.db.data.flows[id] = {
+      ...nextFlow,
+      revisions: [
+        ...(current.revisions ?? []),
+        { jobDefinition: current.jobDefinition, opStates: current.state.opStates },
+      ],
+    };
     this.persist();
   }
 

@@ -33,6 +33,7 @@ describe('JobRuntimeServer', () => {
       getLogsByGroup: vi.fn(() => []),
     };
     chainLookups.mockClear();
+    const updateJobDefinition = vi.fn().mockResolvedValue(undefined);
     const deps = {
       flows: {
         getFlow: (id: string) =>
@@ -49,6 +50,7 @@ describe('JobRuntimeServer', () => {
       events: new EventEmitter(),
       ssh,
       stateStream,
+      updateJobDefinition,
     } as unknown as JobRuntimeDeps;
 
     server = new JobRuntimeServer(deps, JOB);
@@ -97,6 +99,18 @@ describe('JobRuntimeServer', () => {
     }
     expect(task.getOperationsStatus).toHaveBeenCalledTimes(2);
     expect((await get('/ops', 'forged')).status).toBe(401);
+
+    for (const base of ['', `/job/${JOB}`]) {
+      const update = await fetch(`${origin}${base}/job-definition`, {
+        method: 'POST',
+        headers: {
+          authorization: GOOD_AUTH,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ version: '0.1', type: 'container', ops: [] }),
+      });
+      expect(update.status).toBe(202);
+    }
   });
 
   it('answers an unknown flat path 404 without checking the signature', async () => {

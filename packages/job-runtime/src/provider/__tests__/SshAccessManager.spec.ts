@@ -205,6 +205,29 @@ describe('persistent SSH key lifecycle', () => {
     );
     expect(f.repository.getSshKeyGrants('job')).toHaveLength(10);
   });
+  it('carries keys granted mid-job into a revision and follows its definition keys', async () => {
+    const f = fixture();
+    const m = f.manager();
+    await m.authorize('job', c);
+    expect(
+      m.keysForRevision('job', { ssh: { public_keys: [b] } } as any),
+    ).toEqual([{ sshPublicKey: c }, { sshPublicKey: b }]);
+  });
+  it('refuses a revision whose keys and the keys granted mid-job exceed the limit', async () => {
+    const f = fixture();
+    const m = f.manager();
+    const granted = Array.from({ length: 9 }, (_, i) =>
+      a.replace('VTq5', `VTq${String.fromCharCode(65 + i)}`),
+    );
+    for (const key of granted) await m.authorize('job', key);
+
+    expect(() =>
+      m.checkRevisionKeys('job', { ssh: { public_keys: [a] } } as any),
+    ).not.toThrow();
+    expect(() =>
+      m.checkRevisionKeys('job', { ssh: { public_keys: [a, b] } } as any),
+    ).toThrow('at most 10');
+  });
   it('updates the expiry of a previously permanent key without leaving a permanent duplicate', async () => {
     const f = fixture();
     const expiresAt = new Date(now + 60000).toISOString();
