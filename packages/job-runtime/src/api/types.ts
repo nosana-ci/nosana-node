@@ -154,7 +154,7 @@ export interface JobRuntimeDeps {
   /** The node's configured TEE runtime (e.g. 'SEV-SNP'), if any. */
   teeRuntime?: string;
   /**
-   * Replaces a running job's definition mid-job (`PUT /job-definition`).
+   * Replaces a running job's definition mid-job (`POST /job-definition`).
    * Validates synchronously before initiating container teardown and throws
    * an error with an HTTP `status` (400 validation, 409 state conflict) when
    * the update cannot be applied.

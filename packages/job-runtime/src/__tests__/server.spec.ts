@@ -102,7 +102,7 @@ describe('JobRuntimeServer', () => {
 
     for (const base of ['', `/job/${JOB}`]) {
       const update = await fetch(`${origin}${base}/job-definition`, {
-        method: 'PUT',
+        method: 'POST',
         headers: {
           authorization: GOOD_AUTH,
           'content-type': 'application/json',

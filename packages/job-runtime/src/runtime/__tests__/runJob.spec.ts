@@ -449,7 +449,7 @@ describe('runJob', () => {
       headers: { authorization: 'owner', 'content-type': 'application/json' },
       body: JSON.stringify(definition()),
     });
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(202);
     await done;
 
     expect(h.run).toHaveBeenCalledOnce();
@@ -515,14 +515,14 @@ describe('runJob', () => {
     });
 
     // A subsequent valid definition is accepted and runs normally.
-    expect((await postDef(definition())).status).toBe(200);
+    expect((await postDef(definition())).status).toBe(202);
     await done;
 
     expect(h.run).toHaveBeenCalledOnce();
     expect(last()).toMatchObject({ phase: 'success' });
   });
 
-  it('accepts PUT /job-definition to start an api-listen reservation and update it mid-job', async () => {
+  it('accepts POST /job-definition to start an api-listen reservation and update it mid-job', async () => {
     h.ipfs.retrieve.mockResolvedValue(
       definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),
     );
@@ -549,29 +549,29 @@ describe('runJob', () => {
       expect(statuses.at(-1)?.status).toBe('waiting-for-job-definition'),
     );
 
-    const putDef = (body: unknown) =>
+    const postDef = (body: unknown) =>
       fetch(`${origin()}/job-definition`, {
-        method: 'PUT',
+        method: 'POST',
         headers: { authorization: 'owner', 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
 
-    // Invalid PUT while waiting returns 400 and keeps waiting.
-    expect((await putDef({ version: '0.1', ops: 'bad' })).status).toBe(400);
+    // Invalid POST while waiting returns 400 and keeps waiting.
+    expect((await postDef({ version: '0.1', ops: 'bad' })).status).toBe(400);
     expect(last()).toMatchObject({ status: 'waiting-for-job-definition', running: true });
 
-    // Valid PUT delivers the initial definition and starts revision 1.
+    // Valid POST delivers the initial definition and starts revision 1.
     const firstDef = definition({
       ops: [{ type: 'container/run', id: 'v1', args: { image: 'alpine:1' } }],
     });
-    expect((await putDef(firstDef)).status).toBe(202);
+    expect((await postDef(firstDef)).status).toBe(202);
     await vi.waitFor(() => expect(seenImages).toEqual(['alpine:1']));
 
-    // A second PUT mid-job replaces revision 1 with revision 2.
+    // A second POST mid-job replaces revision 1 with revision 2.
     const secondDef = definition({
       ops: [{ type: 'container/run', id: 'v2', args: { image: 'alpine:2' } }],
     });
-    expect((await putDef(secondDef)).status).toBe(202);
+    expect((await postDef(secondDef)).status).toBe(202);
 
     await done;
 
@@ -884,10 +884,10 @@ describe('runJob', () => {
     });
   });
 
-  describe('mid-job definition updates (PUT /job-definition)', () => {
+  describe('mid-job definition updates (POST /job-definition)', () => {
     const putDefinition = (body: unknown, auth = 'owner') =>
       fetch(`${origin()}/job-definition`, {
-        method: 'PUT',
+        method: 'POST',
         headers: {
           authorization: auth,
           'content-type': 'application/json',

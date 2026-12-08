@@ -54,7 +54,7 @@ function tryDeliverInitialDefinition(
   return true;
 }
 
-export async function putJobDefinitionRoute(
+export async function postJobDefinitionRoute(
   req: JobRuntimeRequest<Record<string, string>, JobDefinition>,
   res: Response,
 ) {

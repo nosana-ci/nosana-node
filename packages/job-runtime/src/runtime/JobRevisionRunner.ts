@@ -1,6 +1,6 @@
 import type { FlowState, JobDefinition } from '@nosana/kit';
 
-import { JobDefinitionUpdateError } from '../api/routes/putJobDefinition.js';
+import { JobDefinitionUpdateError } from '../api/routes/postJobDefinition.js';
 import type { ContainerProvider } from '../provider/ContainerProvider.js';
 import { extractSshPublicKeys } from '../provider/sshSidecar.js';
 import type { FlowStore } from '../store/FlowStore.js';
@@ -66,7 +66,7 @@ export class JobRevisionRunner {
   }
 
   /**
-   * Validates and initiates a mid-job definition update (`PUT /job-definition`).
+   * Validates and initiates a mid-job definition update (`POST /job-definition`).
    * Rejects synchronously before stopping anything so an invalid payload leaves
    * the running workload untouched.
    */

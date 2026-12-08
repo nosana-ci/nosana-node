@@ -17,11 +17,10 @@ import { createVerifyJobOwnerSignatureMiddleware } from './middlewares/verifyJob
 import {
   getJobResultsRoute,
   getJobDefinitionRoute,
-  postJobDefinitionRoute,
   postServiceStopRoute,
   getServiceUrlRoute,
 } from './routes/definitionAndResults.js';
-import { putJobDefinitionRoute } from './routes/putJobDefinition.js';
+import { postJobDefinitionRoute } from './routes/postJobDefinition.js';
 import {
   getOperationsStatusHandler,
   getOperationStatusHandler,
@@ -54,7 +53,6 @@ function registerEngineRoutes(router: Router) {
   router.get(JOB_RUNTIME_PATHS.endpoints, getServiceUrlRoute);
 
   router.post(JOB_RUNTIME_PATHS.jobDefinition, postJobDefinitionRoute);
-  router.put(JOB_RUNTIME_PATHS.jobDefinition, putJobDefinitionRoute);
   router.post(JOB_RUNTIME_PATHS.restartOperation, restartOperationHandler);
   router.post(JOB_RUNTIME_PATHS.restartGroup, restartGroupOperationHandler);
   router.post(JOB_RUNTIME_PATHS.stopOperation, stopOperationHandler);

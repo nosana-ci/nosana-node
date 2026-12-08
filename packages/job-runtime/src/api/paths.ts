@@ -7,7 +7,7 @@ export const JOB_RUNTIME_PATHS = {
   info: '/info',
   /** GET — the final flow state, once the job is `waiting-for-result`. */
   results: '/results',
-  /** GET the resolved definition / POST (api-listen) / PUT (mid-job update). */
+  /** GET the resolved definition / POST to set (api-listen) or update mid-job. */
   jobDefinition: '/job-definition',
   /** GET — all operation statuses. */
   ops: '/ops',
