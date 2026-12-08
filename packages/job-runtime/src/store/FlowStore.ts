@@ -1,6 +1,5 @@
 import type {
   Flow,
-  FlowRevision,
   JobDefinition,
   OpState,
   OpStateError,
@@ -8,15 +7,14 @@ import type {
 } from '@nosana/kit';
 
 import type { SshKeyGrant } from '../provider/sshSidecar.js';
+import { reportFlowState, type ReportedFlowState } from './reportFlowState.js';
 
 const MAX_LOGS = 24999;
 
-/** Matches `@nosana/kit`'s `FlowStateRevision` (pending next kit bump). */
-type FlowStateWithRevisions = FlowState & {
-  revisions?: Array<{ opStates: OpState[] }>;
-};
-
-/** What a flow store keeps: the flows, SSH keys, and onchain envelopes. */
+/**
+ * What a flow store keeps: the flows, SSH keys, onchain envelopes, and
+ * definition updates waiting to be swapped in.
+ */
 export type FlowStoreData = {
   flows: { [key: string]: Flow };
   sshKeyGrants?: Record<string, SshKeyGrant[]>;
@@ -24,6 +22,12 @@ export type FlowStoreData = {
   sshHostKeys?: Record<string, string>;
   /** Original onchain definition envelope, kept for receive logistics across updates. */
   envelopes?: Record<string, JobDefinition>;
+  /**
+   * A definition update accepted mid-job, kept until the running revision has
+   * torn down and it is swapped in, so a sidecar that restarts in between
+   * still applies it.
+   */
+  pendingDefinitions?: Record<string, JobDefinition>;
 };
 
 /** A synchronous JSON document store (lowdb's `LowSync`). */
@@ -87,16 +91,37 @@ export class FlowStore<D extends FlowStoreData = FlowStoreData> {
     if (this.db.data.sshKeyGrants) delete this.db.data.sshKeyGrants[id];
     if (this.db.data.sshHostKeys) delete this.db.data.sshHostKeys[id];
     if (this.db.data.envelopes) delete this.db.data.envelopes[id];
+    if (this.db.data.pendingDefinitions) delete this.db.data.pendingDefinitions[id];
     this.persist();
   }
 
+  /**
+   * The job's onchain definition envelope. A flow stored before envelopes were
+   * kept has only its own definition, which is the envelope it ran from.
+   */
   public getEnvelope(id: string): JobDefinition | undefined {
-    return this.db.data.envelopes?.[id];
+    return this.db.data.envelopes?.[id] ?? this.db.data.flows[id]?.jobDefinition;
   }
 
   public setEnvelope(id: string, envelope: JobDefinition): void {
     this.db.data.envelopes ??= {};
     this.db.data.envelopes[id] = envelope;
+    this.persist();
+  }
+
+  public getPendingDefinition(id: string): JobDefinition | undefined {
+    return this.db.data.pendingDefinitions?.[id];
+  }
+
+  public setPendingDefinition(id: string, definition: JobDefinition): void {
+    this.db.data.pendingDefinitions ??= {};
+    this.db.data.pendingDefinitions[id] = definition;
+    this.persist();
+  }
+
+  public clearPendingDefinition(id: string): void {
+    if (this.db.data.pendingDefinitions?.[id] === undefined) return;
+    delete this.db.data.pendingDefinitions[id];
     this.persist();
   }
 
@@ -110,46 +135,33 @@ export class FlowStore<D extends FlowStoreData = FlowStoreData> {
     ];
   }
 
+  /** The flow's state as its result reports it; see {@link reportFlowState}. */
+  public getReportedFlowState(id: string): ReportedFlowState {
+    return reportFlowState(this.db.data.flows[id]);
+  }
+
   /**
-   * Atomically archives the current revision's definition onto `nextFlow.revisions`
-   * (for end-of-job cleanup) and its opStates onto `nextFlow.state.revisions`
-   * (for the final result, preserving original op IDs with no merging needed),
-   * snapshots SSH keys when none were saved yet, and writes `nextFlow`.
+   * Atomically archives the current revision, its definition (for end-of-job
+   * cleanup) and its opStates (for the final result, with their original op
+   * IDs), onto `nextFlow.revisions`; saves the SSH keys the job keeps for the
+   * new revision; clears the pending definition `nextFlow` replaces; and
+   * writes `nextFlow`.
    */
   public archiveAndReplaceFlow(
     id: string,
     nextFlow: Flow,
-    initialSshGrants?: SshKeyGrant[],
+    sshKeys: SshKeyGrant[],
   ): void {
     const current = this.db.data.flows[id];
-    if (initialSshGrants !== undefined && this.db.data.sshKeyGrants?.[id] === undefined) {
-      this.db.data.sshKeyGrants ??= {};
-      this.db.data.sshKeyGrants[id] = initialSshGrants.map((key) => ({ ...key }));
-    }
-    if (!current) {
-      this.db.data.flows[id] = nextFlow;
-      this.persist();
-      return;
-    }
-
-    const previousDefinitions: FlowRevision[] = current.revisions ?? [];
-    const currentState = current.state as FlowStateWithRevisions;
-    const previousStateRevisions = currentState.revisions ?? [];
-
-    const nextState: FlowStateWithRevisions = {
-      ...nextFlow.state,
-      revisions: [
-        ...previousStateRevisions,
-        { opStates: current.state.opStates },
-      ],
-    };
+    this.db.data.sshKeyGrants ??= {};
+    this.db.data.sshKeyGrants[id] = sshKeys.map((key) => ({ ...key }));
+    if (this.db.data.pendingDefinitions) delete this.db.data.pendingDefinitions[id];
 
     this.db.data.flows[id] = {
       ...nextFlow,
-      state: nextState,
       revisions: [
-        ...previousDefinitions,
-        { jobDefinition: current.jobDefinition, opStates: [] },
+        ...(current.revisions ?? []),
+        { jobDefinition: current.jobDefinition, opStates: current.state.opStates },
       ],
     };
     this.persist();

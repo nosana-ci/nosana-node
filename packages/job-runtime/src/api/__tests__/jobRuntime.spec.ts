@@ -345,8 +345,12 @@ describe('job API mounted at /job/:jobId', () => {
   it('streams the redacted job info as server-sent events', async () => {
     flow.state.endTime = 2;
     flow.state.opStates = [{ operationId: 'op1', logs: ['x'], providerId: 'p' }];
-    (flow.state as any).revisions = [
-      { opStates: [{ operationId: 'op1', logs: ['old'], providerId: 'old-p' }] },
+    // A replaced revision's definition stays in the flow, off the info.
+    (flow as any).revisions = [
+      {
+        jobDefinition: { version: '0.1', ops: [] },
+        opStates: [{ operationId: 'op1', logs: ['old'], providerId: 'old-p' }],
+      },
     ];
 
     const response = await get('/info');

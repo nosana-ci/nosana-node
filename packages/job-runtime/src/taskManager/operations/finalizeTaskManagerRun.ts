@@ -1,7 +1,9 @@
 import type { Flow, Operation, OperationType } from '@nosana/kit';
 
+import { outlivesRevision } from '../helpers/outlivesRevision.js';
 import type TaskManager from '../TaskManager.js';
 import { Statuses, StopReasons } from '../TaskManager.js';
+import { resolveStopReason } from './overtakeUpdateStop.js';
 
 /**
  * Records the outcome of a finished TaskManager run. A stop for a mid-job
@@ -9,7 +11,8 @@ import { Statuses, StopReasons } from '../TaskManager.js';
  * streams stay open and crash-recovery does not treat the job as ended.
  */
 export function finalizeTaskManagerState(this: TaskManager): void {
-  if (this.mainAbortController.signal.reason === StopReasons.UPDATE) {
+  const reason = resolveStopReason.call(this, this.mainAbortController.signal.reason);
+  if (reason === StopReasons.UPDATE) {
     this.status = 'updating';
     this.repository.updateflowState(this.job, {
       status: this.status,
@@ -53,11 +56,12 @@ export async function cleanupTaskManagerOperations(
   flow: Flow,
 ): Promise<void> {
   const updating =
-    this.mainAbortController.signal.reason === StopReasons.UPDATE;
+    resolveStopReason.call(this, this.mainAbortController.signal.reason) ===
+    StopReasons.UPDATE;
   const closingOperationPromises: Promise<void>[] = [];
 
   for (const op of this.opMap.values() as Iterable<Operation<OperationType>>) {
-    if (updating && op.type === 'container/create-volume') continue;
+    if (updating && outlivesRevision(op)) continue;
     closingOperationPromises.push(
       this.provider.stopTaskManagerOperation(flow, op),
     );

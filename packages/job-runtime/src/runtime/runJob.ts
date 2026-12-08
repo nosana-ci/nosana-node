@@ -54,12 +54,12 @@ import { createInitialFlow } from '../taskManager/helpers/createInitialFlow.js';
 import { configureJobRuntime } from '../taskManager/runtimeConfig.js';
 import TaskManager, { StopReasons, type StopReason } from '../taskManager/TaskManager.js';
 import { TaskManagerRegistry } from '../taskManager/TaskManagerRegistry.js';
-import { cleanupJobDefinitions } from './deferredCleanup.js';
-import { JobRevisionRunner, resolveStoredEnvelope } from './JobRevisionRunner.js';
+import { checkJobDefinition } from './checkJobDefinition.js';
+import { cleanupJobResources } from './cleanupJobResources.js';
+import { JobRevisionRunner } from './JobRevisionRunner.js';
 import { retrieveJobDefinitionWithRetry } from './retrieveJobDefinition.js';
 import { RuntimeLog } from './RuntimeLog.js';
 import { LogStream, StateStream } from './streams.js';
-import { checkJobDefinition } from './validateDefinition.js';
 import { abortable, retry } from '../utils/abort.js';
 import { readJson } from '../utils/files.js';
 
@@ -211,7 +211,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let stopReason: StopReason | undefined;
   let result: JobRuntimeResult | undefined;
   let serviceReady = false;
-  const revisions = new JobRevisionRunner(job, store, provider, stopping.signal, config.teeRuntime);
+  const revisions = new JobRevisionRunner(job, store, provider, sshAccess, stopping.signal);
 
   // Who the job is for, and its onchain IPFS definition: that, not the one
   // send logistics resolve, carries the receive logistics.
@@ -317,11 +317,11 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       let definition: JobDefinition | undefined;
 
       if (existing && existing.state.status !== 'waiting-for-job-definition') {
-        envelope = resolved.onchain && resolveStoredEnvelope(store, job, existing.jobDefinition);
+        envelope = resolved.onchain && store.getEnvelope(job);
         // Over before this sidecar restarted: only its result is left.
         if (existing.state.endTime) return;
         // A sidecar restarted mid-job takes the job up from its records.
-        definition = existing.jobDefinition;
+        definition = await revisions.resumeDefinition(project);
       } else {
         if (resolved.onchain) {
           envelope = await resolveEnvelope(resolved.onchain);
@@ -348,12 +348,12 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   /** What is left once the job is over: its result, for the node. */
   async function finish(): Promise<void> {
     endExpiryBackstop();
-    await cleanupJobDefinitions(orchestration, job, store.getJobDefinitions(job));
+    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the
     // poster's result is delivered all the same.
-    let resultState: FlowState = store.getFlowState(job);
+    let resultState: FlowState = store.getReportedFlowState(job);
     if (envelope?.logistics?.receive?.type) {
       resultState = await deliverResult(envelope, resultState);
     }

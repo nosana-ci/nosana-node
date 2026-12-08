@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import type { JobDefinition } from '@nosana/kit';
 
-import { checkJobDefinition } from '../../runtime/validateDefinition.js';
+import { checkJobDefinition } from '../../runtime/checkJobDefinition.js';
 import { JobRuntimeDeps, JobRuntimeRequest } from '../types.js';
 
 export class JobDefinitionUpdateError extends Error {

@@ -1,5 +1,5 @@
 import type { Container } from 'dockerode';
-import type { Flow } from '@nosana/kit';
+import type { Flow, JobDefinition } from '@nosana/kit';
 import type { FlowStore } from '../store/FlowStore.js';
 import {
   getSshKeyIdentity,
@@ -8,6 +8,7 @@ import {
   MAX_SSH_PUBLIC_KEYS,
   MAX_SSH_PUBLIC_KEYS_BYTES,
 } from '@nosana/ssh';
+import { carrySshKeysToRevision } from './carrySshKeysToRevision.js';
 import {
   extractSshPublicKeys,
   generateSshHostKey,
@@ -122,6 +123,28 @@ export class SshAccessManager {
 
   async list(jobId: string): Promise<SshKeyGrant[]> {
     return this.read(jobId);
+  }
+
+  /**
+   * The keys the job keeps once `nextDefinition` replaces its current one: its
+   * effective keys, changed only by the keys the update adds to or drops from
+   * the definition.
+   */
+  keysForRevision(jobId: string, nextDefinition: JobDefinition): SshKeyGrant[] {
+    const flow = this.repository.getFlow(jobId);
+    return carrySshKeysToRevision(
+      this.effective(flow),
+      extractSshPublicKeys(flow.jobDefinition),
+      extractSshPublicKeys(nextDefinition),
+    );
+  }
+
+  /**
+   * Refuses, with a 400, an update whose definition keys and the keys granted
+   * mid-job would together exceed the job's key limits.
+   */
+  checkRevisionKeys(jobId: string, nextDefinition: JobDefinition): void {
+    checkLimits(this.keysForRevision(jobId, nextDefinition));
   }
 
   private update(

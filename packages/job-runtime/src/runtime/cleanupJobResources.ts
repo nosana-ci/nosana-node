@@ -6,7 +6,7 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
  * private Docker images referenced across all revisions of a job once it ends.
  * Best-effort so one missing resource never blocks cleanup of the rest.
  */
-export async function cleanupJobDefinitions(
+export async function cleanupJobResources(
   orchestration: Pick<
     ContainerOrchestrationInterface,
     'hasVolume' | 'deleteVolume' | 'deleteImage'
@@ -21,7 +21,7 @@ export async function cleanupJobDefinitions(
     for (const op of definition.ops) {
       if (op.type === 'container/create-volume') {
         const name = (op.args as OperationArgsMap['container/create-volume'])
-          ?.name;
+          .name;
         if (name) volumes.add(`${jobId}-${name}`);
       } else if (op.type === 'container/run') {
         const args = op.args as OperationArgsMap['container/run'];

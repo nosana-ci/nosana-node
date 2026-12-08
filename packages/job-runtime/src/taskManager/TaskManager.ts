@@ -18,6 +18,7 @@ import { createOperationMap } from './executions/createOperationMap.js';
 import { createExecutionPlan } from './executions/createExecutionPlan.js';
 import { validateExecutionPlan } from './executions/validateExecutionPlan.js';
 import { stopAllTaskManagerOperations } from './operations/stopAllTaskManagerOperations.js';
+import { overtakeUpdateStop, resolveStopReason, stopLockKey } from './operations/overtakeUpdateStop.js';
 import {
   cleanupTaskManagerOperations,
   finalizeTaskManagerState,
@@ -662,10 +663,9 @@ export default class TaskManager {
    *   by the `start()` method’s final logic.
    */
   public async stop(reason: StopReason): Promise<void> {
-    const lockKey = `stop:${this.job}`;
+    const lockKey = stopLockKey(this.job);
 
-    // Ensure stop logic runs only once per job
-    if (this.lockedOperations.has(lockKey)) return;
+    if (this.lockedOperations.has(lockKey)) return overtakeUpdateStop.call(this, reason);
 
     this.lockedOperations.set(lockKey, reason);
 
@@ -764,7 +764,7 @@ export default class TaskManager {
       [StopReasons.UNKNOWN]: { ops: Statuses.FAILED, flow: Statuses.FAILED },
     };
 
-    const stop = map[reason];
+    const stop = map[resolveStopReason.call(this, reason)];
 
     // A reason outside the known stops, undefined included, reads as unknown.
     // Reported, since it means the caller lost the reason and the flow is about
