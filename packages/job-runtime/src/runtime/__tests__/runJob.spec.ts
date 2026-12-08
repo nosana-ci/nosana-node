@@ -522,6 +522,70 @@ describe('runJob', () => {
     expect(last()).toMatchObject({ phase: 'success' });
   });
 
+  it('accepts PUT /job-definition to start an api-listen reservation and update it mid-job', async () => {
+    h.ipfs.retrieve.mockResolvedValue(
+      definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),
+    );
+
+    const seenImages: string[] = [];
+    let call = 0;
+    h.run.mockImplementation(
+      async (_flow: Flow, op: any, controller: AbortController, emitter: EventEmitter) => {
+        call++;
+        seenImages.push(op.args.image);
+        emitter.emit('start');
+        if (call === 1 && !controller.signal.aborted) {
+          await new Promise<void>((resolve) =>
+            controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+          );
+        }
+        emitter.emit('exit', { exitCode: 0 });
+        emitter.emit('end');
+      },
+    );
+
+    const { done } = await start();
+    await vi.waitFor(() =>
+      expect(statuses.at(-1)?.status).toBe('waiting-for-job-definition'),
+    );
+
+    const putDef = (body: unknown) =>
+      fetch(`${origin()}/job-definition`, {
+        method: 'PUT',
+        headers: { authorization: 'owner', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Invalid PUT while waiting returns 400 and keeps waiting.
+    expect((await putDef({ version: '0.1', ops: 'bad' })).status).toBe(400);
+    expect(last()).toMatchObject({ status: 'waiting-for-job-definition', running: true });
+
+    // Valid PUT delivers the initial definition and starts revision 1.
+    const firstDef = definition({
+      ops: [{ type: 'container/run', id: 'v1', args: { image: 'alpine:1' } }],
+    });
+    expect((await putDef(firstDef)).status).toBe(202);
+    await vi.waitFor(() => expect(seenImages).toEqual(['alpine:1']));
+
+    // A second PUT mid-job replaces revision 1 with revision 2.
+    const secondDef = definition({
+      ops: [{ type: 'container/run', id: 'v2', args: { image: 'alpine:2' } }],
+    });
+    expect((await putDef(secondDef)).status).toBe(202);
+
+    await done;
+
+    expect(seenImages).toEqual(['alpine:1', 'alpine:2']);
+    expect(last()).toMatchObject({ phase: 'success' });
+    const pinned = h.ipfs.pin.mock.calls[0][0] as {
+      opStates: Array<{ operationId: string }>;
+      revisions?: Array<{ opStates: Array<{ operationId: string }> }>;
+    };
+    expect(pinned.revisions).toHaveLength(1);
+    expect(pinned.revisions?.[0].opStates[0].operationId).toBe('v1');
+    expect(pinned.opStates[0].operationId).toBe('v2');
+  });
+
   it('ends a waiting api-listen reservation cleanly on POST /stop', async () => {
     h.ipfs.retrieve.mockResolvedValue(
       definition({ logistics: { send: { type: 'api-listen', args: {} } } } as any),

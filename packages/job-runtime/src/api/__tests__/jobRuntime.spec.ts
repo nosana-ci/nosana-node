@@ -252,6 +252,25 @@ describe('job API mounted at /job/:jobId', () => {
     );
   });
 
+  it('accepts PUT /job-definition while waiting-for-job-definition and relays it as an event', async () => {
+    flow.state.status = 'waiting-for-job-definition';
+    const emitted: any[] = [];
+    const definition = { version: '0.1', type: 'container', ops: [] };
+
+    // Without an api-listen listener waiting, PUT rejects with 409.
+    const noListener = await put('/job-definition', definition);
+    expect(noListener.status).toBe(409);
+    expect(made.updateJobDefinition).not.toHaveBeenCalled();
+
+    made.events.on('job-definition', (data) => emitted.push(data));
+    const response = await put('/job-definition', definition);
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ message: 'Job definition received' });
+    expect(emitted).toEqual([{ id: JOB, jobDefinition: definition }]);
+    expect(made.updateJobDefinition).not.toHaveBeenCalled();
+  });
+
   it('accepts PUT /job-definition and delegates to updateJobDefinition', async () => {
     const nextDef = { version: '0.1', type: 'container', ops: [] };
     const response = await put('/job-definition', nextDef);

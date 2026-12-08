@@ -45,9 +45,10 @@ Relevant code:
 2. The sidecar serves the job API and publishes it with its own frpc, then
    resolves the job onchain with a read-only client (`job.project`, `job.node`,
    `job.ipfsJob`), fetches the definition from IPFS and applies its send
-   logistics: `api-listen` waits for the poster's `POST /job-definition` on the
-   sidecar's API, `api` fetches it with a header the node signed for the job
-   address. It validates the definition, the node's TEE runtime included.
+   logistics: `api-listen` waits for the poster's `PUT` (or `POST`)
+   `/job-definition` on the sidecar's API, `api` fetches it with a header the
+   node signed for the job address. It validates the definition, the node's TEE
+   runtime included.
 3. It runs the operations. It pulls their images and downloads their remote
    resources itself, into the cache every job on the host shares, on its copy
    of the node's records: a private image another project owns is pulled
@@ -237,10 +238,12 @@ engine routes (`/info`, `/ops`, `/group/...`, `/results`, `/job-definition`,
   an exposed port's startup health check passed.
 - The job's SSH keys live in the sidecar's records and reach its operations'
   SSH sidecars from there.
-- `PUT /job-definition` replaces a running job's definition mid-job on the job
-  API (never routed through a node-side bridge, so confidential VMs keep the
-  definition off the host). The new definition is validated before active
-  containers are stopped; remote resource volumes, job volumes, and private
+- `PUT /job-definition` sets the job's definition on the job API — both
+  delivering the initial definition while waiting in `api-listen` mode and
+  replacing a running job's definition mid-job (never routed through a
+  node-side bridge, so confidential VMs keep the definition off the host). The
+  new definition is validated before active containers are stopped; remote
+  resource volumes, job volumes, and private
   images stay in place for reuse until the job finishes; existing SSH keys
   remain unchanged; replaced revisions' `opStates` are stored under
   `FlowState.revisions` in chronological order while `FlowState.opStates` holds
