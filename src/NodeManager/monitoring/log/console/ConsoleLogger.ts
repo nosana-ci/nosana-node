@@ -6,6 +6,15 @@ import { log, LogObserver, NodeLogEntry } from '../NodeLog.js';
 import { VM_SETUP_NODE_LOG_METHOD } from '../vmSetupLog.js';
 import { convertFromBytes } from '../../../utils/convertFromBytes.js';
 import { formatTime } from '@nosana/common';
+import type { StopAfterJob } from '../../../node/Node.js';
+
+const STOP_AFTER_JOB_PLATES: Record<StopAfterJob, string> = {
+  off: chalk.dim('[s] reject extensions & shut down'),
+  confirming: chalk.yellow.bold("Reject extensions & shut down after this job? Can't be undone [y/N]"),
+  rejecting: chalk.yellow('Rejecting extensions...'),
+  armed: chalk.red.bold('Extensions rejected · shutting down after this job'),
+  failed: `${chalk.red('Rejecting extensions failed')} ${chalk.dim('[s] retry')}`,
+};
 
 export const consoleLogging = (() => {
   let instance: ConsoleLogger | null = null;
@@ -31,7 +40,7 @@ export class ConsoleLogger implements LogObserver {
   private taskManagerLabel: string = '  RUNNING JOB  ';
   private taskManagerStartMethod: string = 'TaskManager.start';
   private benchmarkProgress: { completed: number; total: number } = { completed: 0, total: 0 };
-  private shutdownAfterJob = false;
+  private stopAfterJob: StopAfterJob = 'off';
   /** A job VM is being set up inside the task window: its bar says so until the ops run. */
   private settingUpVm = false;
   private renderTaskManagerBar: (() => string) | undefined;
@@ -67,10 +76,10 @@ export class ConsoleLogger implements LogObserver {
   public update(log: NodeLogEntry, isNode: boolean = true) {
     const renderBase = `${chalk.bgGreenBright.black.bold(this.taskManagerLabel)} ${chalk.reset('')}`;
 
-    // Handled first so a toggle is never swallowed by the job's quiet window.
-    // The running-job line carries the command plate, so a flip re-renders it.
-    if (log.method === 'BasicNode.toggleShutdownAfterJob') {
-      this.shutdownAfterJob = !!log.payload?.enabled;
+    // Handled first so a change is never swallowed by the job's quiet window.
+    // The running-job line carries the command plate, so a change re-renders it.
+    if (log.method === 'BasicNode.stopAfterJob') {
+      this.stopAfterJob = log.payload?.state;
       if (this.taskManagerActive && this.renderTaskManagerBar) {
         this.spinner.text = this.renderTaskManagerBar();
       }
@@ -149,9 +158,7 @@ export class ConsoleLogger implements LogObserver {
         const isBenchmark = log.method === 'BenchmarkTaskManager.start';
         if (isBenchmark) this.benchmarkProgress = { completed: 0, total: 0 };
         // Command plate: what pressing the key does next, which also reads as the mode.
-        const modePlate = () => this.shutdownAfterJob
-          ? `${chalk.red('[s]')} ${chalk.red.bold('cancel')} ${chalk.red('shutdown after job')}`
-          : chalk.dim('[s] shutdown after job');
+        const modePlate = () => STOP_AFTER_JOB_PLATES[this.stopAfterJob];
         const setupPlate = `${chalk.bgYellow.black.bold('  Setting up VM  ')} ${chalk.reset('')}`;
         const renderBar = (duration = 0) => this.settingUpVm
           ? `${activeRenderBase} ${setupPlate}`

@@ -178,18 +178,21 @@ class NodeLog {
       this.handleExit(data);
     }
 
-    if (
-      data.class === 'BasicNode' &&
-      data.method === 'toggleShutdownAfterJob' &&
-      data.type === 'return'
-    ) {
+    // The stop after job, as the operator's keys and its send leave it, and
+    // as each claimed job starts it: armed if a restart left it confirmed.
+    const stopAfterJob =
+      data.type !== 'return' ? undefined
+      : data.class === 'BasicNode' && (data.method === 'stopAfterJobKey' || data.method === 'rejectExtensions') ? data.result
+      : data.class === 'JobHandler' && data.method === 'claim' ? (data.result?.extensionRejected ? 'armed' : 'off')
+      : undefined;
+    if (stopAfterJob) {
       this.addLog({
-        method: `${data.class}.${data.method}`,
+        method: 'BasicNode.stopAfterJob',
         job: this.job,
         log: '',
         timestamp: Date.now(),
         type: 'update',
-        payload: { enabled: data.result },
+        payload: { state: stopAfterJob },
       });
     }
 

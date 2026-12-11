@@ -83,14 +83,16 @@ Options:
   -h, --help                display help for command
 ```
 
-### Shutting down after the current job
+### Rejecting extensions and shutting down after the current job
 
 Jobs can follow each other back to back, which leaves no clean moment to take
-the machine down. While a job is running, press `s` in the node's terminal to
-toggle between the auto market loop (default) and shutting the node down once
-that job finishes. The running-job status line shows what pressing the key does
-next: `[s] shutdown after job`, or `[s] cancel shutdown after job` once armed.
-The key is ignored outside a job (setup, benchmarks, queueing) and needs an
+the machine down. While a job is running, press `s` in the node's terminal
+(the status line shows `[s] reject extensions & shut down`) and confirm with
+`y`; any other key cancels. The node then rejects further extensions of the job
+onchain, so the client can't keep it running, and shuts down once the job
+finishes. This can't be undone, and it holds across a restart of the node. If
+the rejection fails to send, the status line says so and `s` tries again. The
+key is ignored outside a job (setup, benchmarks, queueing) and needs an
 interactive terminal (for example `docker run -it`).
 
 ## Documentation

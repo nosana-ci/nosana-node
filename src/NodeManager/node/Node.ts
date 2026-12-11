@@ -1,4 +1,4 @@
-import type { Market, NosanaClient } from '@nosana/kit';
+import type { Address, Market, NosanaClient } from '@nosana/kit';
 
 import { getKit, nodeAddress } from '../sdk/index.js';
 import { MarketHandler } from './market/marketHandler.js';
@@ -32,6 +32,16 @@ import { reportError } from '../monitoring/reportError.js';
 import { updateWatcher } from '../../version/updateWatcher.js';
 import { StopReason, StopReasons } from '@nosana/job-runtime/host';
 
+/**
+ * The operator's stop after the running job: `s` asks, `y` confirms and any
+ * other key declines. Confirmed, the job's extensions are rejected onchain, so
+ * the client can't keep it running and the stop can't be undone.
+ */
+export type StopAfterJob = 'off' | 'confirming' | 'rejecting' | 'armed' | 'failed';
+
+const REJECT_ATTEMPTS = 3;
+const REJECT_RETRY_MS = 5_000;
+
 /** How often, and how far apart, the run is read before startup gives up. */
 const LIVE_JOB_READ_ATTEMPTS = 3;
 const LIVE_JOB_RETRY_MS = 5_000;
@@ -53,7 +63,10 @@ export class BasicNode {
   private environment: JobRuntimeEnvironment;
   private containerOrchestration: ContainerOrchestrationInterface;
   private exiting = false;
-  private shutdownAfterJob = false;
+  private stopAfterJob: StopAfterJob = 'off';
+  private rejection: Promise<StopAfterJob> | undefined;
+  /** The job this cycle claimed, whose extensions a stop rejects. */
+  private claimedJob: Address | undefined;
   /** Set by `run()` while a real job executes; the benchmark never sets it. */
   private jobRunning = false;
 
@@ -318,6 +331,13 @@ export class BasicNode {
         this.jobHandler.register(jobAddress, run, job);
 
         /**
+         * A stop confirmed before a restart is kept onchain: the job's
+         * extensions are rejected, so the node still stops after it.
+         */
+        this.claimedJob = jobAddress;
+        this.stopAfterJob = job.extensionRejected ? 'armed' : 'off';
+
+        /**
          * Check if the job is expired. If it is, quit the job;
          * otherwise, continue to start.
          */
@@ -510,17 +530,50 @@ export class BasicNode {
     this.exiting = true;
   }
 
-  /**
-   * Flip whether the node leaves the market loop once the current job
-   * finishes, instead of re-queueing for the next one.
-   */
-  public toggleShutdownAfterJob(): boolean {
-    this.shutdownAfterJob = !this.shutdownAfterJob;
-    return this.shutdownAfterJob;
+  /** The operator's key while a job runs: see StopAfterJob. Once confirmed, no key changes it. */
+  public stopAfterJobKey(key: string): StopAfterJob {
+    if (this.stopAfterJob === 'confirming') {
+      this.stopAfterJob = key.toLowerCase() === 'y' ? 'rejecting' : 'off';
+    } else if (key === 's' && (this.stopAfterJob === 'off' || this.stopAfterJob === 'failed')) {
+      this.stopAfterJob = 'confirming';
+    }
+    return this.stopAfterJob;
   }
 
-  public shouldShutdownAfterJob(): boolean {
-    return this.shutdownAfterJob;
+  /** Sends the confirmed rejection, once however often it is called: `armed` once it holds. */
+  public rejectExtensions(): Promise<StopAfterJob> {
+    if (this.stopAfterJob === 'rejecting') this.rejection ??= this.sendRejection();
+    return this.rejection ?? Promise.resolve(this.stopAfterJob);
+  }
+
+  public async shouldShutdownAfterJob(): Promise<boolean> {
+    await this.rejection;
+    return this.stopAfterJob === 'armed';
+  }
+
+  private async sendRejection(): Promise<StopAfterJob> {
+    const job = this.claimedJob!;
+    for (let attempt = 1; this.stopAfterJob === 'rejecting'; attempt++) {
+      try {
+        await this.kit.solana.buildSignAndSend(await this.kit.jobs.rejectExtension({ job }));
+        this.stopAfterJob = 'armed';
+      } catch {
+        // A send can land and still fail to confirm: the job account says.
+        if (await this.extensionRejected(job)) this.stopAfterJob = 'armed';
+        else if (attempt === REJECT_ATTEMPTS) this.stopAfterJob = 'failed';
+        else await new Promise((resolve) => setTimeout(resolve, REJECT_RETRY_MS));
+      }
+    }
+    this.rejection = undefined;
+    return this.stopAfterJob;
+  }
+
+  private async extensionRejected(job: Address): Promise<boolean> {
+    try {
+      return (await this.kit.jobs.get(job, false)).extensionRejected;
+    } catch {
+      return false;
+    }
   }
 
   public isRunningJob(): boolean {
