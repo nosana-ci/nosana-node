@@ -46,7 +46,7 @@ function makeNode(liveJob: string | undefined) {
     queue: vi.fn(async () => {}),
     monitorMarket: vi.fn(() => new Promise(() => {})),
     run: vi.fn(async () => {}),
-    shouldShutdownAfterJob: () => false,
+    shouldShutdownAfterJob: async () => false,
   };
 }
 

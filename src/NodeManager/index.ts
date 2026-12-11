@@ -255,10 +255,10 @@ export default class NodeManager {
     await Promise.race([this.node.monitorMarket(), this.node.run()]);
 
     /**
-     * The operator asked (with the `s` key) for a clean stop once this job
+     * The operator confirmed (with the `s` key) a clean stop once this job
      * was done, rather than another cycle.
      */
-    if (this.node.shouldShutdownAfterJob()) {
+    if (await this.node.shouldShutdownAfterJob()) {
       await this.shutdown();
     }
 
@@ -380,16 +380,16 @@ export default class NodeManager {
   }
 
   /**
-   * Operator keys. `s` toggles shutting down after the current job, and only
-   * counts while a real job executes (the running-job line is on screen);
-   * setup, benchmarks, queueing and the result upload ignore it. Listening
-   * starts per job cycle in `start()`, see there.
+   * Operator keys. `s` asks to stop after the current job and `y` confirms
+   * it (see StopAfterJob). They only count while a real job executes (the
+   * running-job line is on screen); setup, benchmarks, queueing and the
+   * result upload ignore them. Listening starts per job cycle in `start()`,
+   * see there.
    */
   private handleOperatorInput() {
     this.operatorInput.on('key', (key: string) => {
-      if (key === 's' && this.node.isRunningJob()) {
-        this.node.toggleShutdownAfterJob();
-      }
+      if (!this.node.isRunningJob()) return;
+      if (this.node.stopAfterJobKey(key) === 'rejecting') void this.node.rejectExtensions();
     });
   }
 
