@@ -7,34 +7,24 @@ import {
 import Dockerode from 'dockerode';
 import EventEmitter from 'events';
 
-/**
- * `restart_on_failure` and `max_restarts` are not in @nosana/types' HealthCheck
- * yet; widening the type here keeps the node building against a kit that
- * predates them.
- */
-export type RestartableHealthCheck = HealthCheck & {
-  restart_on_failure?: boolean;
-  max_restarts?: number;
-};
-
-/**
- * `null` from a health check means no check ran at all, which is distinct from
- * a check that ran and failed — only the latter says anything about the service.
- */
-type PortHealth = { healthy: boolean; failedCheck?: RestartableHealthCheck };
+import {
+  ContinuousHealthCheck,
+  ContinuousProbe,
+  ProbeTiming,
+} from './ContinuousProbe.js';
 
 export class ExposedPortHealthCheck {
   private exposedPortMap: Map<string, ExposedPort> = new Map();
   private frpcContainer: Dockerode.Container;
   private containerName: string;
   private startupIntervalMs: number;
-  private continuousIntervalMs: number;
-  /**
-   * Tracks job previous state to show change in state of job mainly when going from failed to success.
-   */
-  private healthStatus: Map<string, boolean> = new Map();
+  /** What a continuous check that leaves its own settings out probes with. */
+  private continuousDefaults: ProbeTiming;
   private jobEmitter: EventEmitter;
-  private intervals: Map<string, NodeJS.Timeout> = new Map();
+  /** Startup probing per exposed port, until the port first passes. */
+  private startupIntervals: Map<string, NodeJS.Timeout> = new Map();
+  /** Continuous probing per exposed port, once it has passed startup. */
+  private probes: Map<string, ContinuousProbe[]> = new Map();
   /**
    * Restarts the container in place. Set only when an exposed port declares a
    * `restart_on_failure` check; without it a failure is reported and no more.
@@ -49,11 +39,12 @@ export class ExposedPortHealthCheck {
   // Every curl is bounded: an unbounded one holds the startup check open and
   // nothing waiting on the service ever starts. The startup budget is generous
   // because a health check can be a real request against a model that is still
-  // loading, and checks there never overlap. The continuous budget stays under
-  // the interval it runs on, where nothing serialises them.
+  // loading, and checks there never overlap. The default continuous budget
+  // stays under the default interval.
   private readonly connectTimeoutSeconds = 2;
   private readonly startupMaxTimeSeconds = 60;
   private readonly continuousMaxTimeSeconds = 20;
+  private readonly continuousFailureThreshold = 1;
 
   private flowId: string;
 
@@ -72,39 +63,15 @@ export class ExposedPortHealthCheck {
     this.containerName = containerName;
     this.restartContainer = restartContainer;
     this.startupIntervalMs = startupIntervalMs;
-    this.continuousIntervalMs = continuousIntervalMs;
+    this.continuousDefaults = {
+      intervalMs: continuousIntervalMs,
+      timeoutSeconds: this.continuousMaxTimeSeconds,
+      failureThreshold: this.continuousFailureThreshold,
+    };
   }
 
   addExposedPortsMap(exposedPortMap: Map<string, ExposedPort>) {
     this.exposedPortMap = exposedPortMap;
-    this.reportUnreachableRestartChecks();
-  }
-
-  /**
-   * A continuous pass only covers checks up to the first non-continuous one, so
-   * a liveness probe that isn't continuous, or that sits behind a startup-only
-   * check, never runs. Say so rather than let `restart_on_failure` look active
-   * while doing nothing.
-   */
-  private reportUnreachableRestartChecks() {
-    for (const [id, exposedPort] of this.exposedPortMap) {
-      const checks = (exposedPort.health_checks ??
-        []) as RestartableHealthCheck[];
-      const startupOnly = checks.findIndex((check) => !check.continuous);
-
-      checks.forEach((check, index) => {
-        if (!check.restart_on_failure) return;
-        if (check.continuous && (startupOnly === -1 || index < startupOnly)) {
-          return;
-        }
-
-        this.jobEmitter.emit(
-          'log',
-          `restart_on_failure on ${id} is never reached: a liveness check has to be continuous and declared before any check that is not`,
-          'info',
-        );
-      });
-    }
   }
 
   startServiceExposedUrlHealthCheck() {
@@ -114,22 +81,19 @@ export class ExposedPortHealthCheck {
   }
 
   private startStartupHealthCheck(id: string, exposedPort: ExposedPort) {
-    let startupCheckInterval: NodeJS.Timeout | null = null;
     let checkInFlight = false;
 
-    startupCheckInterval = setInterval(async () => {
+    const startupCheckInterval = setInterval(async () => {
       // Two checks in flight both report the service up.
       if (checkInFlight) return;
       checkInFlight = true;
 
-      const result = await this.checkPortHealth(exposedPort, true).finally(
-        () => {
-          checkInFlight = false;
-        },
-      );
+      const healthy = await this.checkStartup(exposedPort).finally(() => {
+        checkInFlight = false;
+      });
 
-      if (result == null) {
-        clearInterval(startupCheckInterval!);
+      if (healthy === null) {
+        this.stopStartupCheck(id);
         this.jobEmitter.emit('healthcheck:url:exposed', {
           id,
           flowId: this.flowId,
@@ -139,13 +103,8 @@ export class ExposedPortHealthCheck {
         return;
       }
 
-      if (result.healthy) {
-        clearInterval(startupCheckInterval!);
-
-        // Seed the tracked state, so the *first* continuous failure reads as a
-        // change. Left unset it defaults to unhealthy, and a service that goes
-        // down and stays down never reports a transition at all.
-        this.healthStatus.set(id, true);
+      if (healthy) {
+        this.stopStartupCheck(id);
 
         this.jobEmitter.emit('healthcheck:startup:success', {
           id,
@@ -159,41 +118,72 @@ export class ExposedPortHealthCheck {
       }
     }, this.startupIntervalMs);
 
-    // Store the interval so we can stop it later
-    this.intervals.set(id, startupCheckInterval);
+    this.startupIntervals.set(id, startupCheckInterval);
   }
 
+  private stopStartupCheck(id: string) {
+    clearInterval(this.startupIntervals.get(id));
+    this.startupIntervals.delete(id);
+  }
+
+  /**
+   * Every continuous check on the port probes on its own settings, whatever its
+   * place in the list. The port is offline while any of them counts the service
+   * as down.
+   */
   private startContinuousHealthCheck(id: string, exposedPort: ExposedPort) {
-    let continuousCheckInterval = setInterval(async () => {
-      const result = await this.checkPortHealth(exposedPort, false);
+    const checks = (exposedPort.health_checks ?? []).filter(
+      (check): check is ContinuousHealthCheck => check.continuous,
+    );
 
-      if (result === null) {
-        clearInterval(continuousCheckInterval!);
-        return; // Skip logging or emitting events if no check was done.
+    const probes = checks.map((check) => {
+      const probe: ContinuousProbe = new ContinuousProbe(
+        check,
+        this.continuousDefaults,
+        (probed, timeoutSeconds) =>
+          this.runCheck(exposedPort, probed, timeoutSeconds),
+        (down) => this.reportProbeChange(id, exposedPort, probe, down),
+      );
+      return probe;
+    });
+
+    this.probes.set(id, probes);
+    probes.forEach((probe) => probe.start());
+  }
+
+  private reportProbeChange(
+    id: string,
+    exposedPort: ExposedPort,
+    probe: ContinuousProbe,
+    down: boolean,
+  ) {
+    const probesDown = (this.probes.get(id) ?? []).filter(
+      (portProbe) => portProbe.isDown,
+    ).length;
+    const payload = {
+      id,
+      flowId: this.flowId,
+      port: exposedPort.port,
+      service: exposedPort.type,
+    };
+
+    if (!down) {
+      if (probesDown === 0) {
+        this.jobEmitter.emit('healthcheck:continuous:recovered', payload);
       }
+      return;
+    }
 
-      const previousState = this.healthStatus.get(id) || false;
+    // Only the first check to go down takes the port offline.
+    if (probesDown === 1) {
+      this.jobEmitter.emit('healthcheck:continuous:failure', payload);
+    }
 
-      if (result.healthy !== previousState) {
-        this.healthStatus.set(id, result.healthy);
-        if (!result.healthy) {
-          this.jobEmitter.emit('healthcheck:continuous:failure', {
-            id,
-            flowId: this.flowId,
-            port: exposedPort.port,
-            service: exposedPort.type,
-          });
-        }
-      }
-
-      // A continuous check only ever runs once the service has passed startup,
-      // so reaching here unhealthy is the liveness case: it worked, then stopped.
-      if (!result.healthy && result.failedCheck?.restart_on_failure) {
-        await this.restartUnhealthyContainer(id, result.failedCheck);
-      }
-    }, this.continuousIntervalMs);
-
-    this.intervals.set(id, continuousCheckInterval);
+    // A continuous check only ever runs once the service has passed startup,
+    // so reaching here down is the liveness case: it worked, then stopped.
+    if (probe.check.restart_on_failure) {
+      void this.restartUnhealthyContainer(id, probe.check);
+    }
   }
 
   /**
@@ -205,14 +195,14 @@ export class ExposedPortHealthCheck {
    */
   private async restartUnhealthyContainer(
     id: string,
-    failedCheck: RestartableHealthCheck,
+    failedCheck: ContinuousHealthCheck,
   ) {
     if (!this.restartContainer || this.restartInFlight || this.stopped) return;
 
     const maxRestarts = failedCheck.max_restarts;
     if (maxRestarts !== undefined && this.restartCount >= maxRestarts) {
       // The probe keeps running on its interval; say this once rather than
-      // every time it comes back unhealthy.
+      // every time it goes down again.
       if (!this.restartLimitLogged) {
         this.restartLimitLogged = true;
         this.jobEmitter.emit(
@@ -229,9 +219,7 @@ export class ExposedPortHealthCheck {
 
     // Every port on this container is about to fail for the same reason, so
     // drop all the probes rather than let them race the restart.
-    this.intervals.forEach((interval) => clearInterval(interval));
-    this.intervals.clear();
-    this.healthStatus.clear();
+    this.stopProbing();
 
     this.jobEmitter.emit(
       'log',
@@ -260,62 +248,57 @@ export class ExposedPortHealthCheck {
     this.startServiceExposedUrlHealthCheck();
   }
 
-  public stopHealthCheckForId(id: string) {
-    if (this.intervals.has(id)) {
-      clearInterval(this.intervals.get(id)!);
-      this.intervals.delete(id);
-      this.healthStatus.delete(id);
-      this.exposedPortMap.delete(id);
-    }
-  }
-
   public stopAllHealthChecks() {
     this.stopped = true;
-    this.intervals.forEach((interval, id) => {
-      clearInterval(interval);
-    });
-    this.intervals.clear();
-    this.healthStatus.clear();
+    this.stopProbing();
     this.exposedPortMap.clear();
   }
 
-  private async checkPortHealth(
+  private stopProbing() {
+    this.startupIntervals.forEach((interval) => clearInterval(interval));
+    this.startupIntervals.clear();
+    this.probes.forEach((probes) => probes.forEach((probe) => probe.stop()));
+    this.probes.clear();
+  }
+
+  /**
+   * Runs every check on the port, continuous or not: the service is up once
+   * all of them pass. `null` means no check ran at all, which is distinct from
+   * a check that ran and failed — only the latter says anything about the
+   * service.
+   */
+  private async checkStartup(
     exposedPort: ExposedPort,
-    initialRun: boolean,
-  ): Promise<PortHealth | null> {
-    if (!exposedPort.health_checks || exposedPort.health_checks.length === 0) {
-      return null; // Return null to indicate no check was done.
+  ): Promise<boolean | null> {
+    const checks = exposedPort.health_checks ?? [];
+    if (checks.length === 0) return null;
+
+    for (const check of checks) {
+      const passed = await this.runCheck(
+        exposedPort,
+        check,
+        this.startupMaxTimeSeconds,
+      );
+      if (!passed) return false;
     }
+    return true;
+  }
 
-    const maxTimeSeconds = initialRun
-      ? this.startupMaxTimeSeconds
-      : this.continuousMaxTimeSeconds;
-
-    for (const healthCheck of exposedPort.health_checks as RestartableHealthCheck[]) {
-      if (!initialRun && !healthCheck.continuous) {
-        return null;
-      }
-      if (healthCheck.type === 'http' && typeof exposedPort.port === 'number') {
-        const success = await this.runHttpHealthCheck(
-          exposedPort.port,
-          healthCheck,
-          maxTimeSeconds,
-        );
-        if (!success) return { healthy: false, failedCheck: healthCheck };
-      } else if (
-        healthCheck.type === 'websocket' &&
-        typeof exposedPort.port === 'number'
-      ) {
-        const success = await this.runWebSocketHealthCheck(
-          exposedPort.port,
-          healthCheck,
-          maxTimeSeconds,
-        );
-        if (!success) return { healthy: false, failedCheck: healthCheck };
-      }
+  /** A port given as a range has no single address to probe, so it passes. */
+  private runCheck(
+    exposedPort: ExposedPort,
+    check: HealthCheck,
+    maxTimeSeconds: number,
+  ): Promise<boolean> {
+    if (typeof exposedPort.port !== 'number') return Promise.resolve(true);
+    if (check.type === 'http') {
+      return this.runHttpHealthCheck(exposedPort.port, check, maxTimeSeconds);
     }
-
-    return { healthy: true };
+    return this.runWebSocketHealthCheck(
+      exposedPort.port,
+      check,
+      maxTimeSeconds,
+    );
   }
 
   private async runHttpHealthCheck(

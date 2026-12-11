@@ -7,8 +7,10 @@ import type { OperationError } from '@nosana/common';
  * Provider satisfies it; the task manager never sees containers, images or
  * the chain behind it.
  */
-/** Payload of the `healthcheck:startup:success` event an operation's emitter
- * carries once an exposed port answers. */
+/** Payload of the health check events an operation's emitter carries for an
+ * exposed port: `healthcheck:startup:success` once it answers, then
+ * `healthcheck:continuous:failure` and `healthcheck:continuous:recovered` as
+ * its continuous checks count the service down and up again. */
 export type HealthcheckPayload = {
   id: string;
   flowId: string;

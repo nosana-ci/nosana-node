@@ -26,6 +26,7 @@ import { stanatizeArrays } from '../globalStore/stanatizeArrays.js';
 import type { HealthcheckPayload } from '../ports/index.js';
 import { enforceOperationTimeout } from './enforceOperationTimeout.js';
 import { recordMainAbortDiagnostics } from './recordMainAbortDiagnostics.js';
+import { trackEndpointHealth } from './trackEndpointHealth.js';
 
 /**
  * Executes a full lifecycle of a container-based operation using internal class state.
@@ -507,56 +508,7 @@ export async function runTaskManagerOperation(
     }
   });
 
-  emitter.on(
-    'healthcheck:continuous:failure',
-    (payload: HealthcheckPayload) => {
-      const port = payload?.port;
-      if (typeof port !== 'number' && typeof port !== 'string') return;
-
-      try {
-        const flow = this.repository.getFlow(this.job);
-        const secrets = flow?.state?.secrets as FlowSecrets | undefined;
-        let jobSecrets: JobExposeSecrets = {};
-        if (
-          secrets &&
-          typeof secrets[this.job] === 'object' &&
-          secrets[this.job] !== 'private' &&
-          secrets[this.job] !== 'public' &&
-          secrets[this.job]
-        ) {
-          jobSecrets = secrets[this.job] as JobExposeSecrets;
-        }
-
-        let updated = false;
-        const newJobSecrets: JobExposeSecrets = {};
-
-        for (const [exposeId, value] of Object.entries(jobSecrets)) {
-          const v = value as EndpointSecret;
-          if (
-            v &&
-            typeof v === 'object' &&
-            v.opID === op.id &&
-            String(v.port) === String(port)
-          ) {
-            newJobSecrets[exposeId] = { ...v, status: 'OFFLINE' };
-            updated = true;
-          } else {
-            newJobSecrets[exposeId] = v;
-          }
-        }
-
-        if (updated) {
-          this.repository.updateflowStateSecret(this.job, {
-            [this.job]: newJobSecrets,
-          });
-          emitter.emit('flow:secrets-updated', {
-            flowId: this.job,
-            opId: op.id,
-          });
-        }
-      } catch { }
-    },
-  );
+  trackEndpointHealth(emitter, this.repository, this.job, op.id);
 
   emitter.on('healthcheck:url:exposed', () => {
     emitter.emit('log', 'Operation Service URL exposed', 'info');
