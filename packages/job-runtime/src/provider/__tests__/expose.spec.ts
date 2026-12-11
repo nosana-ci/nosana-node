@@ -64,4 +64,75 @@ describe('expose', () => {
     expect(tcpProxy).not.toHaveProperty('deploymentLoadBalancerGroup');
     expect(httpProxy).toHaveProperty('deploymentDomain');
   });
+
+  describe('the health check frpc probes for the deployment endpoint', () => {
+    const get = (path: string, extra: object = {}) => ({
+      type: 'http',
+      path,
+      method: 'GET',
+      expected_status: 200,
+      continuous: false,
+      ...extra,
+    });
+
+    /** The proxy as the frpc image reads it: serialised, unset keys dropped. */
+    const deploymentProxy = (...health_checks: object[]) => {
+      const { proxies } = generateProxies(
+        serverAddr,
+        'flow',
+        op,
+        0,
+        [{ port: 8080, type: 'api', health_checks } as ExposedPort],
+        'flow-0',
+        op.id,
+        'deployment-hash',
+      );
+      return JSON.parse(JSON.stringify(proxies[0]));
+    };
+
+    it('takes the continuous check, with its settings, over a startup-only one before it', () => {
+      const proxy = deploymentProxy(
+        get('/startup'),
+        get('/readiness', {
+          continuous: true,
+          interval_seconds: 30,
+          timeout_seconds: 10,
+          failure_threshold: 4,
+        }),
+      );
+
+      expect(proxy).toMatchObject({
+        deploymentHealthCheckPath: '/readiness',
+        deploymentHealthCheckIntervalSeconds: 30,
+        deploymentHealthCheckTimeoutSeconds: 10,
+        deploymentHealthCheckMaxFailed: 4,
+      });
+    });
+
+    it('leaves settings a continuous check does not set to frpc', () => {
+      const proxy = deploymentProxy(get('/health', { continuous: true }));
+
+      expect(proxy.deploymentHealthCheckPath).toBe('/health');
+      expect(proxy).not.toHaveProperty('deploymentHealthCheckIntervalSeconds');
+      expect(proxy).not.toHaveProperty('deploymentHealthCheckTimeoutSeconds');
+      expect(proxy).not.toHaveProperty('deploymentHealthCheckMaxFailed');
+    });
+
+    it('falls back to a startup-only check, on frpc defaults, when no continuous one fits', () => {
+      const proxy = deploymentProxy(
+        get('/startup'),
+        get('/liveness', { continuous: true, method: 'POST' }),
+      );
+
+      expect(proxy.deploymentHealthCheckPath).toBe('/startup');
+      expect(proxy).not.toHaveProperty('deploymentHealthCheckMaxFailed');
+    });
+
+    it('gives frpc no check it cannot probe', () => {
+      const proxy = deploymentProxy(get('/created', { expected_status: 201 }));
+
+      expect(proxy).toHaveProperty('deploymentDomain');
+      expect(proxy).not.toHaveProperty('deploymentHealthCheckPath');
+    });
+  });
 });

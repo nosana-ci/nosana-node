@@ -1,10 +1,7 @@
 import { Response } from 'express';
 import type { FlowState, OpState } from '@nosana/kit';
 
-import {
-  reportFlowState,
-  type ReportedFlowState,
-} from '../../store/reportFlowState.js';
+import { reportFlowState } from '../../store/reportFlowState.js';
 import { createEventSource, EventSource } from '../eventsource.js';
 import { FlowReader, JobRuntimeRequest, TaskSource, TaskView } from '../types.js';
 
@@ -12,7 +9,7 @@ type TaskStatus = Record<string, string | null>;
 type RedactedFlowState = Omit<OpState, 'logs' | 'providerId'>;
 type RedactedFlowStateRevision = { opStates: RedactedFlowState[] };
 
-type RedactedFlowStateWithOpStates = Omit<FlowState, 'opStates'> & {
+type RedactedFlowStateWithOpStates = Omit<FlowState, 'opStates' | 'revisions'> & {
   opStates: RedactedFlowState[];
   revisions?: RedactedFlowStateRevision[];
 };
@@ -38,7 +35,7 @@ function redactOpState({
 }
 
 export function buildInfoObject(
-  flowState: ReportedFlowState,
+  flowState: FlowState,
   task: TaskView | undefined,
 ): JobInfoResponse {
   const { opStates, revisions, ...flowStateWithoutOpStates } = flowState;

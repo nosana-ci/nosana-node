@@ -32,10 +32,7 @@ import type {
   SshSidecarSeeder,
 } from './ports.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
-import {
-  ExposedPortHealthCheck,
-  RestartableHealthCheck,
-} from './ExposedPortHealthCheck.js';
+import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
 import { generateProxies, generateUrlSecretObject } from './expose.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
@@ -105,7 +102,7 @@ export class ContainerProvider implements OrchestrationProvider {
       // state manager has to know a stop may not be the op finishing.
       const restartsOnUnhealthy = ports.some((port) =>
         port.health_checks?.some(
-          (check) => (check as RestartableHealthCheck).restart_on_failure,
+          (check) => check.continuous && check.restart_on_failure,
         ),
       );
       const exposed = isOpExposed(op as Operation<'container/run'>);

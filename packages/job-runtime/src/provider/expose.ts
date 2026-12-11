@@ -6,6 +6,8 @@ import {
 } from '@nosana/kit';
 import { generateExposeId } from '@nosana/common';
 
+import type { ContinuousHealthCheck } from './ContinuousProbe.js';
+
 /**
  * A port exposed as raw TCP (`type: 'tcp'` in the job definition). It is
  * published as a tcpmux proxy behind the FRP server's HTTP CONNECT port, the
@@ -22,7 +24,6 @@ export function generateProxyConfig(
   exposedPort: ExposedPort,
   op: Operation<'container/run'>,
   generatedDeploymentId: string | undefined,
-  proxyHTTPHealthCheckPath: undefined | string,
 ): Object {
   return {
     name: `${generatedId}-${operationId}`,
@@ -37,11 +38,53 @@ export function generateProxyConfig(
     ...(generatedDeploymentId && {
       deploymentDomain: generatedDeploymentId + '.' + serverAddr,
       deploymentLoadBalancerGroup: `${generatedDeploymentId}-${exposedPort.port}`,
-      ...(exposedPort.health_checks && {
-        deploymentHealthCheckPath: proxyHTTPHealthCheckPath,
-      }),
+      ...gatewayHealthCheck(exposedPort),
     }),
   };
+}
+
+/** The health check fields of a proxy config, as the frpc image reads them. */
+type GatewayHealthCheck = {
+  deploymentHealthCheckPath: string;
+  deploymentHealthCheckIntervalSeconds?: number;
+  deploymentHealthCheckTimeoutSeconds?: number;
+  deploymentHealthCheckMaxFailed?: number;
+};
+
+/**
+ * The check frpc probes to decide whether the deployment's load balancer sends
+ * this replica traffic; a replica it leaves out for long is stopped and
+ * replaced. frpc can only probe a GET for a 2xx answer, so it takes a GET check
+ * expecting 200: the first continuous one, with its settings, since that is
+ * the check the job asked to keep watching. Without one it falls back to the
+ * first startup-only such check, on frpc's own settings, so the replica still
+ * joins the group only once it answers.
+ */
+function gatewayHealthCheck(
+  exposedPort: ExposedPort,
+): GatewayHealthCheck | undefined {
+  const candidates = (exposedPort.health_checks ?? []).filter(
+    (check): check is HttpHealthCheck =>
+      check.type === 'http' &&
+      check.method === 'GET' &&
+      check.expected_status === 200,
+  );
+
+  const continuous = candidates.find(
+    (check): check is HttpHealthCheck & ContinuousHealthCheck =>
+      check.continuous,
+  );
+  if (continuous) {
+    return {
+      deploymentHealthCheckPath: continuous.path,
+      deploymentHealthCheckIntervalSeconds: continuous.interval_seconds,
+      deploymentHealthCheckTimeoutSeconds: continuous.timeout_seconds,
+      deploymentHealthCheckMaxFailed: continuous.failure_threshold,
+    };
+  }
+
+  const startupOnly = candidates.at(0);
+  return startupOnly && { deploymentHealthCheckPath: startupOnly.path };
 }
 
 export const generateProxies = (
@@ -80,20 +123,6 @@ export const generateProxies = (
         )
       : undefined;
 
-    let proxyHTTPHealthCheckPath: string | undefined = undefined;
-
-    if (exposedPort.health_checks && exposedPort.health_checks.length > 0) {
-      const http_checks = exposedPort.health_checks.filter(
-        (healthCheck) =>
-          healthCheck.type === 'http' &&
-          healthCheck.method === 'GET' &&
-          healthCheck.expected_status === 200,
-      );
-      if (http_checks.length > 0) {
-        proxyHTTPHealthCheckPath = (http_checks[0] as HttpHealthCheck).path;
-      }
-    }
-
     proxies.push(
       generateProxyConfig(
         serverAddr,
@@ -103,7 +132,6 @@ export const generateProxies = (
         exposedPort,
         op,
         generatedDeploymentId,
-        proxyHTTPHealthCheckPath,
       ),
     );
 

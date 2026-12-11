@@ -7,7 +7,7 @@ import type {
 } from '@nosana/kit';
 
 import type { SshKeyGrant } from '../provider/sshSidecar.js';
-import { reportFlowState, type ReportedFlowState } from './reportFlowState.js';
+import { reportFlowState } from './reportFlowState.js';
 
 const MAX_LOGS = 24999;
 
@@ -136,7 +136,7 @@ export class FlowStore<D extends FlowStoreData = FlowStoreData> {
   }
 
   /** The flow's state as its result reports it; see {@link reportFlowState}. */
-  public getReportedFlowState(id: string): ReportedFlowState {
+  public getReportedFlowState(id: string): FlowState {
     return reportFlowState(this.db.data.flows[id]);
   }
 
