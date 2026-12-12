@@ -47,7 +47,11 @@ export function createJobRuntimeResources(
     records,
     options.snapshot.marketImages,
   );
-  const infraImages = [options.frpImage, options.resourceManagerImage];
+  const infraImages = [
+    ...(options.snapshot.protectedImages ?? []),
+    options.frpImage,
+    options.resourceManagerImage,
+  ];
   let volumeCache: VolumeCache;
 
   const protectedResources = () =>

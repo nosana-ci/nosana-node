@@ -1,6 +1,11 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { JobDefinition } from '@nosana/kit';
 import { describe, expect, it, vi } from 'vitest';
 import { OperationError } from '@nosana/common';
+
+import { createJobRuntimeResources } from '../createJobRuntimeResources.js';
 
 import {
   GIB,
@@ -492,5 +497,58 @@ describe('collectProtectedJobResources', () => {
     expect([...result.volumes].sort()).toEqual(
       ['active-vol-name', hfKey, `${hfKey}::proj-1`].sort(),
     );
+  });
+});
+
+describe('createJobRuntimeResources', () => {
+  it('protects snapshot.protectedImages (e.g. job-runtime) from mid-job reclamation', async () => {
+    const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-reclaim-test-'));
+    const deletedImages: string[] = [];
+    const orchestration = {
+      hasImage: vi.fn(async () => false),
+      pullImage: vi.fn(async () => undefined),
+      deleteImage: vi.fn(async (img: string) => {
+        deletedImages.push(img);
+      }),
+      deleteVolume: vi.fn(async () => undefined),
+      getConnection: vi.fn(() => undefined),
+    };
+
+    const { resources, stopReclaimTimer } = createJobRuntimeResources({
+      orchestration: orchestration as never,
+      snapshot: {
+        images: {
+          'nosana/job-runtime:test': {
+            lastUsed: new Date('2020-01-01T00:00:00Z'),
+            usage: 1,
+            required: false,
+          },
+          'stale-unused:1': {
+            lastUsed: new Date('2021-01-01T00:00:00Z'),
+            usage: 1,
+            required: false,
+          },
+        },
+        volumes: {},
+        marketImages: [],
+        marketVolumes: [],
+        minDiskSpaceGb: 1_000_000,
+        protectedImages: ['nosana/job-runtime:test'],
+      },
+      hostDir,
+      frpImage: 'frpc:1',
+      resourceManagerImage: 'resource-manager:1',
+      store: { updateOpStateError: vi.fn() },
+      getActiveDefinition: () => undefined,
+      getProject: () => undefined,
+    });
+
+    try {
+      await resources.pullImage('alpine:3.20');
+      expect(deletedImages).toEqual(['stale-unused:1']);
+    } finally {
+      stopReclaimTimer();
+      await fs.rm(hostDir, { recursive: true, force: true });
+    }
   });
 });

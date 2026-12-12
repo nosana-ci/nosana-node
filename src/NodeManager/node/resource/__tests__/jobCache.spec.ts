@@ -90,13 +90,19 @@ describe('the job cache handoff', () => {
     vi.useRealTimers();
   });
 
-  it('hands a job the node’s records and configured minDiskSpaceGb', () => {
+  it('hands a job the node’s records, configured minDiskSpaceGb, and protected infra images', () => {
+    const { jobRuntime, frp, resourceManager, minDiskSpace } = configs();
     expect(subject.manager.jobCacheSnapshot()).toEqual({
       images: subject.images,
       volumes: subject.volumes,
       marketImages: [],
       marketVolumes: [],
-      minDiskSpaceGb: configs().minDiskSpace,
+      minDiskSpaceGb: minDiskSpace,
+      protectedImages: [
+        jobRuntime.containerImage,
+        frp.containerImage,
+        resourceManager.containerImage,
+      ].filter(Boolean),
     });
   });
 

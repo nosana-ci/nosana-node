@@ -63,6 +63,8 @@ export interface ResourceCacheSnapshot {
   marketVolumes: string[];
   /** Target free disk space in GiB for automatic LRU reclamation; 0 disables proactive eviction. */
   minDiskSpaceGb?: number;
+  /** Node infrastructure images (e.g. job-runtime, frpc, resource-manager) that must never be evicted. */
+  protectedImages?: string[];
 }
 
 /**

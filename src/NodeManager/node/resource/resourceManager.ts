@@ -257,6 +257,7 @@ export class ResourceManager {
       marketImages: [...this.images.marketImages],
       marketVolumes: this.volumes.marketVolumeKeys,
       minDiskSpaceGb: this.minDiskSpaceGb,
+      protectedImages: this.infraProtectedImages(),
     };
   }
 
