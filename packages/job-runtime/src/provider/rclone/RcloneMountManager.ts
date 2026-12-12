@@ -8,7 +8,11 @@ import {
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
 
-import { waitForRcloneReady, waitForVfsFlush } from './rcloneRcClient.js';
+import {
+  waitForRcloneReady,
+  waitForVfsFlush,
+  type FlushProgress,
+} from './rcloneRcClient.js';
 import {
   buildRcloneEnv,
   buildRcloneMountCmd,
@@ -19,7 +23,9 @@ import {
 } from './rcloneVolumeSpec.js';
 
 const READY_TIMEOUT_MS = 30_000;
-const FLUSH_TIMEOUT_MS = 30_000;
+const FLUSH_STALL_TIMEOUT_MS = 60_000;
+const FLUSH_MAX_WAIT_MS = 30 * 60_000;
+const FLUSH_LOG_INTERVAL_MS = 5_000;
 const CONTAINER_MOUNT_ROOT = '/mnt/rclone';
 const CONTAINER_MOUNT_DATA = '/mnt/rclone/data';
 const CONTAINER_CACHE_DIR = '/cache';
@@ -185,6 +191,7 @@ export class RcloneMountManager {
         mountTarget: CONTAINER_MOUNT_DATA,
         cacheDir: CONTAINER_CACHE_DIR,
         cacheMaxSize: this.config.cacheMaxSize,
+        minFreeSpace: this.config.minFreeSpace,
         rcSocketPath: path.posix.join(CONTAINER_RC_DIR, RC_SOCKET_NAME),
       }),
       Env: buildRcloneEnv(spec),
@@ -244,14 +251,20 @@ export class RcloneMountManager {
   }
 
   private async teardownMount(mount: ActiveRcloneMount): Promise<void> {
-    const flushed = await waitForVfsFlush(mount.localRcSocket, {
-      timeoutMs: FLUSH_TIMEOUT_MS,
+    let lastLogAt = 0;
+    const result = await waitForVfsFlush(mount.localRcSocket, {
+      stallTimeoutMs: FLUSH_STALL_TIMEOUT_MS,
+      maxWaitMs: FLUSH_MAX_WAIT_MS,
+      onProgress: (progress) => {
+        const now = Date.now();
+        if (now - lastLogAt >= FLUSH_LOG_INTERVAL_MS) {
+          lastLogAt = now;
+          this.logFlushProgress(mount.containerName, progress);
+        }
+      },
     });
-    if (!flushed) {
-      console.warn(
-        `rclone mount ${mount.containerName} did not report empty upload queue before unmount`,
-      );
-    }
+    this.reportFlushOutcome(mount.containerName, result);
+
     await this.orchestration
       .stopAndDeleteContainer(mount.containerName)
       .catch(() => undefined);
@@ -261,6 +274,36 @@ export class RcloneMountManager {
     await fs
       .rm(mount.localBaseDir, { recursive: true, force: true })
       .catch(() => undefined);
+  }
+
+  private logFlushProgress(containerName: string, progress: FlushProgress): void {
+    const remaining = progress.uploadsInProgress + progress.uploadsQueued;
+    const mb = (progress.bytesTransferred / (1024 * 1024)).toFixed(1);
+    const speedMb = (progress.speedBytesPerSec / (1024 * 1024)).toFixed(1);
+    console.log(
+      `Flushing ${containerName}: ${remaining} upload(s) remaining (${mb} MiB transferred, ${speedMb} MiB/s)`,
+    );
+  }
+
+  private reportFlushOutcome(
+    containerName: string,
+    result: { flushed: boolean; reason: string; erroredFiles: number; outOfSpace: boolean },
+  ): void {
+    if (result.outOfSpace) {
+      console.warn(
+        `rclone mount ${containerName} reported VFS cache out of space while flushing`,
+      );
+    }
+    if (result.erroredFiles > 0) {
+      console.warn(
+        `rclone mount ${containerName} finished with ${result.erroredFiles} errored upload(s)`,
+      );
+    }
+    if (!result.flushed) {
+      console.warn(
+        `rclone mount ${containerName} did not finish flushing before unmount (${result.reason})`,
+      );
+    }
   }
 
   private async sweepOrphanedSidecars(): Promise<void> {

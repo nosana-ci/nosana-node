@@ -3,11 +3,19 @@ import type { JobDefinition, S3Auth } from '@nosana/kit';
 
 export const DEFAULT_RCLONE_IMAGE = 'rclone/rclone:1.68.2';
 export const DEFAULT_RCLONE_CACHE_MAX_SIZE = '10G';
+export const DEFAULT_RCLONE_MIN_FREE_SPACE = '5G';
+export const DEFAULT_S3_CHUNK_SIZE = '64M';
+export const DEFAULT_S3_UPLOAD_CONCURRENCY = '8';
+export const DEFAULT_VFS_READ_CHUNK_STREAMS = '4';
+export const DEFAULT_VFS_READ_AHEAD = '256M';
+export const SINGLE_WRITER_DIR_CACHE_TIME = '5m';
+export const SHARED_DIR_CACHE_TIME = '10s';
 export const RCLONE_MOUNT_SERVICE = 'rclone-mount';
 
 export type RcloneMountConfig = {
   image: string;
   cacheMaxSize: string;
+  minFreeSpace: string;
 };
 
 /** PoC top-level S3 cloud volume definition under `JobDefinition.volumes`. */
@@ -15,6 +23,8 @@ export type S3VolumeDefinition = {
   type: 's3';
   bucket?: string;
   url?: string;
+  /** Set true when multiple nodes share the bucket concurrently (uses shorter dir-cache TTL). */
+  shared?: boolean;
   IAM: S3Auth;
 };
 
@@ -33,12 +43,15 @@ export type S3RcloneSpec = {
   /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
   endpoint?: string;
   forcePathStyle: boolean;
+  /** Shorten dir-cache TTL when multiple nodes read/write the same remote concurrently. */
+  shared: boolean;
 };
 
 export type RcloneMountCmdOptions = {
   mountTarget: string;
   cacheDir: string;
   cacheMaxSize: string;
+  minFreeSpace: string;
   rcSocketPath: string;
 };
 
@@ -47,6 +60,9 @@ const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 /** Parses a top-level `volumes.<name>` entry into an rclone mount spec. */
 export function parseS3VolumeSpec(volumeDef: unknown): S3RcloneSpec | undefined {
   if (!isRecord(volumeDef) || volumeDef.type !== 's3') return undefined;
+  if (volumeDef.shared !== undefined && typeof volumeDef.shared !== 'boolean') {
+    return undefined;
+  }
   const iam = parseS3Auth(volumeDef.IAM);
   if (!iam) return undefined;
 
@@ -60,6 +76,7 @@ export function parseS3VolumeSpec(volumeDef: unknown): S3RcloneSpec | undefined 
     region: iam.REGION,
     accessKeyId: iam.ACCESS_KEY_ID,
     secretAccessKey: iam.SECRET_ACCESS_KEY,
+    shared: volumeDef.shared === true,
   };
 }
 
@@ -164,10 +181,20 @@ export function buildRcloneMountCmd(
     'full',
     '--vfs-cache-max-size',
     options.cacheMaxSize,
+    '--vfs-cache-min-free-space',
+    options.minFreeSpace,
     '--vfs-write-back',
     '5s',
+    '--vfs-read-chunk-streams',
+    DEFAULT_VFS_READ_CHUNK_STREAMS,
+    '--vfs-read-ahead',
+    DEFAULT_VFS_READ_AHEAD,
+    '--s3-chunk-size',
+    DEFAULT_S3_CHUNK_SIZE,
+    '--s3-upload-concurrency',
+    DEFAULT_S3_UPLOAD_CONCURRENCY,
     '--dir-cache-time',
-    '10s',
+    spec.shared ? SHARED_DIR_CACHE_TIME : SINGLE_WRITER_DIR_CACHE_TIME,
     '--cache-dir',
     options.cacheDir,
     '--rc',

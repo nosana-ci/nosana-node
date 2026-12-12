@@ -22,6 +22,7 @@ describe('parseS3VolumeSpec', () => {
         type: 's3',
         bucket: 'my-bucket/models',
         url: 'https://pipe.network/s3/',
+        shared: true,
         IAM,
       }),
     ).toEqual({
@@ -31,6 +32,7 @@ describe('parseS3VolumeSpec', () => {
       secretAccessKey: 'secret-key',
       endpoint: 'https://pipe.network/s3',
       forcePathStyle: true,
+      shared: true,
     });
   });
 
@@ -41,6 +43,7 @@ describe('parseS3VolumeSpec', () => {
       accessKeyId: 'key-id',
       secretAccessKey: 'secret-key',
       forcePathStyle: false,
+      shared: false,
     });
 
     expect(parseS3VolumeSpec({ type: 's3', bucket: 'my-bucket', IAM })).toEqual({
@@ -49,6 +52,7 @@ describe('parseS3VolumeSpec', () => {
       accessKeyId: 'key-id',
       secretAccessKey: 'secret-key',
       forcePathStyle: false,
+      shared: false,
     });
   });
 
@@ -144,6 +148,7 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       secretAccessKey: 's1',
       endpoint: 'https://r2.example.com',
       forcePathStyle: true,
+      shared: false,
     };
 
     expect(rcloneMountId(base)).toMatch(/^[a-f0-9]{12}$/);
@@ -151,7 +156,7 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
   });
 
-  it('builds custom S3 env vars and VFS full mount command', () => {
+  it('builds custom S3 env vars, AI-scale chunk/read tuning, min-free-space, and shared dir-cache TTL', () => {
     const spec = {
       remotePath: 'bucket',
       region: 'auto',
@@ -159,6 +164,7 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       secretAccessKey: 'sk',
       endpoint: 'https://pipe.network/s3',
       forcePathStyle: true,
+      shared: false,
     };
 
     expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_ENDPOINT=https://pipe.network/s3');
@@ -168,10 +174,34 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       mountTarget: '/mnt/rclone/data',
       cacheDir: '/cache',
       cacheMaxSize: '10G',
+      minFreeSpace: '25G',
       rcSocketPath: '/rc/rclone.sock',
     });
     expect(cmd).toContain('remote:bucket');
     expect(cmd).toContain('--allow-other');
+    expect(cmd).toContain('--vfs-cache-min-free-space');
+    expect(cmd).toContain('25G');
+    expect(cmd).toContain('--s3-chunk-size');
+    expect(cmd).toContain('64M');
+    expect(cmd).toContain('--s3-upload-concurrency');
+    expect(cmd).toContain('8');
+    expect(cmd).toContain('--vfs-read-chunk-streams');
+    expect(cmd).toContain('4');
+    expect(cmd).toContain('--vfs-read-ahead');
+    expect(cmd).toContain('256M');
+    expect(cmd).toContain('5m');
     expect(cmd).toContain('unix:///rc/rclone.sock');
+
+    const sharedCmd = buildRcloneMountCmd(
+      { ...spec, shared: true },
+      {
+        mountTarget: '/mnt/rclone/data',
+        cacheDir: '/cache',
+        cacheMaxSize: '10G',
+        minFreeSpace: '25G',
+        rcSocketPath: '/rc/rclone.sock',
+      },
+    );
+    expect(sharedCmd).toContain('10s');
   });
 });

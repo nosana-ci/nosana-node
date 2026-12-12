@@ -26,10 +26,11 @@ export interface JobRuntimeNodeSettings {
   frp: JobRuntimeFrp;
   /** The resource manager image the sidecar fetches resources with. */
   resourceManagerImage: string;
-  /** The rclone image and VFS cache limit for live S3 mounts. */
+  /** The rclone image and VFS cache limits for live S3 mounts. */
   rclone?: {
     containerImage: string;
     cacheMaxSize?: string;
+    minFreeSpace?: string;
   };
   /** The node's version. */
   nodeVersion: string;
@@ -83,9 +84,12 @@ function rcloneEnv(
 ): Record<string, string> {
   const image = config?.containerImage ?? nodeEnv.RCLONE_IMAGE?.trim();
   const cacheMaxSize = config?.cacheMaxSize ?? nodeEnv.RCLONE_CACHE_MAX_SIZE?.trim();
+  const minFreeSpace =
+    config?.minFreeSpace ?? nodeEnv.RCLONE_CACHE_MIN_FREE_SPACE?.trim();
   return {
     ...(image ? { RCLONE_IMAGE: image } : {}),
     ...(cacheMaxSize ? { RCLONE_CACHE_MAX_SIZE: cacheMaxSize } : {}),
+    ...(minFreeSpace ? { RCLONE_CACHE_MIN_FREE_SPACE: minFreeSpace } : {}),
   };
 }
 

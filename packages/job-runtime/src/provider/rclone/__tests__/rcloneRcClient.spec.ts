@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { postRcloneRc, waitForRcloneReady, waitForVfsFlush } from '../rcloneRcClient.js';
+import {
+  postRcloneRc,
+  waitForRcloneReady,
+  waitForVfsFlush,
+  type FlushProgress,
+} from '../rcloneRcClient.js';
 
 describe('rcloneRcClient', () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -56,29 +61,81 @@ describe('rcloneRcClient', () => {
     expect(calls).toBeGreaterThanOrEqual(2);
   });
 
-  it('waits until uploadsInProgress and uploadsQueued both reach zero', async () => {
-    let calls = 0;
-    const socketPath = await startFakeRcServer((_req, res) => {
-      calls += 1;
-      const inProgress = calls < 3 ? 1 : 0;
+  it('keeps waiting past stallTimeoutMs while upload bytes keep advancing, then drains', async () => {
+    let vfsPolls = 0;
+    const progressEvents: FlushProgress[] = [];
+    const socketPath = await startFakeRcServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          diskCache: { uploadsInProgress: inProgress, uploadsQueued: 0 },
-        }),
-      );
+      if (req.url === '/vfs/stats') {
+        vfsPolls += 1;
+        const inProgress = vfsPolls < 5 ? 1 : 0;
+        res.end(JSON.stringify({ diskCache: { uploadsInProgress: inProgress, uploadsQueued: 0 } }));
+        return;
+      }
+      res.end(JSON.stringify({ bytes: vfsPolls * 1024 * 1024, speed: 50 * 1024 * 1024 }));
     });
 
-    const flushed = await waitForVfsFlush(socketPath, { timeoutMs: 2_000, pollIntervalMs: 20 });
-    expect(flushed).toBe(true);
-    expect(calls).toBe(3);
+    // Total wait (4 * 30ms = 120ms) exceeds stallTimeoutMs (75ms), proving progress resets the stall timer.
+    const result = await waitForVfsFlush(socketPath, {
+      stallTimeoutMs: 75,
+      maxWaitMs: 2_000,
+      pollIntervalMs: 30,
+      onProgress: (p) => progressEvents.push(p),
+    });
+
+    expect(result).toEqual({
+      flushed: true,
+      reason: 'drained',
+      erroredFiles: 0,
+      outOfSpace: false,
+    });
+    expect(progressEvents.length).toBe(4);
   });
 
-  it('returns false when socket is unreachable during flush', async () => {
-    const flushed = await waitForVfsFlush('/tmp/non-existent-rclone-test.sock', {
-      timeoutMs: 200,
+  it('returns stalled when pending uploads make no byte progress for stallTimeoutMs', async () => {
+    const socketPath = await startFakeRcServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/vfs/stats') {
+        res.end(
+          JSON.stringify({
+            diskCache: {
+              uploadsInProgress: 1,
+              uploadsQueued: 0,
+              erroredFiles: 1,
+              outOfSpace: true,
+            },
+          }),
+        );
+        return;
+      }
+      res.end(JSON.stringify({ bytes: 1024, speed: 0 }));
+    });
+
+    const result = await waitForVfsFlush(socketPath, {
+      stallTimeoutMs: 60,
+      maxWaitMs: 2_000,
+      pollIntervalMs: 15,
+    });
+
+    expect(result).toEqual({
+      flushed: false,
+      reason: 'stalled',
+      erroredFiles: 1,
+      outOfSpace: true,
+    });
+  });
+
+  it('returns unreachable when socket cannot be contacted during flush', async () => {
+    const result = await waitForVfsFlush('/tmp/non-existent-rclone-test.sock', {
+      stallTimeoutMs: 100,
+      maxWaitMs: 200,
       pollIntervalMs: 20,
     });
-    expect(flushed).toBe(false);
+    expect(result).toEqual({
+      flushed: false,
+      reason: 'unreachable',
+      erroredFiles: 0,
+      outOfSpace: false,
+    });
   });
 });

@@ -32,6 +32,7 @@ describe('readJobRuntimeServerConfig', () => {
       rcloneMount: {
         image: 'rclone/rclone:1.68.2',
         cacheMaxSize: '10G',
+        minFreeSpace: '5G',
       },
       nodeVersion: '0.0.0',
       hostDir: '/nosana-host',
@@ -60,6 +61,7 @@ describe('readJobRuntimeServerConfig', () => {
         JOB_RUNTIME_CONSOLE: 'entries',
         RCLONE_IMAGE: 'rclone/rclone:custom',
         RCLONE_CACHE_MAX_SIZE: '25G',
+        RCLONE_CACHE_MIN_FREE_SPACE: '30G',
       }),
     ).toEqual({
       jobAddress: 'job',
@@ -80,6 +82,7 @@ describe('readJobRuntimeServerConfig', () => {
       rcloneMount: {
         image: 'rclone/rclone:custom',
         cacheMaxSize: '25G',
+        minFreeSpace: '30G',
       },
       nodeVersion: '1.2.3',
       hostDir: '/host',

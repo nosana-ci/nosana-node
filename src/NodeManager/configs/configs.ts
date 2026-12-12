@@ -23,6 +23,7 @@ export type configType = {
   rclone: {
     containerImage: string;
     cacheMaxSize: string;
+    minFreeSpace: string;
   };
   vm: {
     /** The golden VM image a `--vm` node boots each job's runtime in; '' when unset. */
@@ -57,6 +58,10 @@ export const configs = (options?: { [key: string]: any }): configType => {
     rclone: {
       containerImage: loadConfigurationValue('RCLONE_IMAGE', 'rclone/rclone:1.68.2'),
       cacheMaxSize: loadConfigurationValue('RCLONE_CACHE_MAX_SIZE', '10G'),
+      minFreeSpace: loadConfigurationValue(
+        'RCLONE_CACHE_MIN_FREE_SPACE',
+        `${parseInt(loadConfigurationValue('MIN_DISK_SPACE'))}G`,
+      ),
     },
     vm: {
       image: loadConfigurationValue('GOLDEN_VM_IMAGE', ''),

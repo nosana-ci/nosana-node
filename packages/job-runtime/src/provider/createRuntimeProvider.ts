@@ -10,6 +10,7 @@ import { RcloneMountManager } from './rclone/RcloneMountManager.js';
 import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
   DEFAULT_RCLONE_IMAGE,
+  DEFAULT_RCLONE_MIN_FREE_SPACE,
 } from './rclone/rcloneVolumeSpec.js';
 import { SshAccessManager } from './SshAccessManager.js';
 import { sshSidecarFilters } from './sshSidecar.js';
@@ -40,6 +41,7 @@ export function createRuntimeProvider(
     config.rcloneMount ?? {
       image: DEFAULT_RCLONE_IMAGE,
       cacheMaxSize: DEFAULT_RCLONE_CACHE_MAX_SIZE,
+      minFreeSpace: DEFAULT_RCLONE_MIN_FREE_SPACE,
     },
   );
   const provider = new ContainerProvider(

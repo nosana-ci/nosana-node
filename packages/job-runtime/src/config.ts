@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
   DEFAULT_RCLONE_IMAGE,
+  DEFAULT_RCLONE_MIN_FREE_SPACE,
   type RcloneMountConfig,
 } from './provider/rclone/rcloneVolumeSpec.js';
 
@@ -61,9 +62,14 @@ function port(value: string | undefined, name: string, fallback: number): number
 }
 
 function readRcloneMountConfig(env: NodeJS.ProcessEnv): RcloneMountConfig {
+  const minDiskGb = env.MIN_DISK_SPACE?.trim();
+  const minFreeSpace =
+    env.RCLONE_CACHE_MIN_FREE_SPACE?.trim() ||
+    (minDiskGb && /^\d+$/.test(minDiskGb) ? `${minDiskGb}G` : DEFAULT_RCLONE_MIN_FREE_SPACE);
   return {
     image: env.RCLONE_IMAGE?.trim() || DEFAULT_RCLONE_IMAGE,
     cacheMaxSize: env.RCLONE_CACHE_MAX_SIZE?.trim() || DEFAULT_RCLONE_CACHE_MAX_SIZE,
+    minFreeSpace,
   };
 }
 

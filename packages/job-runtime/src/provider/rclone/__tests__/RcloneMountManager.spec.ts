@@ -15,6 +15,7 @@ const SPEC: S3RcloneSpec = {
   secretAccessKey: 'testsecret',
   endpoint: 'http://s3:9000',
   forcePathStyle: true,
+  shared: false,
 };
 
 describe('RcloneMountManager', () => {
@@ -71,6 +72,7 @@ describe('RcloneMountManager', () => {
     const manager = new RcloneMountManager(orchestration, pullImage, 'job-123', hostDir, {
       image: 'rclone/rclone:1.68.2',
       cacheMaxSize: '1G',
+      minFreeSpace: '5G',
     });
 
     return { hostDir, manager, orchestration, pullImage, runContainer };
