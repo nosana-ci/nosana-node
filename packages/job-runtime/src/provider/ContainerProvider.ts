@@ -34,6 +34,7 @@ import type {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
 import { generateProxies, generateUrlSecretObject } from './expose.js';
+import { resolveOperationVolumes } from './resolveOperationVolumes.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
@@ -177,7 +178,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = getVolumes(op.args, flow);
+        const volumes = await resolveOperationVolumes(op.args, flow, this.resources, controller);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -726,21 +727,6 @@ function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {
   return (
     arg.gpu || (flow.jobDefinition.global && flow.jobDefinition.global.gpu)
   );
-}
-
-function getVolumes(arg: OperationArgsMap['container/run'], flow: Flow) {
-  const volumes: { dest: string; name: string; readonly?: boolean }[] = [];
-
-  if (arg.volumes && arg.volumes.length > 0) {
-    for (let i = 0; i < arg.volumes.length; i++) {
-      const volume = arg.volumes[i];
-      volumes.push({
-        dest: volume.dest,
-        name: flow.id + '-' + volume.name,
-      });
-    }
-  }
-  return volumes;
 }
 
 function getAliases(args: OperationArgsMap['container/run']) {

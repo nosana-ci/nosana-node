@@ -1,4 +1,4 @@
-import type { Resource } from '@nosana/kit';
+import type { Resource, Volume } from '@nosana/kit';
 import { createLoggingProxy } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
@@ -6,15 +6,21 @@ import type { JobResources, VolumeMount } from '../provider/ports.js';
 import type { FlowStore } from '../store/FlowStore.js';
 import { createResourceName } from './helpers/createResourceName.js';
 import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
-import type { ImageCache } from './ImageCache.js';
-import { ResourceDownloadError, type VolumeCache } from './VolumeCache.js';
+import { ImageCache } from './ImageCache.js';
+import { ProgressBarReporter } from './progressBarReporter.js';
+import type { ResourceCacheSnapshot, ResourceRecords } from './records.js';
+import { SharedVolumeCache } from './SharedVolumeCache.js';
+import { ResourceDownloadError, VolumeCache } from './VolumeCache.js';
 
 /**
- * An operation's remote resources as volumes. Logged as the node's
+ * An operation's remote resources and shared volumes. Logged as the node's
  * ResourceManager was, which is what the job log's download lines read.
  */
 class ResourceVolumes {
-  constructor(private readonly volumes: VolumeCache) {}
+  constructor(
+    private readonly volumes: VolumeCache,
+    private readonly sharedVolumes: SharedVolumeCache,
+  ) {}
 
   async getResourceVolumes(
     resources: Resource[],
@@ -67,12 +73,29 @@ class ResourceVolumes {
     }
     return mounts;
   }
+
+  async getSharedVolumes(
+    volumes: Volume[],
+    controller: AbortController,
+    project?: string,
+  ): Promise<VolumeMount[]> {
+    const mounts: VolumeMount[] = [];
+    for (const volume of volumes) {
+      const name = await this.sharedVolumes.getOrCreate(volume.name, project, controller);
+      mounts.push({
+        dest: volume.dest,
+        name,
+        readonly: volume.readonly ?? false,
+      });
+    }
+    return mounts;
+  }
 }
 
 /**
- * A job's images and remote resources, out of the cache shared by every job
- * on the host: pulled and downloaded here, recorded in `images` and
- * `volumes`' records. A failed download's reasons are written to the op's
+ * A job's images, remote resources and shared volumes, out of the cache shared
+ * by every job on the host: pulled, downloaded and created here, recorded in
+ * the cache records. A failed download's reasons are written to the op's
  * records as op errors.
  */
 export function createJobResources(
@@ -80,8 +103,12 @@ export function createJobResources(
   images: ImageCache,
   volumes: VolumeCache,
   store: Pick<FlowStore, 'updateOpStateError'>,
+  sharedVolumes: SharedVolumeCache,
 ): JobResources {
-  const resourceVolumes = createLoggingProxy(new ResourceVolumes(volumes), 'ResourceManager');
+  const resourceVolumes = createLoggingProxy(
+    new ResourceVolumes(volumes, sharedVolumes),
+    'ResourceManager',
+  );
 
   const pullImage: JobResources['pullImage'] = async (
     image,
@@ -123,5 +150,30 @@ export function createJobResources(
         throw error;
       }
     },
+    getSharedVolumes(shared, controller, project) {
+      return resourceVolumes.getSharedVolumes(shared, controller, project);
+    },
   };
+}
+
+/** Builds a job runtime sidecar's resource caches from the node's snapshot. */
+export function createRuntimeJobResources(
+  orchestration: ContainerOrchestrationInterface,
+  records: ResourceRecords,
+  store: Pick<FlowStore, 'updateOpStateError'>,
+  options: {
+    snapshot: Pick<ResourceCacheSnapshot, 'marketImages' | 'marketVolumes'>;
+    resourceManagerImage: string;
+  },
+): JobResources {
+  return createJobResources(
+    orchestration,
+    new ImageCache(orchestration, records, options.snapshot.marketImages),
+    new VolumeCache(orchestration, records, options.resourceManagerImage, {
+      marketVolumes: options.snapshot.marketVolumes,
+      progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
+    }),
+    store,
+    new SharedVolumeCache(orchestration, records),
+  );
 }

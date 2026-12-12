@@ -40,11 +40,8 @@ import { ResultReturnStrategySelector } from '../logistics/ResultReturnStrategy.
 import { ContainerProvider } from '../provider/ContainerProvider.js';
 import type { JobResources } from '../provider/ports.js';
 import { FileResourceRecords } from '../resources/FileResourceRecords.js';
-import { ImageCache } from '../resources/ImageCache.js';
-import { createJobResources } from '../resources/jobResources.js';
+import { createRuntimeJobResources } from '../resources/jobResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
-import { ProgressBarReporter } from '../resources/progressBarReporter.js';
-import { VolumeCache } from '../resources/VolumeCache.js';
 import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
 import { SshAccessManager } from '../provider/SshAccessManager.js';
 import { sshSidecarFilters } from '../provider/sshSidecar.js';
@@ -177,15 +174,10 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     seed.resources,
     path.join(config.hostDir, JOB_RUNTIME_FILES.resources),
   );
-  const resources = createJobResources(
-    orchestration,
-    new ImageCache(orchestration, records, seed.resources.marketImages),
-    new VolumeCache(orchestration, records, config.resourceManagerImage, {
-      marketVolumes: seed.resources.marketVolumes,
-      progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
-    }),
-    store,
-  );
+  const resources = createRuntimeJobResources(orchestration, records, store, {
+    snapshot: seed.resources,
+    resourceManagerImage: config.resourceManagerImage,
+  });
 
   // An inline run has no job onchain to resolve or serve.
   const chain =
