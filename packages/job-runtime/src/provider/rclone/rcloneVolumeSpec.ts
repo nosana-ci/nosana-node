@@ -141,16 +141,13 @@ export function rcloneMountId(spec: S3RcloneSpec): string {
  * disk or Docker volume metadata.
  */
 export function buildRcloneEnv(spec: S3RcloneSpec): string[] {
-  const isR2 = isCloudflareR2Endpoint(spec.endpoint);
-  const provider = isR2 ? 'Cloudflare' : spec.endpoint ? 'Other' : 'AWS';
-  const region = spec.region.trim() || (isR2 ? 'auto' : 'us-east-1');
   const env = [
     'RCLONE_CONFIG_REMOTE_TYPE=s3',
-    `RCLONE_CONFIG_REMOTE_PROVIDER=${provider}`,
-    `RCLONE_CONFIG_REMOTE_REGION=${region}`,
+    `RCLONE_CONFIG_REMOTE_PROVIDER=${spec.endpoint ? 'Other' : 'AWS'}`,
+    `RCLONE_CONFIG_REMOTE_REGION=${spec.region}`,
     `RCLONE_CONFIG_REMOTE_ACCESS_KEY_ID=${spec.accessKeyId}`,
     `RCLONE_CONFIG_REMOTE_SECRET_ACCESS_KEY=${spec.secretAccessKey}`,
-    // Scoped R2/S3 tokens typically lack CreateBucket/ListAllMyBuckets.
+    // Scoped BYO S3 credentials typically lack CreateBucket/ListAllMyBuckets.
     'RCLONE_CONFIG_REMOTE_NO_CHECK_BUCKET=true',
   ];
   if (spec.endpoint) {
@@ -160,15 +157,6 @@ export function buildRcloneEnv(spec: S3RcloneSpec): string[] {
     env.push('RCLONE_CONFIG_REMOTE_FORCE_PATH_STYLE=true');
   }
   return env;
-}
-
-function isCloudflareR2Endpoint(endpoint?: string): boolean {
-  if (!endpoint) return false;
-  try {
-    return new URL(endpoint).hostname.endsWith('.r2.cloudflarestorage.com');
-  } catch {
-    return false;
-  }
 }
 
 /**

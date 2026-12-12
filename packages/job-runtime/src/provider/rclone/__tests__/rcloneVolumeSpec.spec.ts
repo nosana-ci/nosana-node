@@ -171,15 +171,6 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_FORCE_PATH_STYLE=true');
     expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_NO_CHECK_BUCKET=true');
 
-    const r2Env = buildRcloneEnv({
-      ...spec,
-      region: '',
-      endpoint: 'https://abc123.r2.cloudflarestorage.com',
-    });
-    expect(r2Env).toContain('RCLONE_CONFIG_REMOTE_PROVIDER=Cloudflare');
-    expect(r2Env).toContain('RCLONE_CONFIG_REMOTE_REGION=auto');
-    expect(r2Env).toContain('RCLONE_CONFIG_REMOTE_NO_CHECK_BUCKET=true');
-
     const cmd = buildRcloneMountCmd(spec, {
       mountTarget: '/mnt/rclone/data',
       cacheDir: '/cache',
