@@ -1180,9 +1180,9 @@ describe('runJob', () => {
       );
       expect(res.status).toBe(202);
 
-      // Nothing deleted mid-job; both revisions' resources cleaned up once done.
+      // Private images from all revisions are removed at job end; named volumes stay in the 24h cache.
       await done;
-      expect(h.orchestration.deleteVolume).toHaveBeenCalledWith(`${job}-cache`);
+      expect(h.orchestration.deleteVolume).not.toHaveBeenCalled();
       expect(h.orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
       expect(h.orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v2');
     });

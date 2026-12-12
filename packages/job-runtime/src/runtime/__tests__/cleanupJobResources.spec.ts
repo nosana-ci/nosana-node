@@ -4,10 +4,8 @@ import type { JobDefinition } from '@nosana/kit';
 import { cleanupJobResources } from '../cleanupJobResources.js';
 
 describe('cleanupJobResources', () => {
-  it('deletes legacy container/create-volume volumes and leaves shared op.args.volumes intact for 24h caching', async () => {
+  it('deletes authenticated private images and leaves all named volumes (create-volume and op.args.volumes) in the 24h cache', async () => {
     const orchestration = {
-      hasVolume: vi.fn().mockResolvedValue(true),
-      deleteVolume: vi.fn().mockResolvedValue(undefined),
       deleteImage: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -21,7 +19,10 @@ describe('cleanupJobResources', () => {
             type: 'container/run',
             id: 'worker',
             args: {
-              image: 'ubuntu',
+              image: 'private.reg/app:v1',
+              authentication: {
+                docker: { server: 'private.reg', username: 'u', password: 'p' },
+              },
               volumes: [
                 { name: 'scratch', dest: '/scratch' },
                 { name: 'model-cache', dest: '/cache' },
@@ -32,9 +33,9 @@ describe('cleanupJobResources', () => {
       },
     ];
 
-    await cleanupJobResources(orchestration, 'job-42', definitions);
+    await cleanupJobResources(orchestration, definitions);
 
-    expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
-    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
+    expect(orchestration.deleteImage).toHaveBeenCalledTimes(1);
+    expect(orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
   });
 });

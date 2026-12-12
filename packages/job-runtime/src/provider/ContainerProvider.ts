@@ -34,7 +34,6 @@ import type {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
 import { generateProxies, generateUrlSecretObject } from './expose.js';
-import { resolveOperationVolumes } from './resolveOperationVolumes.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
@@ -178,7 +177,13 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = await resolveOperationVolumes(op.args, flow, this.resources, controller);
+        const volumes = op.args.volumes?.length
+          ? await this.resources.getSharedVolumes(
+              op.args.volumes,
+              controller,
+              flow.project,
+            )
+          : [];
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -589,19 +594,13 @@ export class ContainerProvider implements OrchestrationProvider {
     try {
       emitter.emit('start');
 
-      const name = flow.id + '-' + op.args.name;
+      const name = await this.resources.ensureSharedVolume(
+        op.args.name,
+        controller,
+        flow.project,
+      );
 
-      const isVolume = await this.containerOrchestration.hasVolume(name);
-      if (!isVolume) {
-        const volume = await this.containerOrchestration.createVolume(
-          name,
-          controller,
-        );
-
-        emitter.emit('updateOpHost', { name });
-        emitter.emit('updateOpState', { providerId: volume.Status });
-      }
-
+      emitter.emit('updateOpHost', { name });
       emitter.emit('healthcheck:startup:success');
 
       emitter.emit('exit', { exitCode: 0 });
@@ -613,21 +612,12 @@ export class ContainerProvider implements OrchestrationProvider {
   }
 
   async taskManagerVolumeStopOperation(
-    flow: Flow,
-    op: Operation<'container/create-volume'>,
-    emitter?: EventEmitter,
+    _flow: Flow,
+    _op: Operation<'container/create-volume'>,
+    _emitter?: EventEmitter,
   ) {
-    try {
-      const name = flow.id + '-' + op.args.name;
-
-      const isVolume = await this.containerOrchestration.hasVolume(name);
-      if (!isVolume) {
-        await this.containerOrchestration.deleteVolume(name);
-      }
-    } catch (error) {
-      emitter?.emit('log', error, 'error');
-      throw error;
-    }
+    // Named volumes live in the project-scoped 24h cache (VolumeManager),
+    // not deleted when an operation or job stops.
   }
 
   public runTaskManagerOperation(

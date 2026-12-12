@@ -134,4 +134,16 @@ describe('createJobResources', () => {
       { name: 'vol-b', dest: '/data', readonly: true },
     ]);
   });
+
+  it('ensures a single named shared volume without pulling resourceManagerImage', async () => {
+    const { orchestration, sharedVolumes, resources } = fixture();
+    sharedVolumes.getOrCreate.mockResolvedValueOnce('vol-cache');
+    const controller = new AbortController();
+
+    const volumeName = await resources.ensureSharedVolume('model-cache', controller, 'p1');
+
+    expect(orchestration.pullImage).not.toHaveBeenCalled();
+    expect(sharedVolumes.getOrCreate).toHaveBeenCalledWith('model-cache', 'p1', controller);
+    expect(volumeName).toBe('vol-cache');
+  });
 });

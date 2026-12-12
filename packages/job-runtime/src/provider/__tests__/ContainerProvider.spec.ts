@@ -109,6 +109,7 @@ describe('ContainerProvider', () => {
     mockResources = {
       pullImage: vi.fn().mockResolvedValue(undefined),
       getResourceVolumes: vi.fn().mockResolvedValue([]),
+      ensureSharedVolume: vi.fn().mockResolvedValue('shared-vol'),
       getSharedVolumes: vi.fn().mockResolvedValue([]),
     };
 
@@ -658,36 +659,66 @@ describe('ContainerProvider', () => {
         ]);
       });
 
-      it('mounts legacy job-scoped volumes when container/create-volume is declared', async () => {
-        const opWithLegacyVol: Operation<'container/run'> = {
+      it('resolves legacy container/create-volume and op.args.volumes through the same project-scoped cache', async () => {
+        const controller = new AbortController();
+        const createVolOp: Operation<'container/create-volume'> = {
+          id: 'create-cache',
+          type: 'container/create-volume',
+          args: { name: 'model-cache' },
+        };
+        const runOp: Operation<'container/run'> = {
           ...baseOp,
           args: {
             ...baseOp.args,
-            volumes: [{ name: 'scratch', dest: '/scratch', readonly: true }],
+            volumes: [{ name: 'model-cache', dest: '/models', readonly: true }],
           },
         };
         const flowWithCreateVol: Flow = {
           ...baseFlow,
           jobDefinition: {
             ...baseFlow.jobDefinition,
-            ops: [
-              { id: 'create-scratch', type: 'container/create-volume', args: { name: 'scratch' } },
-              opWithLegacyVol,
-            ],
+            ops: [createVolOp, runOp],
           },
         };
+        mockContainerOrchestration.deleteVolume = vi.fn();
+        mockResources.ensureSharedVolume.mockResolvedValue('docker-vol-model-cache');
+        mockResources.getSharedVolumes.mockResolvedValue([
+          { name: 'docker-vol-model-cache', dest: '/models', readonly: true },
+        ]);
 
+        const volEmitter = new EventEmitter();
+        const hosts: { name: string }[] = [];
+        volEmitter.on('updateOpHost', (h) => hosts.push(h));
+
+        await provider.runTaskManagerOperation(
+          flowWithCreateVol,
+          createVolOp,
+          controller,
+          volEmitter,
+        );
         await provider.taskManagerContainerRunOperation(
           flowWithCreateVol,
-          opWithLegacyVol,
-          new AbortController(),
+          runOp,
+          controller,
           new EventEmitter(),
         );
+        await provider.stopTaskManagerOperation(flowWithCreateVol, createVolOp);
 
-        expect(mockResources.getSharedVolumes).not.toHaveBeenCalled();
+        expect(mockResources.ensureSharedVolume).toHaveBeenCalledWith(
+          'model-cache',
+          controller,
+          TEST_PROJECT,
+        );
+        expect(hosts).toEqual([{ name: 'docker-vol-model-cache' }]);
+        expect(mockResources.getSharedVolumes).toHaveBeenCalledWith(
+          runOp.args.volumes,
+          controller,
+          TEST_PROJECT,
+        );
         expect(findWorkloadArgs().volumes).toEqual([
-          { name: `${TEST_FLOW_ID}-scratch`, dest: '/scratch', readonly: true },
+          { name: 'docker-vol-model-cache', dest: '/models', readonly: true },
         ]);
+        expect(mockContainerOrchestration.deleteVolume).not.toHaveBeenCalled();
       });
 
       it('shares one volume across concurrent rw/ro operations and sequential operations', async () => {

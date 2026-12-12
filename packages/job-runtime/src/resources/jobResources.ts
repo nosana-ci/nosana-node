@@ -74,6 +74,14 @@ class ResourceVolumes {
     return mounts;
   }
 
+  ensureSharedVolume(
+    name: string,
+    controller: AbortController,
+    project?: string,
+  ): Promise<string> {
+    return this.sharedVolumes.getOrCreate(name, project, controller);
+  }
+
   async getSharedVolumes(
     volumes: Volume[],
     controller: AbortController,
@@ -149,6 +157,9 @@ export function createJobResources(
         }
         throw error;
       }
+    },
+    ensureSharedVolume(name, controller, project) {
+      return resourceVolumes.ensureSharedVolume(name, controller, project);
     },
     getSharedVolumes(shared, controller, project) {
       return resourceVolumes.getSharedVolumes(shared, controller, project);

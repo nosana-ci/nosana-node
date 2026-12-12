@@ -340,7 +340,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   /** What is left once the job is over: its result, for the node. */
   async function finish(): Promise<void> {
     endExpiryBackstop();
-    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
+    await cleanupJobResources(orchestration, store.getJobDefinitions(job));
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the

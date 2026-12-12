@@ -47,6 +47,16 @@ export interface JobResources {
     project: string,
   ): Promise<VolumeMount[]>;
   /**
+   * Ensures a single named shared volume exists in the project-scoped 24h
+   * cache and returns its Docker/Podman volume name (used by legacy
+   * `container/create-volume` ops).
+   */
+  ensureSharedVolume(
+    name: string,
+    controller: AbortController,
+    project?: string,
+  ): Promise<string>;
+  /**
    * Resolves job-defined shared volumes (`op.args.volumes`) to cached
    * Docker/Podman volume mounts, creating each volume on first use and scoping
    * it to `project` so it persists across operations and jobs for 24 hours.
