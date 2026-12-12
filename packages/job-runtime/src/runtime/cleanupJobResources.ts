@@ -42,6 +42,9 @@ function collectJobResources(
   };
 
   for (const definition of definitions) {
+    for (const [name, volumeDef] of Object.entries(definition.volumes ?? {})) {
+      if (volumeDef.type === 'local') collected.volumes.add(jobVolumeName(jobId, name));
+    }
     for (const op of definition.ops) {
       if (op.type === 'container/create-volume') {
         const { name } = op.args as OperationArgsMap['container/create-volume'];

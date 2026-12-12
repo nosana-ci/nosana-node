@@ -141,5 +141,22 @@ describe('validateJobDefinition', () => {
         ]),
       ).success,
     ).toBe(false);
+
+    expect(
+      validateJobDefinition(
+        definition(
+          [run({ image: 'ubuntu', volumes: [{ name: 'model-cache', dest: '/cache' }] })],
+          { volumes: { 'model-cache': { type: 'local' } } },
+        ),
+      ).success,
+    ).toBe(true);
+
+    expect(
+      validateJobDefinition(
+        definition([run({ image: 'ubuntu' })], {
+          volumes: { 'bad:name': { type: 'local' } },
+        }),
+      ).success,
+    ).toBe(false);
   });
 });
