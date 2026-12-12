@@ -2,7 +2,10 @@ import type { JobDefinition, OperationArgsMap } from '@nosana/kit';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import { jobVolumeName } from '../provider/JobVolumes.js';
-import { isCloudVolume } from '../provider/rclone/rcloneVolumeSpec.js';
+import {
+  getLocalDeclaredVolumeNames,
+  isCloudVolume,
+} from '../provider/rclone/rcloneVolumeSpec.js';
 
 interface CollectedJobResources {
   volumes: Set<string>;
@@ -47,8 +50,8 @@ function collectJobResources(
   };
 
   for (const definition of definitions) {
-    for (const [name, volumeDef] of Object.entries(definition.volumes ?? {})) {
-      if (volumeDef.type === 'local') collected.volumes.add(jobVolumeName(jobId, name));
+    for (const name of getLocalDeclaredVolumeNames(definition)) {
+      collected.volumes.add(jobVolumeName(jobId, name));
     }
     for (const op of definition.ops) {
       if (op.type === 'container/create-volume') {

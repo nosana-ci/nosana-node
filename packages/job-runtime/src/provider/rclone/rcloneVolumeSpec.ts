@@ -47,7 +47,12 @@ export function parseRcloneSizeBytes(size: string): number | undefined {
   return Math.floor(amount * multiplier);
 }
 
-/** PoC top-level S3 cloud volume definition under `JobDefinition.volumes`. */
+/** Local job-scoped volume definition under `JobDefinition.volumes` (matches kit !183). */
+export type LocalVolumeDefinition = {
+  type: 'local';
+};
+
+/** PoC top-level S3 cloud volume definition extending `JobDefinition.volumes`. */
 export type S3VolumeDefinition = {
   type: 's3';
   bucket?: string;
@@ -57,9 +62,9 @@ export type S3VolumeDefinition = {
   IAM: S3Auth;
 };
 
-export type JobCloudVolumes = Record<string, S3VolumeDefinition>;
+export type JobCloudVolumes = Record<string, LocalVolumeDefinition | S3VolumeDefinition>;
 
-export type JobDefinitionWithVolumes = JobDefinition & {
+export type JobDefinitionWithVolumes = Omit<JobDefinition, 'volumes'> & {
   volumes?: JobCloudVolumes;
 };
 
@@ -119,10 +124,18 @@ export function getCloudVolumeSpec(
   return parseS3VolumeSpec(volumes[name]);
 }
 
-/** Whether `name` is declared as a cloud-backed volume on `definition`. */
+/** Whether `name` is declared as a cloud-backed S3 volume on `definition`. */
 export function isCloudVolume(definition: JobDefinition, name: string): boolean {
+  return getCloudVolumeSpec(definition, name) !== undefined;
+}
+
+/** Names of local volumes explicitly declared under top-level `definition.volumes`. */
+export function getLocalDeclaredVolumeNames(definition: JobDefinition): string[] {
   const volumes = (definition as JobDefinitionWithVolumes).volumes;
-  return isRecord(volumes) && name in volumes;
+  if (!isRecord(volumes)) return [];
+  return Object.entries(volumes)
+    .filter(([, def]) => isLocalVolumeDefinition(def))
+    .map(([name]) => name);
 }
 
 /**
@@ -239,13 +252,17 @@ function validateCloudVolumesMap(volumes: unknown): string | undefined {
   if (!isRecord(volumes)) return 'volumes must be an object mapping volume names to definitions';
   for (const [name, def] of Object.entries(volumes)) {
     if (!VOLUME_NAME_PATTERN.test(name)) {
-      return `invalid cloud volume name "${name}"`;
+      return `invalid volume name "${name}"`;
     }
-    if (!parseS3VolumeSpec(def)) {
-      return `invalid S3 cloud volume definition for "${name}"`;
+    if (!isLocalVolumeDefinition(def) && !parseS3VolumeSpec(def)) {
+      return `invalid volume definition for "${name}"`;
     }
   }
   return undefined;
+}
+
+function isLocalVolumeDefinition(value: unknown): value is LocalVolumeDefinition {
+  return isRecord(value) && value.type === 'local' && Object.keys(value).length === 1;
 }
 
 function stripOpVolumeReadonly(op: unknown): unknown {

@@ -4,6 +4,8 @@ import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
 import {
   buildRcloneEnv,
   buildRcloneMountCmd,
+  getLocalDeclaredVolumeNames,
+  isCloudVolume,
   parseRcloneSizeBytes,
   parseS3VolumeSpec,
   rcloneMountId,
@@ -81,11 +83,12 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
     },
   };
 
-  it('accepts valid top-level S3 volumes and preserves them on the returned definition', () => {
+  it('accepts mixed top-level local and S3 volumes and distinguishes them', () => {
     const result = checkJobDefinition({
       version: '0.1',
       type: 'container',
       volumes: {
+        cache: { type: 'local' },
         workspace: {
           type: 's3',
           bucket: 'my-bucket/demo',
@@ -99,7 +102,11 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const def = result.definition as JobDefinitionWithVolumes;
-    expect(def.volumes?.workspace?.bucket).toBe('my-bucket/demo');
+    expect(def.volumes?.cache).toEqual({ type: 'local' });
+    expect(def.volumes?.workspace?.type).toBe('s3');
+    expect(isCloudVolume(result.definition, 'workspace')).toBe(true);
+    expect(isCloudVolume(result.definition, 'cache')).toBe(false);
+    expect(getLocalDeclaredVolumeNames(result.definition)).toEqual(['cache']);
   });
 
   it('rejects invalid cloud volume names, definitions, or non-boolean readonly', () => {
