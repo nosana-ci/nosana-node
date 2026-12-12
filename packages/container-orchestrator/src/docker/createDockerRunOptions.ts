@@ -82,11 +82,14 @@ export function createDockerRunOptions(
           'host.containers.internal:8.8.8.8',
         ]
       } : {}),
-      Mounts: volumes?.map(({ dest, name, readonly, type }) => ({
+      Mounts: volumes?.map(({ dest, name, readonly, type, propagation }) => ({
         Target: dest,
         Source: name,
         Type: type ?? 'volume',
         ReadOnly: readonly || false,
+        ...(type === 'bind' && propagation
+          ? { BindOptions: { Propagation: propagation } }
+          : {}),
       })),
       NetworkMode: bind_network_to_container ? bind_network_to_container : 'bridge',
       DeviceRequests: devices,

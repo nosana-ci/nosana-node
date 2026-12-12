@@ -37,13 +37,11 @@ import { HostClient } from '../host/HostClient.js';
 import { hostAuthHeaders } from '../host/hostPorts.js';
 import { JobDefinitionStrategySelector } from '../logistics/JobDefinitionStrategy.js';
 import { ResultReturnStrategySelector } from '../logistics/ResultReturnStrategy.js';
-import { ContainerProvider } from '../provider/ContainerProvider.js';
+import type { ContainerProvider } from '../provider/ContainerProvider.js';
+import { createRuntimeProvider } from '../provider/createRuntimeProvider.js';
 import type { JobResources } from '../provider/ports.js';
 import { createJobRuntimeResources } from '../resources/createJobRuntimeResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
-import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
-import { SshAccessManager } from '../provider/SshAccessManager.js';
-import { sshSidecarFilters } from '../provider/sshSidecar.js';
 import { JobRuntimeServer } from '../server.js';
 import { FlowStore, type FlowStoreData } from '../store/FlowStore.js';
 import { createInitialFlow } from '../taskManager/helpers/createInitialFlow.js';
@@ -191,15 +189,12 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       : undefined;
   const events = new EventEmitter();
 
-  const sshAccess = new SshAccessManager(store, (jobId) =>
-    orchestration.getContainersByLabels(sshSidecarFilters(jobId), { all: true }),
-  );
-  const provider = new ContainerProvider(
+  const { sshAccess, provider, closeVolumes } = createRuntimeProvider(
     orchestration,
     store,
     resources,
-    (jobId, sidecar) => sshAccess.prepare(jobId, sidecar),
-    { frp: config.frp, gpu: createGpuSampler(), noSwap: inline?.noSwap === true },
+    config,
+    inline,
   );
 
   // Aborts what is in flight when the node stops the job: resolution, the
@@ -342,7 +337,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   async function finish(): Promise<void> {
     stopReclaimTimer();
     endExpiryBackstop();
-    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
+    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job), closeVolumes);
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the

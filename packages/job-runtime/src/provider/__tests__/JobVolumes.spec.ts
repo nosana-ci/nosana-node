@@ -96,4 +96,61 @@ describe('JobVolumes', () => {
     expect(orchestration.hasVolume).not.toHaveBeenCalled();
     expect(orchestration.createVolume).not.toHaveBeenCalled();
   });
+
+  it('mounts cloud-backed volumes via rcloneMounts with rslave propagation and per-op readonly', async () => {
+    const { orchestration } = createFixture();
+    const rcloneMounts = {
+      ensureMount: vi.fn(async () => '/host/rclone/abc/mnt/data'),
+      unmountAll: vi.fn(async () => undefined),
+    };
+    const jobVolumes = new JobVolumes(orchestration, rcloneMounts);
+    const definition = {
+      version: '0.1',
+      type: 'container',
+      volumes: {
+        workspace: {
+          type: 's3',
+          bucket: 'my-bucket/demo',
+          url: 'http://local-s3:9000',
+          IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
+        },
+      },
+      ops: [],
+    } as never;
+
+    const mounts = await jobVolumes.resolveMounts(
+      'job-1',
+      [
+        { name: 'workspace', dest: '/workspace' },
+        { name: 'workspace', dest: '/ro', readonly: true },
+        { name: 'scratch', dest: '/tmp/scratch' },
+      ],
+      undefined,
+      definition,
+    );
+
+    expect(rcloneMounts.ensureMount).toHaveBeenCalledTimes(2);
+    expect(orchestration.createVolume).toHaveBeenCalledTimes(1);
+    expect(mounts).toEqual([
+      {
+        type: 'bind',
+        name: '/host/rclone/abc/mnt/data',
+        dest: '/workspace',
+        readonly: false,
+        propagation: 'rslave',
+      },
+      {
+        type: 'bind',
+        name: '/host/rclone/abc/mnt/data',
+        dest: '/ro',
+        readonly: true,
+        propagation: 'rslave',
+      },
+      {
+        name: 'job-1-scratch',
+        dest: '/tmp/scratch',
+        readonly: false,
+      },
+    ]);
+  });
 });

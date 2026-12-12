@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+
+import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
+import {
+  buildRcloneEnv,
+  buildRcloneMountCmd,
+  parseS3VolumeSpec,
+  rcloneMountId,
+  type JobDefinitionWithVolumes,
+} from '../rcloneVolumeSpec.js';
+
+const IAM = {
+  REGION: 'us-east-1',
+  ACCESS_KEY_ID: 'key-id',
+  SECRET_ACCESS_KEY: 'secret-key',
+};
+
+describe('parseS3VolumeSpec', () => {
+  it('parses custom S3-compatible endpoint with bucket and optional prefix', () => {
+    expect(
+      parseS3VolumeSpec({
+        type: 's3',
+        bucket: 'my-bucket/models',
+        url: 'https://pipe.network/s3/',
+        IAM,
+      }),
+    ).toEqual({
+      remotePath: 'my-bucket/models',
+      region: 'us-east-1',
+      accessKeyId: 'key-id',
+      secretAccessKey: 'secret-key',
+      endpoint: 'https://pipe.network/s3',
+      forcePathStyle: true,
+    });
+  });
+
+  it('parses standard s3:// URL and bucket-only AWS specs', () => {
+    expect(parseS3VolumeSpec({ type: 's3', url: 's3://my-bucket/prefix/', IAM })).toEqual({
+      remotePath: 'my-bucket/prefix',
+      region: 'us-east-1',
+      accessKeyId: 'key-id',
+      secretAccessKey: 'secret-key',
+      forcePathStyle: false,
+    });
+
+    expect(parseS3VolumeSpec({ type: 's3', bucket: 'my-bucket', IAM })).toEqual({
+      remotePath: 'my-bucket',
+      region: 'us-east-1',
+      accessKeyId: 'key-id',
+      secretAccessKey: 'secret-key',
+      forcePathStyle: false,
+    });
+  });
+
+  it('rejects unsupported types, missing credentials, or missing bucket/url', () => {
+    expect(parseS3VolumeSpec({ type: 'nfs', bucket: 'b', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec({ type: 's3', bucket: 'b' })).toBeUndefined();
+    expect(parseS3VolumeSpec({ type: 's3', IAM })).toBeUndefined();
+    expect(
+      parseS3VolumeSpec({
+        type: 's3',
+        bucket: 'b',
+        IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: '', SECRET_ACCESS_KEY: 's' },
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe('checkJobDefinition with top-level cloud volumes', () => {
+  const baseOp = {
+    id: 'writer',
+    type: 'container/run',
+    args: {
+      image: 'alpine:3.20',
+      volumes: [{ name: 'workspace', dest: '/workspace', readonly: false }],
+    },
+  };
+
+  it('accepts valid top-level S3 volumes and preserves them on the returned definition', () => {
+    const result = checkJobDefinition({
+      version: '0.1',
+      type: 'container',
+      volumes: {
+        workspace: {
+          type: 's3',
+          bucket: 'my-bucket/demo',
+          url: 'http://local-s3:9000',
+          IAM,
+        },
+      },
+      ops: [baseOp],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const def = result.definition as JobDefinitionWithVolumes;
+    expect(def.volumes?.workspace?.bucket).toBe('my-bucket/demo');
+  });
+
+  it('rejects invalid cloud volume names, definitions, or non-boolean readonly', () => {
+    expect(
+      checkJobDefinition({
+        version: '0.1',
+        type: 'container',
+        volumes: { 'bad:name': { type: 's3', bucket: 'b', IAM } },
+        ops: [baseOp],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      checkJobDefinition({
+        version: '0.1',
+        type: 'container',
+        volumes: { workspace: { type: 's3', bucket: 'b' } },
+        ops: [baseOp],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      checkJobDefinition({
+        version: '0.1',
+        type: 'container',
+        ops: [
+          {
+            id: 'writer',
+            type: 'container/run',
+            args: {
+              image: 'alpine:3.20',
+              volumes: [{ name: 'workspace', dest: '/workspace', readonly: 'yes' }],
+            },
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
+});
+
+describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
+  it('produces stable 12-char ids and distinguishes prefixes/endpoints', () => {
+    const base = {
+      remotePath: 'bucket/a',
+      region: 'auto',
+      accessKeyId: 'k1',
+      secretAccessKey: 's1',
+      endpoint: 'https://r2.example.com',
+      forcePathStyle: true,
+    };
+
+    expect(rcloneMountId(base)).toMatch(/^[a-f0-9]{12}$/);
+    expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
+    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
+  });
+
+  it('builds custom S3 env vars and VFS full mount command', () => {
+    const spec = {
+      remotePath: 'bucket',
+      region: 'auto',
+      accessKeyId: 'ak',
+      secretAccessKey: 'sk',
+      endpoint: 'https://pipe.network/s3',
+      forcePathStyle: true,
+    };
+
+    expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_ENDPOINT=https://pipe.network/s3');
+    expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_FORCE_PATH_STYLE=true');
+
+    const cmd = buildRcloneMountCmd(spec, {
+      mountTarget: '/mnt/rclone/data',
+      cacheDir: '/cache',
+      cacheMaxSize: '10G',
+      rcSocketPath: '/rc/rclone.sock',
+    });
+    expect(cmd).toContain('remote:bucket');
+    expect(cmd).toContain('--allow-other');
+    expect(cmd).toContain('unix:///rc/rclone.sock');
+  });
+});

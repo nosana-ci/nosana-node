@@ -66,4 +66,47 @@ describe('cleanupJobResources', () => {
     expect(orchestration.deleteImage).toHaveBeenCalledTimes(1);
     expect(orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
   });
+
+  it('invokes closeVolumes and skips local Docker volume deletion for cloud-backed volumes', async () => {
+    const orchestration = {
+      hasVolume: vi.fn().mockResolvedValue(true),
+      deleteVolume: vi.fn().mockResolvedValue(undefined),
+      deleteImage: vi.fn().mockResolvedValue(undefined),
+    };
+    const closeVolumes = vi.fn().mockResolvedValue(undefined);
+
+    const definitions = [
+      {
+        version: '0.1',
+        type: 'container',
+        volumes: {
+          workspace: {
+            type: 's3',
+            bucket: 'my-bucket/demo',
+            url: 'http://local-s3:9000',
+            IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
+          },
+        },
+        ops: [
+          {
+            type: 'container/run',
+            id: 'writer',
+            args: {
+              image: 'alpine:3.20',
+              volumes: [
+                { name: 'workspace', dest: '/workspace' },
+                { name: 'scratch', dest: '/scratch' },
+              ],
+            },
+          },
+        ],
+      },
+    ] as unknown as JobDefinition[];
+
+    await cleanupJobResources(orchestration, 'job-42', definitions, closeVolumes);
+
+    expect(closeVolumes).toHaveBeenCalledTimes(1);
+    expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
+  });
 });

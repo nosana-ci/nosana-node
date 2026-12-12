@@ -69,7 +69,7 @@ export class ContainerProvider implements OrchestrationProvider {
     private readonly seedSshSidecar: SshSidecarSeeder,
     private readonly config: ContainerProviderConfig,
   ) {
-    this.jobVolumes = new JobVolumes(containerOrchestration);
+    this.jobVolumes = new JobVolumes(containerOrchestration, config.rcloneMounts);
   }
 
   private hostSocketPath?: Promise<string>;
@@ -182,7 +182,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller);
+        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller, flow.jobDefinition);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);

@@ -1,0 +1,254 @@
+import crypto from 'node:crypto';
+import type { JobDefinition, S3Auth } from '@nosana/kit';
+
+export const DEFAULT_RCLONE_IMAGE = 'rclone/rclone:1.68.2';
+export const DEFAULT_RCLONE_CACHE_MAX_SIZE = '10G';
+export const RCLONE_MOUNT_SERVICE = 'rclone-mount';
+
+export type RcloneMountConfig = {
+  image: string;
+  cacheMaxSize: string;
+};
+
+/** PoC top-level S3 cloud volume definition under `JobDefinition.volumes`. */
+export type S3VolumeDefinition = {
+  type: 's3';
+  bucket?: string;
+  url?: string;
+  IAM: S3Auth;
+};
+
+export type JobCloudVolumes = Record<string, S3VolumeDefinition>;
+
+export type JobDefinitionWithVolumes = JobDefinition & {
+  volumes?: JobCloudVolumes;
+};
+
+export type S3RcloneSpec = {
+  /** Bucket and optional key prefix as passed to `rclone mount remote:<remotePath>`. */
+  remotePath: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
+  endpoint?: string;
+  forcePathStyle: boolean;
+};
+
+export type RcloneMountCmdOptions = {
+  mountTarget: string;
+  cacheDir: string;
+  cacheMaxSize: string;
+  rcSocketPath: string;
+};
+
+const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
+
+/** Parses a top-level `volumes.<name>` entry into an rclone mount spec. */
+export function parseS3VolumeSpec(volumeDef: unknown): S3RcloneSpec | undefined {
+  if (!isRecord(volumeDef) || volumeDef.type !== 's3') return undefined;
+  const iam = parseS3Auth(volumeDef.IAM);
+  if (!iam) return undefined;
+
+  const bucket = typeof volumeDef.bucket === 'string' ? volumeDef.bucket.trim() : undefined;
+  const rawUrl = typeof volumeDef.url === 'string' ? volumeDef.url.trim() : undefined;
+  const remote = resolveS3Remote(bucket, rawUrl);
+  if (!remote) return undefined;
+
+  return {
+    ...remote,
+    region: iam.REGION,
+    accessKeyId: iam.ACCESS_KEY_ID,
+    secretAccessKey: iam.SECRET_ACCESS_KEY,
+  };
+}
+
+/** Returns the parsed cloud volume spec if `name` is declared under top-level `volumes`. */
+export function getCloudVolumeSpec(
+  definition: JobDefinition | undefined,
+  name: string,
+): S3RcloneSpec | undefined {
+  const volumes = (definition as JobDefinitionWithVolumes | undefined)?.volumes;
+  if (!isRecord(volumes) || !(name in volumes)) return undefined;
+  return parseS3VolumeSpec(volumes[name]);
+}
+
+/** Whether `name` is declared as a cloud-backed volume on `definition`. */
+export function isCloudVolume(definition: JobDefinition, name: string): boolean {
+  const volumes = (definition as JobDefinitionWithVolumes).volumes;
+  return isRecord(volumes) && name in volumes;
+}
+
+/**
+ * Validates PoC-only volume extensions (`top-level volumes` and boolean
+ * `op.args.volumes[].readonly`) and returns a shallow copy stripped of those
+ * fields so `@nosana/kit`'s strict `validateJobDefinition` accepts them without
+ * requiring an unpublished kit release.
+ */
+export function validateAndStripPocVolumes(
+  input: unknown,
+): { ok: true; stripped: unknown } | { ok: false; error: string } {
+  if (!isRecord(input)) return { ok: true, stripped: input };
+
+  if ('volumes' in input && input.volumes !== undefined) {
+    const error = validateCloudVolumesMap(input.volumes);
+    if (error) return { ok: false, error };
+  }
+
+  const copy: Record<string, unknown> = { ...input };
+  delete copy.volumes;
+  if (Array.isArray(copy.ops)) {
+    copy.ops = copy.ops.map(stripOpVolumeReadonly);
+  }
+  return { ok: true, stripped: copy };
+}
+
+/** Deterministic 12-char hex id for deduplicating identical cloud mounts in a job. */
+export function rcloneMountId(spec: S3RcloneSpec): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify([
+        spec.endpoint ?? '',
+        spec.remotePath,
+        spec.region,
+        spec.accessKeyId,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 12);
+}
+
+/**
+ * Builds in-memory `RCLONE_CONFIG_REMOTE_*` env vars so credentials never touch
+ * disk or Docker volume metadata.
+ */
+export function buildRcloneEnv(spec: S3RcloneSpec): string[] {
+  const env = [
+    'RCLONE_CONFIG_REMOTE_TYPE=s3',
+    `RCLONE_CONFIG_REMOTE_PROVIDER=${spec.endpoint ? 'Other' : 'AWS'}`,
+    `RCLONE_CONFIG_REMOTE_REGION=${spec.region}`,
+    `RCLONE_CONFIG_REMOTE_ACCESS_KEY_ID=${spec.accessKeyId}`,
+    `RCLONE_CONFIG_REMOTE_SECRET_ACCESS_KEY=${spec.secretAccessKey}`,
+  ];
+  if (spec.endpoint) {
+    env.push(`RCLONE_CONFIG_REMOTE_ENDPOINT=${spec.endpoint}`);
+  }
+  if (spec.forcePathStyle) {
+    env.push('RCLONE_CONFIG_REMOTE_FORCE_PATH_STYLE=true');
+  }
+  return env;
+}
+
+/**
+ * Builds the `sh -c` argv for the rclone sidecar. Setting `umask 000` before
+ * `exec rclone` lets the unprivileged job-runtime user connect to the RC unix
+ * socket created by rclone; `--umask 0000` on the FUSE mount lets non-root job
+ * containers write cleanly while readonly mounts stay enforced by the kernel
+ * bind mount (`ReadOnly: true`).
+ */
+export function buildRcloneMountCmd(
+  spec: S3RcloneSpec,
+  options: RcloneMountCmdOptions,
+): string[] {
+  return [
+    'umask 000 && exec rclone "$@"',
+    '--',
+    'mount',
+    `remote:${spec.remotePath}`,
+    options.mountTarget,
+    '--allow-other',
+    '--umask',
+    '0000',
+    '--vfs-cache-mode',
+    'full',
+    '--vfs-cache-max-size',
+    options.cacheMaxSize,
+    '--vfs-write-back',
+    '5s',
+    '--dir-cache-time',
+    '10s',
+    '--cache-dir',
+    options.cacheDir,
+    '--rc',
+    '--rc-addr',
+    `unix://${options.rcSocketPath}`,
+    '--rc-no-auth',
+  ];
+}
+
+function validateCloudVolumesMap(volumes: unknown): string | undefined {
+  if (!isRecord(volumes)) return 'volumes must be an object mapping volume names to definitions';
+  for (const [name, def] of Object.entries(volumes)) {
+    if (!VOLUME_NAME_PATTERN.test(name)) {
+      return `invalid cloud volume name "${name}"`;
+    }
+    if (!parseS3VolumeSpec(def)) {
+      return `invalid S3 cloud volume definition for "${name}"`;
+    }
+  }
+  return undefined;
+}
+
+function stripOpVolumeReadonly(op: unknown): unknown {
+  if (!isRecord(op) || op.type !== 'container/run') return op;
+  if (!isRecord(op.args) || !Array.isArray(op.args.volumes)) return op;
+  return {
+    ...op,
+    args: {
+      ...op.args,
+      volumes: op.args.volumes.map(stripVolumeReadonly),
+    },
+  };
+}
+
+function stripVolumeReadonly(volume: unknown): unknown {
+  if (!isRecord(volume) || typeof volume.readonly !== 'boolean') return volume;
+  const copy = { ...volume };
+  delete copy.readonly;
+  return copy;
+}
+
+function parseS3Auth(value: unknown): S3Auth | undefined {
+  if (!isRecord(value)) return undefined;
+  const { REGION, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = value;
+  if (
+    typeof REGION !== 'string' ||
+    typeof ACCESS_KEY_ID !== 'string' ||
+    typeof SECRET_ACCESS_KEY !== 'string' ||
+    !ACCESS_KEY_ID.trim() ||
+    !SECRET_ACCESS_KEY.trim()
+  ) {
+    return undefined;
+  }
+  return { REGION, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
+}
+
+function resolveS3Remote(
+  bucket: string | undefined,
+  rawUrl: string | undefined,
+): { remotePath: string; endpoint?: string; forcePathStyle: boolean } | undefined {
+  if (bucket && rawUrl && /^https?:\/\//i.test(rawUrl)) {
+    return {
+      remotePath: stripSlashes(bucket),
+      endpoint: rawUrl.replace(/\/+$/, ''),
+      forcePathStyle: true,
+    };
+  }
+  if (rawUrl && /^s3:\/\//i.test(rawUrl)) {
+    const remotePath = stripSlashes(rawUrl.slice('s3://'.length));
+    return remotePath ? { remotePath, forcePathStyle: false } : undefined;
+  }
+  if (bucket && !rawUrl) {
+    return { remotePath: stripSlashes(bucket), forcePathStyle: false };
+  }
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stripSlashes(value: string): string {
+  return value.replace(/^\/+|\/+$/g, '');
+}

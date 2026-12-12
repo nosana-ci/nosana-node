@@ -4,6 +4,7 @@ import {
   type OperationArgsMap,
 } from '@nosana/kit';
 
+import { validateAndStripPocVolumes } from '../provider/rclone/rcloneVolumeSpec.js';
 import { buildOperationMap } from '../taskManager/executions/createOperationMap.js';
 import { assertValidExecutionPlan } from '../taskManager/executions/validateExecutionPlan.js';
 
@@ -20,7 +21,12 @@ export function checkJobDefinition(
   input: unknown,
   options: { teeRuntime?: string } = {},
 ): DefinitionValidationResult {
-  const validation = validateJobDefinition(input);
+  const checkedVolumes = validateAndStripPocVolumes(input);
+  if (!checkedVolumes.ok) {
+    return { ok: false, error: checkedVolumes.error };
+  }
+
+  const validation = validateJobDefinition(checkedVolumes.stripped);
   if (!validation.success) {
     return { ok: false, error: validation.errors };
   }

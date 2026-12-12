@@ -29,6 +29,10 @@ describe('readJobRuntimeServerConfig', () => {
         containerImage: 'nosana/frpc:1',
       },
       resourceManagerImage: 'nosana/resource-manager:1',
+      rcloneMount: {
+        image: 'rclone/rclone:1.68.2',
+        cacheMaxSize: '10G',
+      },
       nodeVersion: '0.0.0',
       hostDir: '/nosana-host',
       port: 8080,
@@ -54,6 +58,8 @@ describe('readJobRuntimeServerConfig', () => {
         JOB_RUNTIME_PORT: '9000',
         JOB_RUNTIME_DATA_DIR: '/data',
         JOB_RUNTIME_CONSOLE: 'entries',
+        RCLONE_IMAGE: 'rclone/rclone:custom',
+        RCLONE_CACHE_MAX_SIZE: '25G',
       }),
     ).toEqual({
       jobAddress: 'job',
@@ -71,6 +77,10 @@ describe('readJobRuntimeServerConfig', () => {
         containerImage: 'nosana/frpc:1',
       },
       resourceManagerImage: 'nosana/resource-manager:1',
+      rcloneMount: {
+        image: 'rclone/rclone:custom',
+        cacheMaxSize: '25G',
+      },
       nodeVersion: '1.2.3',
       hostDir: '/host',
       port: 9000,

@@ -1,7 +1,15 @@
 import type { Container } from 'dockerode';
 import type { DockerAuth, OpState, Resource } from '@nosana/kit';
+import type { MountPropagation } from '@nosana/container-orchestrator';
 
 import type { GpuSampler } from './gpu/gpuSampler.js';
+import type { S3RcloneSpec } from './rclone/rcloneVolumeSpec.js';
+
+/** Cloud-backed mount driver plugged into `JobVolumes` (e.g. `RcloneMountManager`). */
+export interface CloudVolumeMounter {
+  ensureMount(spec: S3RcloneSpec, controller?: AbortController): Promise<string>;
+  unmountAll(): Promise<void>;
+}
 
 /**
  * The flow records the container provider writes on top of the task
@@ -22,7 +30,13 @@ export interface ProviderFlowStore {
 }
 
 /** A volume mounted into an operation's container. */
-export type VolumeMount = { dest: string; name: string; readonly?: boolean };
+export type VolumeMount = {
+  dest: string;
+  name: string;
+  readonly?: boolean;
+  type?: 'volume' | 'bind';
+  propagation?: MountPropagation;
+};
 
 /**
  * The images and remote resources a job uses, out of a cache shared by every
@@ -61,4 +75,6 @@ export type ContainerProviderConfig = {
   gpu?: GpuSampler;
   /** Keeps every operation's container out of swap (see InlineJob.noSwap). */
   noSwap?: boolean;
+  /** Live cloud-volume mount driver shared by every operation in the job. */
+  rcloneMounts?: CloudVolumeMounter;
 };

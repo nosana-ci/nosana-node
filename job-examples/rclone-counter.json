@@ -1,0 +1,58 @@
+{
+  "version": "0.1",
+  "type": "container",
+  "volumes": {
+    "workspace": {
+      "type": "s3",
+      "bucket": "my-bucket/rclone-demo",
+      "url": "http://local-s3:9000",
+      "IAM": {
+        "REGION": "us-east-1",
+        "ACCESS_KEY_ID": "testkey",
+        "SECRET_ACCESS_KEY": "testsecret"
+      }
+    }
+  },
+  "ops": [
+    {
+      "id": "increment-counter",
+      "type": "container/run",
+      "args": {
+        "image": "alpine:3.20",
+        "cmd": [
+          "sh",
+          "-c",
+          "FILE=/workspace/counter.txt; if [ -f \"$FILE\" ]; then COUNT=$(cat \"$FILE\"); NEXT=$((COUNT + 1)); echo \"Found existing counter: $COUNT -> incrementing to $NEXT\"; else NEXT=1; echo \"No counter file found -> initializing to $NEXT\"; fi; echo \"$NEXT\" > \"$FILE\"; echo \"Run $NEXT at $(date -u +%FT%TZ)\" >> /workspace/history.log; echo '--- history.log ---'; cat /workspace/history.log"
+        ],
+        "volumes": [
+          {
+            "name": "workspace",
+            "dest": "/workspace"
+          }
+        ]
+      }
+    },
+    {
+      "id": "verify-readonly",
+      "type": "container/run",
+      "execution": {
+        "depends_on": ["increment-counter"]
+      },
+      "args": {
+        "image": "alpine:3.20",
+        "cmd": [
+          "sh",
+          "-c",
+          "echo \"Read-only op sees counter=$(cat /workspace/counter.txt)\" && (touch /workspace/nope 2>&1 && exit 1 || echo 'Read-only mount enforced')"
+        ],
+        "volumes": [
+          {
+            "name": "workspace",
+            "dest": "/workspace",
+            "readonly": true
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -6,6 +6,11 @@ import {
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from './host/contract.js';
+import {
+  DEFAULT_RCLONE_CACHE_MAX_SIZE,
+  DEFAULT_RCLONE_IMAGE,
+  type RcloneMountConfig,
+} from './provider/rclone/rcloneVolumeSpec.js';
 
 /**
  * What the node tells the sidecar: the job, and the host the job runs on. An
@@ -29,6 +34,8 @@ export type JobRuntimeServerConfig = {
   frp: { serverAddr: string; serverPort: number; containerImage: string };
   /** The image that downloads remote resources into volumes. */
   resourceManagerImage: string;
+  /** Opt-in live rclone FUSE mounts for authenticated S3 resources. */
+  rcloneMount?: RcloneMountConfig;
   /** The node's own version, surfaced to workloads as %%global.version%%. */
   nodeVersion: string;
   /** The job's directory the node shares, its socket in it (see host/contract.ts). */
@@ -51,6 +58,13 @@ function port(value: string | undefined, name: string, fallback: number): number
     throw new Error(`${name} is not a port: ${value}`);
   }
   return parsed;
+}
+
+function readRcloneMountConfig(env: NodeJS.ProcessEnv): RcloneMountConfig {
+  return {
+    image: env.RCLONE_IMAGE?.trim() || DEFAULT_RCLONE_IMAGE,
+    cacheMaxSize: env.RCLONE_CACHE_MAX_SIZE?.trim() || DEFAULT_RCLONE_CACHE_MAX_SIZE,
+  };
 }
 
 /** The job runtime's configuration from its environment. Throws on a bad one. */
@@ -94,6 +108,7 @@ export function readJobRuntimeServerConfig(env: NodeJS.ProcessEnv): JobRuntimeSe
       containerImage: required(env, 'FRP_SERVER_IMAGE'),
     },
     resourceManagerImage: required(env, 'RESOURCE_MANAGER_IMAGE'),
+    rcloneMount: readRcloneMountConfig(env),
     nodeVersion: env.NOSANA_NODE_VERSION?.trim() || '0.0.0',
     hostDir: env.JOB_RUNTIME_HOST_DIR?.trim() || JOB_RUNTIME_HOST_DIR,
     port: port(env.JOB_RUNTIME_PORT, 'JOB_RUNTIME_PORT', JOB_RUNTIME_PORT),
