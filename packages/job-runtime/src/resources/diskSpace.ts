@@ -69,6 +69,34 @@ export async function probeContainerStorageFreeBytes(
   return Number(stats.bavail) * Number(stats.bsize);
 }
 
+interface ErrorLikeRecord {
+  code?: unknown;
+  errno?: unknown;
+  message?: unknown;
+  reported?: unknown;
+  cause?: unknown;
+  json?: unknown;
+  originalError?: unknown;
+}
+
+function hasDirectNoSpaceMarker(record: ErrorLikeRecord): boolean {
+  if (record.code === 'ENOSPC' || record.errno === -28) return true;
+  return (
+    typeof record.message === 'string' && NO_SPACE_PATTERN.test(record.message)
+  );
+}
+
+function hasNestedNoSpaceError(
+  record: ErrorLikeRecord,
+  visited: Set<unknown>,
+): boolean {
+  const nested = [record.cause, record.json, record.originalError];
+  if (Array.isArray(record.reported)) {
+    nested.push(...record.reported);
+  }
+  return nested.some((entry) => isNoSpaceError(entry, visited));
+}
+
 /**
  * Whether an error (or any wrapped cause / reported download failure)
  * indicates the container storage filesystem ran out of disk space.
@@ -81,30 +109,8 @@ export function isNoSpaceError(
   if (!error || typeof error !== 'object' || visited.has(error)) return false;
   visited.add(error);
 
-  const record = error as {
-    code?: unknown;
-    errno?: unknown;
-    message?: unknown;
-    reported?: unknown;
-    cause?: unknown;
-    json?: unknown;
-    originalError?: unknown;
-  };
-
-  if (record.code === 'ENOSPC' || record.errno === -28) return true;
-  if (typeof record.message === 'string' && NO_SPACE_PATTERN.test(record.message)) {
-    return true;
-  }
-  if (
-    Array.isArray(record.reported) &&
-    record.reported.some((entry) => isNoSpaceError(entry, visited))
-  ) {
-    return true;
-  }
-
+  const record = error as ErrorLikeRecord;
   return (
-    isNoSpaceError(record.cause, visited) ||
-    isNoSpaceError(record.json, visited) ||
-    isNoSpaceError(record.originalError, visited)
+    hasDirectNoSpaceMarker(record) || hasNestedNoSpaceError(record, visited)
   );
 }

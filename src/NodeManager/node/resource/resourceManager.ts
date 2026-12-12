@@ -151,6 +151,19 @@ export class ResourceManager {
     this.sweepTimer = undefined;
   }
 
+  /** Runs `task` while the periodic idle sweep is active, stopping it when `task` settles. */
+  public async withPeriodicSweep<T>(
+    shouldRun: () => boolean,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    this.startPeriodicSweep(shouldRun);
+    try {
+      return await task();
+    } finally {
+      this.stopPeriodicSweep();
+    }
+  }
+
   /**
    * @param liveJob A job this node still runs, whose runtime outlived the
    *   node's last process: its sidecar is left running for the node to

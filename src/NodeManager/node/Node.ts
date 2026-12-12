@@ -85,11 +85,7 @@ export class BasicNode {
       options.trustedExecutionRuntime,
       nodeOrchestrationHooks(this.repository),
     );
-    this.resourceManager = new ResourceManager(
-      this.containerOrchestration,
-      this.repository,
-      { reclaimSocketDir: store.dir },
-    );
+    this.resourceManager = new ResourceManager(this.containerOrchestration, this.repository, { reclaimSocketDir: store.dir });
 
     this.provider = new Provider(
       this.containerOrchestration,
@@ -305,15 +301,10 @@ export class BasicNode {
          * and running a job, the job's sidecar runs it on and the next node
          * takes it over. The claim and the finish in between are not.
          */
-        this.resourceManager.startPeriodicSweep(() => !this.jobRunning);
-        let run;
-        try {
-          run = await updateWatcher.leaveDuring(
-            this.runHandler.startRunMonitoring(periodicHealthcheck),
-          );
-        } finally {
-          this.resourceManager.stopPeriodicSweep();
-        }
+        const run = await this.resourceManager.withPeriodicSweep(
+          () => !this.jobRunning,
+          () => updateWatcher.leaveDuring(this.runHandler.startRunMonitoring(periodicHealthcheck)),
+        );
 
         /**
          * Once we have found a run in the queue, we want to stop this run monitoring

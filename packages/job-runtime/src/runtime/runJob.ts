@@ -39,17 +39,8 @@ import { JobDefinitionStrategySelector } from '../logistics/JobDefinitionStrateg
 import { ResultReturnStrategySelector } from '../logistics/ResultReturnStrategy.js';
 import { ContainerProvider } from '../provider/ContainerProvider.js';
 import type { JobResources } from '../provider/ports.js';
-import { FileResourceRecords } from '../resources/FileResourceRecords.js';
-import { ImageCache } from '../resources/ImageCache.js';
-import { createJobResources } from '../resources/jobResources.js';
+import { createJobRuntimeResources } from '../resources/createJobRuntimeResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
-import { ProgressBarReporter } from '../resources/progressBarReporter.js';
-import { collectProtectedJobResources } from '../resources/protectedJobResources.js';
-import {
-  DiskSpaceReclaimer,
-  HOURLY_RECLAIM_INTERVAL_MS,
-} from '../resources/reclaimDiskSpace.js';
-import { VolumeCache } from '../resources/VolumeCache.js';
 import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
 import { SshAccessManager } from '../provider/SshAccessManager.js';
 import { sshSidecarFilters } from '../provider/sshSidecar.js';
@@ -178,63 +169,20 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     ),
   );
 
-  const records = new FileResourceRecords(
-    seed.resources,
-    path.join(config.hostDir, JOB_RUNTIME_FILES.resources),
-  );
-  const targetFreeGb = seed.resources.minDiskSpaceGb ?? 0;
-
-  // Who the job is for, its onchain IPFS definition (which carries receive
-  // logistics), and the definition currently executing (for disk-reclaim protection).
   let project = '';
   let envelope: JobDefinition | undefined;
   let activeDefinition: JobDefinition | undefined;
 
-  const imageCache = new ImageCache(orchestration, records, seed.resources.marketImages);
-  const infraImages = [config.frp.containerImage, config.resourceManagerImage];
-  let volumeCache: VolumeCache;
-
-  const protectedResources = () =>
-    collectProtectedJobResources(
-      store.getFlow(job)?.jobDefinition ?? activeDefinition,
-      {
-        project: project || undefined,
-        infraImages,
-        activeVolumes: volumeCache?.activeProtectedVolumes,
-      },
-    );
-
-  const reclaimer = new DiskSpaceReclaimer({
+  const { resources, stopReclaimTimer } = createJobRuntimeResources({
     orchestration,
-    records,
-    getMarketImages: () => imageCache.marketImages,
-    getMarketVolumes: () => volumeCache.marketVolumeKeys,
-    protectedImages: () => protectedResources().images,
-    protectedVolumes: () => protectedResources().volumes,
-  });
-
-  volumeCache = new VolumeCache(orchestration, records, config.resourceManagerImage, {
-    marketVolumes: seed.resources.marketVolumes,
-    progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
-    reclaimSocketDir: config.hostDir,
-    onReclaim: (neededBytes) => reclaimer.reclaim(targetFreeGb, true, { neededBytes }),
-  });
-
-  const resources = createJobResources(
-    orchestration,
-    imageCache,
-    volumeCache,
+    snapshot: seed.resources,
+    hostDir: config.hostDir,
+    frpImage: config.frp.containerImage,
+    resourceManagerImage: config.resourceManagerImage,
     store,
-    { reclaimer, targetFreeGb },
-  );
-
-  const reclaimTimer = setInterval(() => {
-    void reclaimer.reclaim(targetFreeGb, true).catch((error) => {
-      console.error(`Periodic disk reclamation failed: ${describeError(error)}`);
-    });
-  }, HOURLY_RECLAIM_INTERVAL_MS);
-  reclaimTimer.unref();
-  const stopReclaimTimer = () => clearInterval(reclaimTimer);
+    getActiveDefinition: () => store.getFlow(job)?.jobDefinition ?? activeDefinition,
+    getProject: () => project,
+  });
 
   // An inline run has no job onchain to resolve or serve.
   const chain =

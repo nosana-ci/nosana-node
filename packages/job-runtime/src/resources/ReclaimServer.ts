@@ -129,6 +129,59 @@ export async function attachReclaimSocket(
 }
 
 /**
+ * Reference-counted tracker of resource keys and Docker volume names currently
+ * being downloaded, so live reclamation never evicts an in-flight download.
+ */
+export class ActiveVolumeTracker {
+  private readonly counts = new Map<string, number>();
+
+  get keys(): ReadonlySet<string> {
+    return new Set(this.counts.keys());
+  }
+
+  public async track<T>(names: string[], run: () => Promise<T>): Promise<T> {
+    for (const key of names) {
+      this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    }
+    try {
+      return await run();
+    } finally {
+      for (const key of names) {
+        const remaining = (this.counts.get(key) ?? 1) - 1;
+        if (remaining <= 0) this.counts.delete(key);
+        else this.counts.set(key, remaining);
+      }
+    }
+  }
+}
+
+/**
+ * Runs a resource-manager download with an optional per-container
+ * `ReclaimServer` unix socket mounted and cleaned up automatically.
+ */
+export async function withReclaimSocketSession<T>(
+  options: {
+    socketDir?: string;
+    onReclaim?: ReclaimHandler;
+    orchestration: Pick<ContainerOrchestrationInterface, 'resolveHostPath'>;
+    args: ContainerCreateOptions;
+  },
+  run: (containerArgs: ContainerCreateOptions) => Promise<T>,
+): Promise<T> {
+  const { server, containerArgs } = await attachReclaimSocket(
+    options.socketDir,
+    options.onReclaim,
+    options.orchestration,
+    options.args,
+  );
+  try {
+    return await run(containerArgs);
+  } finally {
+    await server?.close();
+  }
+}
+
+/**
  * Minimal HTTP-over-unix-socket server that lets the `resource-manager`
  * download container trigger centralized LRU disk reclamation via
  * `POST /reclaim`.
