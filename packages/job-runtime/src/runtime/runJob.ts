@@ -171,12 +171,13 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let envelope: JobDefinition | undefined;
   let activeDefinition: JobDefinition | undefined;
 
-  const { resources, stopReclaimTimer } = createJobRuntimeResources({
+  const { resources, reclaimSpace, stopReclaimTimer } = createJobRuntimeResources({
     orchestration,
     snapshot: seed.resources,
     hostDir: config.hostDir,
     frpImage: config.frp.containerImage,
     resourceManagerImage: config.resourceManagerImage,
+    rcloneImage: config.rcloneMount?.image,
     store,
     getActiveDefinition: () => store.getFlow(job)?.jobDefinition ?? activeDefinition,
     getProject: () => project,
@@ -189,13 +190,9 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       : undefined;
   const events = new EventEmitter();
 
-  const { sshAccess, provider, closeVolumes } = createRuntimeProvider(
-    orchestration,
-    store,
-    resources,
-    config,
-    inline,
-  );
+  const { sshAccess, provider, closeVolumes } = createRuntimeProvider({
+    orchestration, store, resources, config, inline, reclaimSpace,
+  });
 
   // Aborts what is in flight when the node stops the job: resolution, the
   // api-listen waits, requests to the node.

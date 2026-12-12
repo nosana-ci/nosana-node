@@ -18,6 +18,35 @@ export type RcloneMountConfig = {
   minFreeSpace: string;
 };
 
+/** Reclaim hook called proactively on mount and reactively on VFS `outOfSpace`. */
+export type RcloneSpaceReclaimer = (options: {
+  neededBytes?: number;
+  forceEvictOne?: boolean;
+}) => Promise<unknown>;
+
+const SIZE_UNIT_MULTIPLIERS: Record<string, number> = {
+  '': 1,
+  b: 1,
+  k: 1024,
+  ki: 1024,
+  m: 1024 ** 2,
+  mi: 1024 ** 2,
+  g: 1024 ** 3,
+  gi: 1024 ** 3,
+  t: 1024 ** 4,
+  ti: 1024 ** 4,
+};
+
+/** Parses an rclone-style size string (e.g. `10G`, `512M`, `256Mi`) into bytes. */
+export function parseRcloneSizeBytes(size: string): number | undefined {
+  const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*([kmgt]i?|b)?$/i);
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const multiplier = SIZE_UNIT_MULTIPLIERS[(match[2] ?? '').toLowerCase()];
+  if (!Number.isFinite(amount) || amount < 0 || !multiplier) return undefined;
+  return Math.floor(amount * multiplier);
+}
+
 /** PoC top-level S3 cloud volume definition under `JobDefinition.volumes`. */
 export type S3VolumeDefinition = {
   type: 's3';

@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ContainerCreateOptions } from 'dockerode';
 import {
   JOB_LABEL,
   parseLogFrames,
@@ -9,16 +8,22 @@ import {
 } from '@nosana/container-orchestrator';
 
 import {
+  postRcloneRc,
   waitForRcloneReady,
   waitForVfsFlush,
   type FlushProgress,
+  type VfsStatsResponse,
 } from './rcloneRcClient.js';
 import {
-  buildRcloneEnv,
-  buildRcloneMountCmd,
+  buildRcloneSidecarOptions,
+  RC_SOCKET_NAME,
+} from './rcloneSidecarOptions.js';
+import {
+  parseRcloneSizeBytes,
   RCLONE_MOUNT_SERVICE,
   rcloneMountId,
   type RcloneMountConfig,
+  type RcloneSpaceReclaimer,
   type S3RcloneSpec,
 } from './rcloneVolumeSpec.js';
 
@@ -26,11 +31,15 @@ const READY_TIMEOUT_MS = 30_000;
 const FLUSH_STALL_TIMEOUT_MS = 60_000;
 const FLUSH_MAX_WAIT_MS = 30 * 60_000;
 const FLUSH_LOG_INTERVAL_MS = 5_000;
-const CONTAINER_MOUNT_ROOT = '/mnt/rclone';
-const CONTAINER_MOUNT_DATA = '/mnt/rclone/data';
-const CONTAINER_CACHE_DIR = '/cache';
-const CONTAINER_RC_DIR = '/rc';
-const RC_SOCKET_NAME = 'rclone.sock';
+const OUT_OF_SPACE_POLL_MS = 15_000;
+
+export type RcloneMountManagerOptions = {
+  jobId: string;
+  hostDir: string;
+  config: RcloneMountConfig;
+  reclaimSpace?: RcloneSpaceReclaimer;
+  outOfSpacePollIntervalMs?: number;
+};
 
 type ActiveRcloneMount = {
   mountId: string;
@@ -50,6 +59,13 @@ type ActiveRcloneMount = {
 export class RcloneMountManager {
   private readonly active = new Map<string, ActiveRcloneMount>();
   private readonly pending = new Map<string, Promise<ActiveRcloneMount>>();
+  private readonly jobId: string;
+  private readonly hostDir: string;
+  private readonly config: RcloneMountConfig;
+  private readonly reclaimSpace?: RcloneSpaceReclaimer;
+  private readonly outOfSpacePollIntervalMs: number;
+  private outOfSpaceTimer?: NodeJS.Timeout;
+  private checkingOutOfSpace = false;
 
   constructor(
     private readonly orchestration: ContainerOrchestrationInterface,
@@ -57,10 +73,15 @@ export class RcloneMountManager {
       image: string,
       options?: { controller?: AbortController },
     ) => Promise<void>,
-    private readonly jobId: string,
-    private readonly hostDir: string,
-    private readonly config: RcloneMountConfig,
-  ) {}
+    options: RcloneMountManagerOptions,
+  ) {
+    this.jobId = options.jobId;
+    this.hostDir = options.hostDir;
+    this.config = options.config;
+    this.reclaimSpace = options.reclaimSpace;
+    this.outOfSpacePollIntervalMs =
+      options.outOfSpacePollIntervalMs ?? OUT_OF_SPACE_POLL_MS;
+  }
 
   /** Ensures a live rclone mount exists for `spec` and returns its host path. */
   public async ensureMount(
@@ -74,6 +95,7 @@ export class RcloneMountManager {
 
   /** Flushes dirty VFS writes, stops every rclone sidecar, and removes cache volumes and dirs. */
   public async unmountAll(): Promise<void> {
+    this.stopOutOfSpaceWatcher();
     const mounts = [...this.active.values()];
     this.active.clear();
 
@@ -98,6 +120,7 @@ export class RcloneMountManager {
     const promise = this.startSidecar(mountId, spec, controller)
       .then((mount) => {
         this.active.set(mountId, mount);
+        this.startOutOfSpaceWatcher();
         return mount;
       })
       .finally(() => {
@@ -112,6 +135,7 @@ export class RcloneMountManager {
     spec: S3RcloneSpec,
     controller?: AbortController,
   ): Promise<ActiveRcloneMount> {
+    await this.reclaimBeforeMount();
     await this.pullImage(this.config.image, { controller });
     await this.orchestration.createNetwork('NOSANA_GATEWAY', controller);
 
@@ -140,7 +164,8 @@ export class RcloneMountManager {
       this.orchestration.resolveHostPath(localRcDir),
     ]);
 
-    const createOptions = this.buildSidecarCreateOptions(spec, {
+    const createOptions = buildRcloneSidecarOptions(spec, this.config, {
+      jobId: this.jobId,
       containerName,
       cacheVolumeName,
       hostMntRoot,
@@ -172,67 +197,6 @@ export class RcloneMountManager {
     }
 
     return activeMount;
-  }
-
-  private buildSidecarCreateOptions(
-    spec: S3RcloneSpec,
-    paths: {
-      containerName: string;
-      cacheVolumeName: string;
-      hostMntRoot: string;
-      hostRcDir: string;
-    },
-  ): ContainerCreateOptions {
-    return {
-      name: paths.containerName,
-      Image: this.config.image,
-      Entrypoint: ['sh', '-c'],
-      Cmd: buildRcloneMountCmd(spec, {
-        mountTarget: CONTAINER_MOUNT_DATA,
-        cacheDir: CONTAINER_CACHE_DIR,
-        cacheMaxSize: this.config.cacheMaxSize,
-        minFreeSpace: this.config.minFreeSpace,
-        rcSocketPath: path.posix.join(CONTAINER_RC_DIR, RC_SOCKET_NAME),
-      }),
-      Env: buildRcloneEnv(spec),
-      Labels: {
-        [JOB_LABEL]: this.jobId,
-        [SERVICE_LABEL]: RCLONE_MOUNT_SERVICE,
-      },
-      NetworkingConfig: {
-        EndpointsConfig: { NOSANA_GATEWAY: {} },
-      },
-      HostConfig: {
-        NetworkMode: 'bridge',
-        Devices: [
-          {
-            PathOnHost: '/dev/fuse',
-            PathInContainer: '/dev/fuse',
-            CgroupPermissions: 'rwm',
-          },
-        ],
-        CapAdd: ['SYS_ADMIN'],
-        SecurityOpt: ['apparmor:unconfined'],
-        Mounts: [
-          {
-            Type: 'bind',
-            Source: paths.hostMntRoot,
-            Target: CONTAINER_MOUNT_ROOT,
-            BindOptions: { Propagation: 'rshared' },
-          },
-          {
-            Type: 'volume',
-            Source: paths.cacheVolumeName,
-            Target: CONTAINER_CACHE_DIR,
-          },
-          {
-            Type: 'bind',
-            Source: paths.hostRcDir,
-            Target: CONTAINER_RC_DIR,
-          },
-        ],
-      },
-    };
   }
 
   private async assertSidecarRunning(
@@ -326,5 +290,51 @@ export class RcloneMountManager {
       return logs.map((entry) => entry.log).join('').trim();
     }
     return rest.toString('utf8').trim();
+  }
+
+  private async reclaimBeforeMount(): Promise<void> {
+    if (!this.reclaimSpace) return;
+    const neededBytes = parseRcloneSizeBytes(this.config.cacheMaxSize);
+    await this.reclaimSpace({ neededBytes }).catch((error) => {
+      console.warn(`Proactive disk reclamation before rclone mount failed: ${String(error)}`);
+    });
+  }
+
+  private startOutOfSpaceWatcher(): void {
+    if (!this.reclaimSpace || this.outOfSpaceTimer) return;
+    this.outOfSpaceTimer = setInterval(() => {
+      void this.checkMountsForOutOfSpace();
+    }, this.outOfSpacePollIntervalMs);
+    this.outOfSpaceTimer.unref();
+  }
+
+  private stopOutOfSpaceWatcher(): void {
+    if (!this.outOfSpaceTimer) return;
+    clearInterval(this.outOfSpaceTimer);
+    this.outOfSpaceTimer = undefined;
+  }
+
+  private async checkMountsForOutOfSpace(): Promise<void> {
+    if (this.checkingOutOfSpace || !this.reclaimSpace) return;
+    this.checkingOutOfSpace = true;
+    try {
+      for (const mount of this.active.values()) {
+        const stats = await postRcloneRc<VfsStatsResponse>(
+          mount.localRcSocket,
+          '/vfs/stats',
+        ).catch(() => undefined);
+        if (stats?.diskCache?.outOfSpace === true) {
+          console.warn(
+            `rclone mount ${mount.containerName} reported VFS cache out of space; requesting disk reclamation`,
+          );
+          await this.reclaimSpace({ forceEvictOne: true }).catch((error) => {
+            console.warn(`Reactive disk reclamation for rclone failed: ${String(error)}`);
+          });
+          return;
+        }
+      }
+    } finally {
+      this.checkingOutOfSpace = false;
+    }
   }
 }

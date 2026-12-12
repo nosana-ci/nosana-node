@@ -27,7 +27,13 @@ describe('RcloneMountManager', () => {
     }
   });
 
-  async function createHarness(options: { sidecarExits?: boolean } = {}) {
+  async function createHarness(
+    options: {
+      sidecarExits?: boolean;
+      outOfSpace?: () => boolean;
+      outOfSpacePollIntervalMs?: number;
+    } = {},
+  ) {
     const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-rclone-mgr-'));
     const servers: http.Server[] = [];
 
@@ -44,7 +50,15 @@ describe('RcloneMountManager', () => {
         const sockPath = path.join(rcMount.Source, 'rclone.sock');
         const server = http.createServer((_req, res) => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ diskCache: { uploadsInProgress: 0, uploadsQueued: 0 } }));
+          res.end(
+            JSON.stringify({
+              diskCache: {
+                uploadsInProgress: 0,
+                uploadsQueued: 0,
+                outOfSpace: options.outOfSpace?.() ?? false,
+              },
+            }),
+          );
         });
         await new Promise<void>((resolve) => server.listen(sockPath, resolve));
         servers.push(server);
@@ -69,23 +83,32 @@ describe('RcloneMountManager', () => {
     } as unknown as ContainerOrchestrationInterface;
 
     const pullImage = vi.fn(async () => undefined);
-    const manager = new RcloneMountManager(orchestration, pullImage, 'job-123', hostDir, {
-      image: 'rclone/rclone:1.68.2',
-      cacheMaxSize: '1G',
-      minFreeSpace: '5G',
+    const reclaimSpace = vi.fn(async () => ({ ok: true }));
+    const manager = new RcloneMountManager(orchestration, pullImage, {
+      jobId: 'job-123',
+      hostDir,
+      config: {
+        image: 'rclone/rclone:1.68.2',
+        cacheMaxSize: '1G',
+        minFreeSpace: '5G',
+      },
+      reclaimSpace,
+      outOfSpacePollIntervalMs: options.outOfSpacePollIntervalMs ?? 60_000,
     });
 
-    return { hostDir, manager, orchestration, pullImage, runContainer };
+    return { hostDir, manager, orchestration, pullImage, runContainer, reclaimSpace };
   }
 
-  it('starts one sidecar per unique remote and deduplicates concurrent ensureMount calls', async () => {
-    const { manager, runContainer, orchestration } = await createHarness();
+  it('reclaims proactively on mount, deduplicates concurrent calls, and cleans up on unmount', async () => {
+    const { manager, runContainer, orchestration, reclaimSpace } = await createHarness();
 
     const [path1, path2] = await Promise.all([
       manager.ensureMount(SPEC),
       manager.ensureMount(SPEC),
     ]);
 
+    expect(reclaimSpace).toHaveBeenCalledTimes(1);
+    expect(reclaimSpace).toHaveBeenCalledWith({ neededBytes: 1024 ** 3 });
     expect(runContainer).toHaveBeenCalledTimes(1);
     expect(path1).toBe(path2);
     expect(path1).toMatch(/\/mnt\/data$/);
@@ -94,6 +117,24 @@ describe('RcloneMountManager', () => {
     await manager.unmountAll();
     expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1);
     expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers reactive disk reclamation when VFS reports outOfSpace mid-job', async () => {
+    let outOfSpace = false;
+    const { manager, reclaimSpace } = await createHarness({
+      outOfSpace: () => outOfSpace,
+      outOfSpacePollIntervalMs: 25,
+    });
+
+    await manager.ensureMount(SPEC);
+    expect(reclaimSpace).toHaveBeenCalledTimes(1);
+
+    outOfSpace = true;
+    await vi.waitFor(() => {
+      expect(reclaimSpace).toHaveBeenCalledWith({ forceEvictOne: true });
+    });
+
+    await manager.unmountAll();
   });
 
   it('fails fast with container logs and cleans up when sidecar exits early', async () => {

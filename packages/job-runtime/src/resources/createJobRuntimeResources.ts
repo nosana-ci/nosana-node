@@ -5,6 +5,7 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 
 import { JOB_RUNTIME_FILES } from '../host/contract.js';
 import type { JobResources } from '../provider/ports.js';
+import type { RcloneSpaceReclaimer } from '../provider/rclone/rcloneVolumeSpec.js';
 import type { FlowStore } from '../store/FlowStore.js';
 import { FileResourceRecords } from './FileResourceRecords.js';
 import { ImageCache } from './ImageCache.js';
@@ -24,6 +25,7 @@ export interface CreateJobRuntimeResourcesOptions {
   hostDir: string;
   frpImage: string;
   resourceManagerImage: string;
+  rcloneImage?: string;
   store: Pick<FlowStore, 'updateOpStateError'>;
   getActiveDefinition: () => JobDefinition | undefined;
   getProject: () => string | undefined;
@@ -36,7 +38,11 @@ export interface CreateJobRuntimeResourcesOptions {
  */
 export function createJobRuntimeResources(
   options: CreateJobRuntimeResourcesOptions,
-): { resources: JobResources; stopReclaimTimer: () => void } {
+): {
+  resources: JobResources;
+  reclaimSpace: RcloneSpaceReclaimer;
+  stopReclaimTimer: () => void;
+} {
   const records = new FileResourceRecords(
     options.snapshot,
     path.join(options.hostDir, JOB_RUNTIME_FILES.resources),
@@ -51,6 +57,7 @@ export function createJobRuntimeResources(
     ...(options.snapshot.protectedImages ?? []),
     options.frpImage,
     options.resourceManagerImage,
+    ...(options.rcloneImage ? [options.rcloneImage] : []),
   ];
   let volumeCache: VolumeCache;
 
@@ -100,6 +107,8 @@ export function createJobRuntimeResources(
 
   return {
     resources,
+    reclaimSpace: (reclaimOptions) =>
+      reclaimer.reclaim(targetFreeGb, true, reclaimOptions),
     stopReclaimTimer: () => clearInterval(reclaimTimer),
   };
 }

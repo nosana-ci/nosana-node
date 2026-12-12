@@ -4,6 +4,7 @@ import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
 import {
   buildRcloneEnv,
   buildRcloneMountCmd,
+  parseRcloneSizeBytes,
   parseS3VolumeSpec,
   rcloneMountId,
   type JobDefinitionWithVolumes,
@@ -204,5 +205,13 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       },
     );
     expect(sharedCmd).toContain('10s');
+  });
+
+  it('parses rclone size strings into bytes', () => {
+    expect(parseRcloneSizeBytes('10G')).toBe(10 * 1024 ** 3);
+    expect(parseRcloneSizeBytes('512M')).toBe(512 * 1024 ** 2);
+    expect(parseRcloneSizeBytes('256Ki')).toBe(256 * 1024);
+    expect(parseRcloneSizeBytes('1T')).toBe(1024 ** 4);
+    expect(parseRcloneSizeBytes('bad')).toBeUndefined();
   });
 });

@@ -91,7 +91,7 @@ describe('the job cache handoff', () => {
   });
 
   it('hands a job the node’s records, configured minDiskSpaceGb, and protected infra images', () => {
-    const { jobRuntime, frp, resourceManager, minDiskSpace } = configs();
+    const { jobRuntime, frp, resourceManager, rclone, minDiskSpace } = configs();
     expect(subject.manager.jobCacheSnapshot()).toEqual({
       images: subject.images,
       volumes: subject.volumes,
@@ -102,6 +102,7 @@ describe('the job cache handoff', () => {
         jobRuntime.containerImage,
         frp.containerImage,
         resourceManager.containerImage,
+        rclone.containerImage,
       ].filter(Boolean),
     });
   });

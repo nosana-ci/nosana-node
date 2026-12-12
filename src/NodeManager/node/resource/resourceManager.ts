@@ -284,11 +284,12 @@ export class ResourceManager {
   }
 
   private infraProtectedImages(): string[] {
-    const { jobRuntime, frp, resourceManager } = configs();
+    const { jobRuntime, frp, resourceManager, rclone } = configs();
     return [
       jobRuntime.containerImage,
       frp.containerImage,
       resourceManager.containerImage,
+      rclone.containerImage,
     ].filter(Boolean);
   }
 
