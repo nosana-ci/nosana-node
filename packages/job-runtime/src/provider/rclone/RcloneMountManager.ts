@@ -318,23 +318,38 @@ export class RcloneMountManager {
     if (this.checkingOutOfSpace || !this.reclaimSpace) return;
     this.checkingOutOfSpace = true;
     try {
-      for (const mount of this.active.values()) {
-        const stats = await postRcloneRc<VfsStatsResponse>(
-          mount.localRcSocket,
-          '/vfs/stats',
-        ).catch(() => undefined);
-        if (stats?.diskCache?.outOfSpace === true) {
-          console.warn(
-            `rclone mount ${mount.containerName} reported VFS cache out of space; requesting disk reclamation`,
-          );
-          await this.reclaimSpace({ forceEvictOne: true }).catch((error) => {
-            console.warn(`Reactive disk reclamation for rclone failed: ${String(error)}`);
-          });
-          return;
-        }
+      const state = await this.inspectActiveMountSpace();
+      if (state === 'out_of_space') {
+        await this.reclaimSpace({ forceEvictOne: true }).catch((error) => {
+          console.warn(`Reactive disk reclamation for rclone failed: ${String(error)}`);
+        });
+      } else if (state === 'active') {
+        await this.reclaimSpace({}).catch((error) => {
+          console.warn(`Periodic rclone disk reclamation failed: ${String(error)}`);
+        });
       }
     } finally {
       this.checkingOutOfSpace = false;
     }
+  }
+
+  private async inspectActiveMountSpace(): Promise<'idle' | 'active' | 'out_of_space'> {
+    let hasCachedData = false;
+    for (const mount of this.active.values()) {
+      const stats = await postRcloneRc<VfsStatsResponse>(
+        mount.localRcSocket,
+        '/vfs/stats',
+      ).catch(() => undefined);
+      if (stats?.diskCache?.outOfSpace === true) {
+        console.warn(
+          `rclone mount ${mount.containerName} reported VFS cache out of space; requesting disk reclamation`,
+        );
+        return 'out_of_space';
+      }
+      if ((stats?.diskCache?.bytesUsed ?? 0) > 0) {
+        hasCachedData = true;
+      }
+    }
+    return hasCachedData ? 'active' : 'idle';
   }
 }

@@ -23,7 +23,8 @@ describe('RcloneMountManager', () => {
 
   afterEach(async () => {
     while (cleanups.length > 0) {
-      await cleanups.pop()!();
+      const cleanup = cleanups.pop();
+      if (cleanup) await cleanup();
     }
   });
 
@@ -31,6 +32,7 @@ describe('RcloneMountManager', () => {
     options: {
       sidecarExits?: boolean;
       outOfSpace?: () => boolean;
+      bytesUsed?: () => number;
       outOfSpacePollIntervalMs?: number;
     } = {},
   ) {
@@ -44,9 +46,11 @@ describe('RcloneMountManager', () => {
       await fs.rm(hostDir, { recursive: true, force: true });
     });
 
-    const runContainer = vi.fn(async (createOpts: any) => {
+    type RunContainerOpts = { HostConfig: { Mounts: Array<{ Source: string; Target: string }> } };
+    const runContainer = vi.fn(async (createOpts: RunContainerOpts) => {
       if (!options.sidecarExits) {
-        const rcMount = createOpts.HostConfig.Mounts.find((m: any) => m.Target === '/rc');
+        const rcMount = createOpts.HostConfig.Mounts.find((m) => m.Target === '/rc');
+        if (!rcMount) throw new Error('missing /rc mount');
         const sockPath = path.join(rcMount.Source, 'rclone.sock');
         const server = http.createServer((_req, res) => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -55,6 +59,7 @@ describe('RcloneMountManager', () => {
               diskCache: {
                 uploadsInProgress: 0,
                 uploadsQueued: 0,
+                bytesUsed: options.bytesUsed?.() ?? 0,
                 outOfSpace: options.outOfSpace?.() ?? false,
               },
             }),
@@ -63,7 +68,7 @@ describe('RcloneMountManager', () => {
         await new Promise<void>((resolve) => server.listen(sockPath, resolve));
         servers.push(server);
       }
-      return { id: 'sidecar-1' } as any;
+      return { id: 'sidecar-1' };
     });
 
     const orchestration = {
@@ -132,6 +137,24 @@ describe('RcloneMountManager', () => {
     outOfSpace = true;
     await vi.waitFor(() => {
       expect(reclaimSpace).toHaveBeenCalledWith({ forceEvictOne: true });
+    });
+
+    await manager.unmountAll();
+  });
+
+  it('triggers threshold reclamation while VFS cache holds data mid-job', async () => {
+    let bytesUsed = 0;
+    const { manager, reclaimSpace } = await createHarness({
+      bytesUsed: () => bytesUsed,
+      outOfSpacePollIntervalMs: 25,
+    });
+
+    await manager.ensureMount(SPEC);
+    expect(reclaimSpace).toHaveBeenCalledTimes(1);
+
+    bytesUsed = 64 * 1024 * 1024;
+    await vi.waitFor(() => {
+      expect(reclaimSpace).toHaveBeenCalledWith({});
     });
 
     await manager.unmountAll();
