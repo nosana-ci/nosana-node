@@ -5,9 +5,8 @@ const stayAliveWakeups = new WeakMap<TaskManager, () => void>();
 /**
  * Keeps a `stay_alive` job alive after its execution plan finishes until the
  * job is aborted (via update, stop, expiry, or shutdown). While parked, an
- * operation or group restart can reactivate a group via
- * {@link beginParkedGroupActivation}; its operations drain here before the
- * manager parks again.
+ * operation or group restart can reactivate a group via {@link withActiveGroup};
+ * its operations drain here before the manager parks again.
  */
 export async function waitForStayAlive(this: TaskManager): Promise<void> {
   if (!this.definition.stay_alive) return;
@@ -25,22 +24,42 @@ export async function waitForStayAlive(this: TaskManager): Promise<void> {
   }
 }
 
-/** Whether the task manager is parked in `stay_alive` and can reactivate a group. */
-export function canActivateParkedGroup(this: TaskManager): boolean {
-  return (
-    stayAliveWakeups.has(this) && !this.mainAbortController.signal.aborted
-  );
+/**
+ * Throws `GROUP_NOT_ACTIVE` unless `group` is already running or the task
+ * manager is parked in `stay_alive` and ready to reactivate a group.
+ */
+export function assertGroupCanActivate(this: TaskManager, group: string): void {
+  if (this.currentGroup === group) return;
+
+  if (!stayAliveWakeups.has(this) || this.mainAbortController.signal.aborted) {
+    throw new Error('GROUP_NOT_ACTIVE');
+  }
 }
 
 /**
- * Transitions a parked `stay_alive` task manager into `group` so an operation
- * or group restart can register its work before waking {@link waitForStayAlive}.
- * Caller must invoke the returned wake callback once work is queued.
+ * Runs `work` with `group` active: directly when `group` is already running,
+ * or by reactivating `group` from a parked `stay_alive` wait and waking
+ * {@link waitForStayAlive} once `work` finishes queuing operations.
  */
-export function beginParkedGroupActivation(
+export async function withActiveGroup(
   this: TaskManager,
   group: string,
-): () => void {
+  work: () => void | Promise<void>,
+): Promise<void> {
+  if (this.currentGroup === group) {
+    await work();
+    return;
+  }
+
+  const wake = activateParkedGroup.call(this, group);
+  try {
+    await work();
+  } finally {
+    wake();
+  }
+}
+
+function activateParkedGroup(this: TaskManager, group: string): () => void {
   const wake = stayAliveWakeups.get(this);
   if (!wake || this.mainAbortController.signal.aborted) {
     throw new Error('GROUP_NOT_ACTIVE');

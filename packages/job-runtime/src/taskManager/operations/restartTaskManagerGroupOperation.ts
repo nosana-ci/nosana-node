@@ -1,11 +1,11 @@
 import TaskManager from '../TaskManager.js';
-import { beginParkedGroupActivation } from './stayAlive.js';
+import { withActiveGroup } from './stayAlive.js';
 
 /**
  * Restarts all operations in the given group sequentially.
  *
  * This method:
- * - Validates the group exists and is active
+ * - Validates the group exists and is active (or reactivates it while parked in `stay_alive`)
  * - Iterates through ops one-by-one, restarting each in order
  * - If any restart fails, it logs and continues to the next op
  */
@@ -22,12 +22,7 @@ export async function restartTaskManagerGroupOperations(
     throw new Error('GROUP_NOT_FOUND');
   }
 
-  const wakeStayAlive =
-    this.currentGroup === group
-      ? undefined
-      : beginParkedGroupActivation.call(this, group);
-
-  try {
+  await withActiveGroup.call(this, group, async () => {
     for (const id of groupContext.ops) {
       try {
         await this.restartTaskManagerOperation(group, id);
@@ -35,7 +30,5 @@ export async function restartTaskManagerGroupOperations(
         console.warn(`Failed to restart operation ${id}:`, err);
       }
     }
-  } finally {
-    wakeStayAlive?.();
-  }
+  });
 }
