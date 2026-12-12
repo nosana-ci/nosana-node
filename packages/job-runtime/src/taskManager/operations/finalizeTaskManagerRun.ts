@@ -4,6 +4,16 @@ import { outlivesRevision } from '../helpers/outlivesRevision.js';
 import type TaskManager from '../TaskManager.js';
 import { Statuses, StopReasons } from '../TaskManager.js';
 import { resolveStopReason } from './overtakeUpdateStop.js';
+import { waitForStayAlive } from './stayAlive.js';
+
+/**
+ * Finishes a TaskManager run after all planned groups have completed: keeps
+ * `stay_alive` jobs parked until aborted, then records the final flow state.
+ */
+export async function completeTaskManagerRun(this: TaskManager): Promise<void> {
+  await waitForStayAlive.call(this);
+  finalizeTaskManagerState.call(this);
+}
 
 /**
  * Records the outcome of a finished TaskManager run. A stop for a mid-job

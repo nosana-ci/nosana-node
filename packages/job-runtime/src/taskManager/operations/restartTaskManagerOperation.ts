@@ -1,4 +1,8 @@
 import TaskManager, { OperationProgressStatuses } from '../TaskManager.js';
+import {
+  beginParkedGroupActivation,
+  canActivateParkedGroup,
+} from './stayAlive.js';
 
 /**
  * Restarts a single operation (`opId`) within the currently running group (`group`).
@@ -17,36 +21,11 @@ export async function restartTaskManagerOperation(
   group: string,
   opId: string,
 ): Promise<void> {
-  /**
-   * Check if the provided group actually exists in the execution plan.
-   * If not, it likely means the group name is invalid or not registered.
-   */
-  const groupExists = this.executionPlan.some((ctx) => ctx.group === group);
-  if (!groupExists) throw new Error(`GROUP_NOT_FOUND`);
-
-  /**
-   * Only allow restart if the group is the one currently being executed.
-   * This prevents restarting ops from already-finished groups or future ones.
-   */
-  if (this.currentGroup !== group) {
-    throw new Error('GROUP_NOT_ACTIVE');
-  }
-
-  /**
-   * If the operation is already in the process of being restarted or stopped,
-   * we don't want to allow another concurrent mutation.
-   */
-  if (this.lockedOperations.has(opId)) {
-    throw new Error(`OPERATION_${this.lockedOperations.get(opId)}`);
-  }
-
-  /**
-   * Validate the operation exists up front, before we acquire the lock or kick
-   * off any async work. This lets the caller (HTTP handler) reject an invalid
-   * opId synchronously, and avoids leaving the operation permanently locked if
-   * the lookup were to fail later in the flow.
-   */
-  if (!this.opMap.has(opId)) throw new Error(`INVALID_OPID`);
+  const wakeStayAlive = validateAndActivateRestartTarget.call(
+    this,
+    group,
+    opId,
+  );
 
   // Mark this op as "RESTARTING" so no one else touches it mid-process
   this.lockedOperations.set(opId, 'RESTARTING');
@@ -172,4 +151,31 @@ export async function restartTaskManagerOperation(
       this.lockedOperations.delete(opId);
     }
   })();
+
+  wakeStayAlive?.();
+}
+
+function validateAndActivateRestartTarget(
+  this: TaskManager,
+  group: string,
+  opId: string,
+): (() => void) | undefined {
+  const groupContext = this.executionPlan.find((ctx) => ctx.group === group);
+  if (!groupContext) throw new Error('GROUP_NOT_FOUND');
+
+  if (this.currentGroup !== group && !canActivateParkedGroup.call(this)) {
+    throw new Error('GROUP_NOT_ACTIVE');
+  }
+
+  if (this.lockedOperations.has(opId)) {
+    throw new Error(`OPERATION_${this.lockedOperations.get(opId)}`);
+  }
+
+  if (!this.opMap.has(opId) || !groupContext.ops.includes(opId)) {
+    throw new Error('INVALID_OPID');
+  }
+
+  return this.currentGroup === group
+    ? undefined
+    : beginParkedGroupActivation.call(this, group);
 }

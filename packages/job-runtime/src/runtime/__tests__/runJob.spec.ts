@@ -1425,4 +1425,241 @@ describe('runJob', () => {
       expect(finalData.sshKeyGrants[job]).toEqual([{ sshPublicKey: SSH_KEY_B }]);
     });
   });
+
+  describe('stay_alive', () => {
+    const putDefinition = (body: unknown) =>
+      fetch(`${origin()}/job-definition`, {
+        method: 'POST',
+        headers: { authorization: 'owner', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const postStop = () =>
+      fetch(`${origin()}/stop`, {
+        method: 'POST',
+        headers: { authorization: 'owner' },
+      });
+
+    it('keeps the job alive after a failing op exits, allows POST /job-definition to deploy a fix, and respects the new stay_alive flag', async () => {
+      const seenImages: string[] = [];
+      h.run.mockImplementation(
+        async (_flow: Flow, op: any, _controller: AbortController, emitter: EventEmitter) => {
+          seenImages.push(op.args.image);
+          emitter.emit('start');
+          emitter.emit('exit', { exitCode: op.args.image === 'app:broken' ? 1 : 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({
+          stay_alive: true,
+          ops: [{ type: 'container/run', id: 'work', args: { image: 'app:broken' } }],
+        }),
+      );
+
+      let finished = false;
+      const { done } = await start();
+      void done.then(() => {
+        finished = true;
+      });
+
+      await vi.waitFor(() => expect(seenImages).toEqual(['app:broken']));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Broken op did not end or rotate the job; API stays live.
+      expect(finished).toBe(false);
+      expect(h.ipfs.pin).not.toHaveBeenCalled();
+      const opsRes = await fetch(`${origin()}/ops`, {
+        headers: { authorization: 'owner' },
+      });
+      expect(opsRes.status).toBe(200);
+
+      // Push a fixed revision that keeps stay_alive: true -> stays parked after finishing.
+      const v2 = definition({
+        stay_alive: true,
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:fixed-stay' } }],
+      });
+      expect((await putDefinition(v2)).status).toBe(202);
+      await vi.waitFor(() => expect(seenImages).toEqual(['app:broken', 'app:fixed-stay']));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(finished).toBe(false);
+      expect(h.ipfs.pin).not.toHaveBeenCalled();
+
+      // Push a revision with stay_alive omitted -> finishes automatically once its op exits.
+      const v3 = definition({
+        ops: [{ type: 'container/run', id: 'work', args: { image: 'app:final' } }],
+      });
+      expect((await putDefinition(v3)).status).toBe(202);
+
+      await done;
+      expect(seenImages).toEqual(['app:broken', 'app:fixed-stay', 'app:final']);
+      expect(last()).toMatchObject({
+        phase: 'success',
+        running: false,
+        exitCode: 0,
+        result: { ipfsHash: 'QmResult' },
+      });
+
+      const pinned = h.ipfs.pin.mock.calls[0][0] as {
+        status: string;
+        revisions?: Array<{ opStates: Array<{ operationId: string; status: string }> }>;
+      };
+      expect(pinned.status).toBe('success');
+      expect(
+        pinned.revisions?.map((rev) =>
+          rev.opStates.map(({ operationId, status }) => ({ operationId, status })),
+        ),
+      ).toEqual([
+        [{ operationId: 'work', status: 'failed' }],
+        [{ operationId: 'work', status: 'success' }],
+      ]);
+    });
+
+    it('keeps a pure reserve job (ops: [], stay_alive: true) alive until POST /stop', async () => {
+      h.ipfs.retrieve.mockResolvedValue(definition({ stay_alive: true, ops: [] }));
+
+      let finished = false;
+      const { done } = await start();
+      void done.then(() => {
+        finished = true;
+      });
+
+      await vi.waitFor(() => expect(h.ipfs.retrieve).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(finished).toBe(false);
+      expect(h.run).not.toHaveBeenCalled();
+      expect(h.ipfs.pin).not.toHaveBeenCalled();
+
+      const defRes = await fetch(`${origin()}/job-definition`, {
+        headers: { authorization: 'owner' },
+      });
+      expect(defRes.status).toBe(200);
+      expect(JSON.parse(await defRes.text())).toMatchObject({
+        stay_alive: true,
+        ops: [],
+      });
+
+      expect((await postStop()).status).toBe(200);
+      await done;
+
+      expect(last()).toMatchObject({
+        phase: 'success',
+        running: false,
+        exitCode: 0,
+        result: { ipfsHash: 'QmResult' },
+      });
+    });
+
+    it('allows restarting a failed op over the job API while parked, then ends cleanly on POST /stop', async () => {
+      let attempt = 0;
+      h.run.mockImplementation(
+        async (_flow: Flow, _op: any, _controller: AbortController, emitter: EventEmitter) => {
+          attempt++;
+          emitter.emit('start');
+          emitter.emit('exit', { exitCode: attempt === 1 ? 1 : 0 });
+          emitter.emit('end');
+        },
+      );
+
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({
+          stay_alive: true,
+          ops: [
+            {
+              type: 'container/run',
+              id: 'work',
+              args: { image: 'ubuntu' },
+              execution: { group: 'main' },
+            },
+          ],
+        }),
+      );
+
+      const { done } = await start();
+      await vi.waitFor(() => expect(attempt).toBe(1));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const restartRes = await fetch(`${origin()}/group/main/operation/work/restart`, {
+        method: 'POST',
+        headers: { authorization: 'owner' },
+      });
+      expect(restartRes.status).toBe(202);
+      await vi.waitFor(() => expect(attempt).toBe(2));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.ipfs.pin).not.toHaveBeenCalled();
+
+      expect((await postStop()).status).toBe(200);
+      await done;
+
+      expect(last()).toMatchObject({
+        phase: 'success',
+        running: false,
+        exitCode: 0,
+        result: { ipfsHash: 'QmResult' },
+      });
+    });
+
+    it('recovers cleanly across a sidecar restart while parked in stay_alive without re-running finished ops', async () => {
+      h.ipfs.retrieve.mockResolvedValue(
+        definition({
+          stay_alive: true,
+          ops: [{ type: 'container/run', id: 'work', args: { image: 'app:v1' } }],
+        }),
+      );
+
+      await start();
+      await vi.waitFor(() => expect(h.run).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const dbPath = path.join(dataDir, 'job.json');
+      const parkedSnapshot = fs.readFileSync(dbPath, 'utf8');
+      const parsed = JSON.parse(parkedSnapshot);
+      expect(parsed.flows[job].state.status).toBe('running');
+      expect(parsed.flows[job].state.endTime).toBeNull();
+      expect(parsed.flows[job].state.opStates[0].status).toBe('success');
+
+      await runtime!.close();
+      runtime = undefined;
+
+      // Restore the parked volume snapshot and start a new sidecar on the same dataDir.
+      fs.writeFileSync(dbPath, parkedSnapshot);
+      const stop2 = new Promise<string>((resolve) => (stopNow = resolve));
+      h.host.waitForStop = vi.fn(() => stop2);
+      h.run.mockClear();
+      h.ipfs.pin.mockClear();
+      vi.mocked(console.log).mockClear();
+
+      let finished = false;
+      const restarted = await start();
+      void restarted.done.then(() => {
+        finished = true;
+      });
+
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Finished op was NOT re-run, and the sidecar stayed parked in stay_alive.
+      expect(h.run).not.toHaveBeenCalled();
+      expect(finished).toBe(false);
+      expect(h.ipfs.pin).not.toHaveBeenCalled();
+
+      const restartedOps = await fetch(`${origin()}/ops`, {
+        headers: { authorization: 'owner' },
+      });
+      expect(restartedOps.status).toBe(200);
+      expect(await restartedOps.json()).toEqual({ work: 'finished' });
+
+      expect((await postStop()).status).toBe(200);
+      await restarted.done;
+
+      expect(last()).toMatchObject({
+        phase: 'success',
+        running: false,
+        exitCode: 0,
+        result: { ipfsHash: 'QmResult' },
+      });
+    });
+  });
 });
