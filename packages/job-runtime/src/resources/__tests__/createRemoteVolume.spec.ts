@@ -9,7 +9,7 @@ import type { ContainerCreateOptions } from 'dockerode';
 import { RequiredResource } from '@nosana/kit';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
-import { RECLAIM_CONTAINER_SOCKET } from '../ReclaimServer.js';
+import { RECLAIM_CONTAINER_SOCKET } from '../reclaimSocketSession.js';
 import { ResourceDownloadError, VolumeCache } from '../VolumeCache.js';
 import type { ResourceRecords, VolumeResource } from '../records.js';
 

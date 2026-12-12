@@ -28,12 +28,12 @@ export {
   type ReclaimOptions,
   type ReclaimResult,
 } from './reclaimDiskSpace.js';
+export { ReclaimServer, type ReclaimHandler } from './ReclaimServer.js';
 export {
   RECLAIM_CONTAINER_SOCKET,
-  ReclaimServer,
   withReclaimSocket,
-  type ReclaimHandler,
-} from './ReclaimServer.js';
+  withReclaimSocketSession,
+} from './reclaimSocketSession.js';
 export {
   collectProtectedJobResources,
   type ProtectedJobResourcesOptions,

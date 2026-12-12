@@ -30,11 +30,9 @@ import { createResourceName } from './helpers/createResourceName.js';
 import { createS3Args } from './helpers/createS3Args.js';
 import { ProgressBarReporter } from './progressBarReporter.js';
 import type { ResourceRecords } from './records.js';
-import {
-  ActiveVolumeTracker,
-  withReclaimSocketSession,
-  type ReclaimHandler,
-} from './ReclaimServer.js';
+import { ActiveVolumeTracker } from './ActiveVolumeTracker.js';
+import type { ReclaimHandler } from './ReclaimServer.js';
+import { withReclaimSocketSession } from './reclaimSocketSession.js';
 
 export {
   describeContainerState,
