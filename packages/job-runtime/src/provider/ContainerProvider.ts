@@ -30,6 +30,7 @@ import type {
   JobResources,
   ProviderFlowStore,
   SshSidecarSeeder,
+  VolumeMount,
 } from './ports.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
@@ -177,13 +178,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = op.args.volumes?.length
-          ? await this.resources.getSharedVolumes(
-              op.args.volumes,
-              controller,
-              flow.project,
-            )
-          : [];
+        const volumes = await getSharedVolumes(op.args, flow, this.resources, controller);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -717,6 +712,16 @@ function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {
   return (
     arg.gpu || (flow.jobDefinition.global && flow.jobDefinition.global.gpu)
   );
+}
+
+function getSharedVolumes(
+  arg: OperationArgsMap['container/run'],
+  flow: Flow,
+  resources: Pick<JobResources, 'getSharedVolumes'>,
+  controller: AbortController,
+): Promise<VolumeMount[]> {
+  if (!arg.volumes?.length) return Promise.resolve([]);
+  return resources.getSharedVolumes(arg.volumes, controller, flow.project);
 }
 
 function getAliases(args: OperationArgsMap['container/run']) {
