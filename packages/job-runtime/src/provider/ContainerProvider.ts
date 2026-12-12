@@ -30,11 +30,11 @@ import type {
   JobResources,
   ProviderFlowStore,
   SshSidecarSeeder,
-  VolumeMount,
 } from './ports.js';
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
 import { generateProxies, generateUrlSecretObject } from './expose.js';
+import { JobVolumes } from './JobVolumes.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
@@ -60,13 +60,17 @@ type OperationContainers = {
  * through the ports in ./ports.ts.
  */
 export class ContainerProvider implements OrchestrationProvider {
+  private readonly jobVolumes: JobVolumes;
+
   constructor(
     public readonly containerOrchestration: ContainerOrchestrationInterface,
     private readonly flows: ProviderFlowStore,
     private readonly resources: JobResources,
     private readonly seedSshSidecar: SshSidecarSeeder,
     private readonly config: ContainerProviderConfig,
-  ) {}
+  ) {
+    this.jobVolumes = new JobVolumes(containerOrchestration);
+  }
 
   private hostSocketPath?: Promise<string>;
   /** The runtime socket as a host path, which is what a bind source must be. */
@@ -178,7 +182,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = await getSharedVolumes(op.args, flow, this.resources, controller);
+        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -589,10 +593,10 @@ export class ContainerProvider implements OrchestrationProvider {
     try {
       emitter.emit('start');
 
-      const name = await this.resources.ensureSharedVolume(
+      const name = await this.jobVolumes.ensure(
+        flow.id,
         op.args.name,
         controller,
-        flow.project,
       );
 
       emitter.emit('updateOpHost', { name });
@@ -607,8 +611,8 @@ export class ContainerProvider implements OrchestrationProvider {
   }
 
   async taskManagerVolumeStopOperation() {
-    // Named volumes live in the project-scoped 24h cache (VolumeManager),
-    // not deleted when an operation or job stops.
+    // Job volumes are shared across operations and mid-job revisions,
+    // and removed once the job finishes by cleanupJobResources.
   }
 
   public runTaskManagerOperation(
@@ -704,16 +708,6 @@ function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {
   return (
     arg.gpu || (flow.jobDefinition.global && flow.jobDefinition.global.gpu)
   );
-}
-
-function getSharedVolumes(
-  arg: OperationArgsMap['container/run'],
-  flow: Flow,
-  resources: Pick<JobResources, 'getSharedVolumes'>,
-  controller: AbortController,
-): Promise<VolumeMount[]> {
-  if (!arg.volumes?.length) return Promise.resolve([]);
-  return resources.getSharedVolumes(arg.volumes, controller, flow.project);
 }
 
 function getAliases(args: OperationArgsMap['container/run']) {

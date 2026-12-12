@@ -21,18 +21,14 @@ function fixture(reauth = false) {
     hasVolume: vi.fn().mockResolvedValue(true),
     getVolume: vi.fn().mockResolvedValue('vol'),
   };
-  const sharedVolumes = {
-    getOrCreate: vi.fn().mockResolvedValue('shared-docker-vol'),
-  };
   const store = { updateOpStateError: vi.fn() };
   const resources = createJobResources(
     orchestration as any,
     images as any,
     volumes as any,
     store,
-    sharedVolumes as any,
   );
-  return { orchestration, images, volumes, sharedVolumes, store, resources };
+  return { orchestration, images, volumes, store, resources };
 }
 
 describe('createJobResources', () => {
@@ -98,52 +94,5 @@ describe('createJobResources', () => {
       ['job', 1, { event: 'resource-error', message: 'a' }],
       ['job', 1, { event: 'resource-error', message: 'b' }],
     ]);
-  });
-
-  it('resolves shared volumes with rw/ro modes without pulling resourceManagerImage', async () => {
-    const { orchestration, sharedVolumes, resources } = fixture();
-    sharedVolumes.getOrCreate
-      .mockResolvedValueOnce('vol-a')
-      .mockResolvedValueOnce('vol-b');
-    const controller = new AbortController();
-
-    const mounts = await resources.getSharedVolumes(
-      [
-        { name: 'model-cache', dest: '/cache' },
-        { name: 'dataset', dest: '/data', readonly: true },
-      ],
-      controller,
-      'p1',
-    );
-
-    expect(orchestration.pullImage).not.toHaveBeenCalled();
-    expect(sharedVolumes.getOrCreate).toHaveBeenNthCalledWith(
-      1,
-      'model-cache',
-      'p1',
-      controller,
-    );
-    expect(sharedVolumes.getOrCreate).toHaveBeenNthCalledWith(
-      2,
-      'dataset',
-      'p1',
-      controller,
-    );
-    expect(mounts).toEqual([
-      { name: 'vol-a', dest: '/cache', readonly: false },
-      { name: 'vol-b', dest: '/data', readonly: true },
-    ]);
-  });
-
-  it('ensures a single named shared volume without pulling resourceManagerImage', async () => {
-    const { orchestration, sharedVolumes, resources } = fixture();
-    sharedVolumes.getOrCreate.mockResolvedValueOnce('vol-cache');
-    const controller = new AbortController();
-
-    const volumeName = await resources.ensureSharedVolume('model-cache', controller, 'p1');
-
-    expect(orchestration.pullImage).not.toHaveBeenCalled();
-    expect(sharedVolumes.getOrCreate).toHaveBeenCalledWith('model-cache', 'p1', controller);
-    expect(volumeName).toBe('vol-cache');
   });
 });

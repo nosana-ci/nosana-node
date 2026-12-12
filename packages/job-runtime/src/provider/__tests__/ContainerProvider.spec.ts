@@ -109,8 +109,6 @@ describe('ContainerProvider', () => {
     mockResources = {
       pullImage: vi.fn().mockResolvedValue(undefined),
       getResourceVolumes: vi.fn().mockResolvedValue([]),
-      ensureSharedVolume: vi.fn().mockResolvedValue('shared-vol'),
-      getSharedVolumes: vi.fn().mockResolvedValue([]),
     };
 
     seedSshSidecar = vi.fn().mockResolvedValue(undefined);
@@ -620,7 +618,16 @@ describe('ContainerProvider', () => {
         expect(findWorkloadArgs()).not.toHaveProperty('shm_size');
       });
 
-      it('mounts shared volumes via resources.getSharedVolumes with rw and ro modes', async () => {
+      it('mounts op.args.volumes with rw default and explicit readonly mode, creating each volume once', async () => {
+        const created = new Set<string>();
+        mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
+          created.has(name),
+        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) created.add(name);
+          return { Name: name };
+        });
+
         const controller = new AbortController();
         const opWithVolumes: Operation<'container/run'> = {
           ...baseOp,
@@ -636,10 +643,6 @@ describe('ContainerProvider', () => {
           ...baseFlow,
           jobDefinition: { ...baseFlow.jobDefinition, ops: [opWithVolumes] },
         };
-        mockResources.getSharedVolumes.mockResolvedValue([
-          { name: 'docker-vol-cache', dest: '/cache', readonly: false },
-          { name: 'docker-vol-weights', dest: '/weights', readonly: true },
-        ]);
 
         await provider.taskManagerContainerRunOperation(
           flowWithVolumes,
@@ -648,18 +651,31 @@ describe('ContainerProvider', () => {
           new EventEmitter(),
         );
 
-        expect(mockResources.getSharedVolumes).toHaveBeenCalledWith(
-          opWithVolumes.args.volumes,
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledWith(
+          `${TEST_FLOW_ID}-model-cache`,
           controller,
-          TEST_PROJECT,
+        );
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledWith(
+          `${TEST_FLOW_ID}-weights`,
+          controller,
         );
         expect(findWorkloadArgs().volumes).toEqual([
-          { name: 'docker-vol-cache', dest: '/cache', readonly: false },
-          { name: 'docker-vol-weights', dest: '/weights', readonly: true },
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/cache', readonly: false },
+          { name: `${TEST_FLOW_ID}-weights`, dest: '/weights', readonly: true },
         ]);
       });
 
-      it('resolves legacy container/create-volume and op.args.volumes through the same project-scoped cache', async () => {
+      it('resolves legacy container/create-volume and op.args.volumes to the same job-scoped volume without deleting on op stop', async () => {
+        const created = new Set<string>();
+        mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
+          created.has(name),
+        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) created.add(name);
+          return { Name: name };
+        });
+        mockContainerOrchestration.deleteVolume = vi.fn();
+
         const controller = new AbortController();
         const createVolOp: Operation<'container/create-volume'> = {
           id: 'create-cache',
@@ -680,11 +696,6 @@ describe('ContainerProvider', () => {
             ops: [createVolOp, runOp],
           },
         };
-        mockContainerOrchestration.deleteVolume = vi.fn();
-        mockResources.ensureSharedVolume.mockResolvedValue('docker-vol-model-cache');
-        mockResources.getSharedVolumes.mockResolvedValue([
-          { name: 'docker-vol-model-cache', dest: '/models', readonly: true },
-        ]);
 
         const volEmitter = new EventEmitter();
         const hosts: { name: string }[] = [];
@@ -704,80 +715,23 @@ describe('ContainerProvider', () => {
         );
         await provider.stopTaskManagerOperation(flowWithCreateVol, createVolOp);
 
-        expect(mockResources.ensureSharedVolume).toHaveBeenCalledWith(
-          'model-cache',
-          controller,
-          TEST_PROJECT,
-        );
-        expect(hosts).toEqual([{ name: 'docker-vol-model-cache' }]);
-        expect(mockResources.getSharedVolumes).toHaveBeenCalledWith(
-          runOp.args.volumes,
-          controller,
-          TEST_PROJECT,
-        );
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledTimes(1);
+        expect(hosts).toEqual([{ name: `${TEST_FLOW_ID}-model-cache` }]);
         expect(findWorkloadArgs().volumes).toEqual([
-          { name: 'docker-vol-model-cache', dest: '/models', readonly: true },
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/models', readonly: true },
         ]);
         expect(mockContainerOrchestration.deleteVolume).not.toHaveBeenCalled();
       });
 
-      it('shares one volume across concurrent rw/ro operations and sequential operations', async () => {
-        const { VolumeCache } = await import('../../resources/VolumeCache.js');
-        const { SharedVolumeCache } = await import('../../resources/SharedVolumeCache.js');
-        const { createJobResources } = await import('../../resources/jobResources.js');
-        const recordsMap: Record<string, Record<string, unknown>> = {};
+      it('shares one job-scoped volume across concurrent rw/ro operations and sequential operations', async () => {
         const createdVolumes = new Set<string>();
-        let volCounter = 0;
-
-        mockContainerOrchestration.createVolume = vi.fn(async () => {
-          const name = `shared-vol-${++volCounter}`;
-          createdVolumes.add(name);
-          return { Name: name };
-        });
         mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
           createdVolumes.has(name),
         );
-
-        const records = {
-          getImageResource: vi.fn(),
-          updateImageResource: vi.fn(),
-          getVolumeResource: vi.fn((k: string) => recordsMap[k] as never),
-          updateVolumeResource: vi.fn((k: string, f: Record<string, unknown>) => {
-            recordsMap[k] = { ...recordsMap[k], ...f };
-          }),
-          deleteVolumeResource: vi.fn((k: string) => {
-            delete recordsMap[k];
-          }),
-        };
-        const volumeCache = new VolumeCache(
-          mockContainerOrchestration,
-          records,
-          'resource-manager:test',
-        );
-        const sharedVolumeCache = new SharedVolumeCache(
-          mockContainerOrchestration,
-          records,
-        );
-        const realResources = createJobResources(
-          mockContainerOrchestration,
-          { requiresReauth: vi.fn(() => false), setImage: vi.fn() } as never,
-          volumeCache,
-          { updateOpStateError: vi.fn() },
-          sharedVolumeCache,
-        );
-        const sharedProvider = new ContainerProvider(
-          mockContainerOrchestration,
-          mockFlows,
-          realResources,
-          seedSshSidecar,
-          {
-            frp: {
-              serverAddr: TEST_SERVER_ADDRESS,
-              serverPort: TEST_SERVER_PORT,
-              containerImage: TEST_FRPC_IMAGE,
-            },
-          },
-        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) createdVolumes.add(name);
+          return { Name: name };
+        });
 
         const writerOp: Operation<'container/run'> = {
           id: 'writer',
@@ -813,13 +767,13 @@ describe('ContainerProvider', () => {
 
         // Journey 1: Concurrent operations mount the exact same volume (rw + ro)
         await Promise.all([
-          sharedProvider.taskManagerContainerRunOperation(
+          provider.taskManagerContainerRunOperation(
             multiOpFlow,
             writerOp,
             new AbortController(),
             new EventEmitter(),
           ),
-          sharedProvider.taskManagerContainerRunOperation(
+          provider.taskManagerContainerRunOperation(
             multiOpFlow,
             readerOp,
             new AbortController(),
@@ -828,7 +782,7 @@ describe('ContainerProvider', () => {
         ]);
 
         // Journey 2: Sequential operation after completion mounts the exact same volume
-        await sharedProvider.taskManagerContainerRunOperation(
+        await provider.taskManagerContainerRunOperation(
           multiOpFlow,
           syncOp,
           new AbortController(),
@@ -843,13 +797,13 @@ describe('ContainerProvider', () => {
           )[1].volumes;
 
         expect(mountsFor('writer:1')).toEqual([
-          { name: 'shared-vol-1', dest: '/cache', readonly: false },
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/cache', readonly: false },
         ]);
         expect(mountsFor('reader:1')).toEqual([
-          { name: 'shared-vol-1', dest: '/models', readonly: true },
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/models', readonly: true },
         ]);
         expect(mountsFor('sync:1')).toEqual([
-          { name: 'shared-vol-1', dest: '/upload', readonly: true },
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/upload', readonly: true },
         ]);
       });
     });

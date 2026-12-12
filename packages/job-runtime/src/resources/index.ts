@@ -14,7 +14,6 @@ export {
   findReportedErrors,
 } from './VolumeCache.js';
 export { createResourceName } from './helpers/createResourceName.js';
-export { SharedVolumeCache, createSharedVolumeKey } from './SharedVolumeCache.js';
 export { nosanaBucket } from './helpers/nosanaBucket.js';
 export { ProgressBarReporter } from './progressBarReporter.js';
 export { MultiProgressBarReporter } from './multiProgressBarReporter.js';

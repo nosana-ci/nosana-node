@@ -4,8 +4,10 @@ import type { JobDefinition } from '@nosana/kit';
 import { cleanupJobResources } from '../cleanupJobResources.js';
 
 describe('cleanupJobResources', () => {
-  it('deletes authenticated private images and leaves all named volumes (create-volume and op.args.volumes) in the 24h cache', async () => {
+  it('deletes job volumes from both op.args.volumes and legacy container/create-volume across revisions, plus private images', async () => {
     const orchestration = {
+      hasVolume: vi.fn().mockResolvedValue(true),
+      deleteVolume: vi.fn().mockResolvedValue(undefined),
       deleteImage: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -17,7 +19,7 @@ describe('cleanupJobResources', () => {
           { type: 'container/create-volume', id: 'legacy-vol', args: { name: 'scratch' } },
           {
             type: 'container/run',
-            id: 'worker',
+            id: 'writer',
             args: {
               image: 'private.reg/app:v1',
               authentication: {
@@ -31,10 +33,31 @@ describe('cleanupJobResources', () => {
           },
         ],
       },
+      {
+        version: '0.1',
+        type: 'container',
+        ops: [
+          {
+            type: 'container/run',
+            id: 'sync',
+            args: {
+              image: 'amazon/aws-cli:latest',
+              volumes: [
+                { name: 'model-cache', dest: '/cache', readonly: true },
+                { name: 'extra', dest: '/extra' },
+              ],
+            },
+          },
+        ],
+      },
     ];
 
-    await cleanupJobResources(orchestration, definitions);
+    await cleanupJobResources(orchestration, 'job-42', definitions);
 
+    expect(orchestration.deleteVolume).toHaveBeenCalledTimes(3);
+    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
+    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-model-cache');
+    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-extra');
     expect(orchestration.deleteImage).toHaveBeenCalledTimes(1);
     expect(orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
   });

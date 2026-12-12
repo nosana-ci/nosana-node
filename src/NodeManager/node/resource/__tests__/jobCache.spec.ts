@@ -29,7 +29,6 @@ function makeSubject() {
   };
   const orchestration = {
     hasImage: vi.fn(async () => true),
-    listImages: vi.fn(async () => []),
     deleteImage: vi.fn(async () => undefined),
     listVolumes: vi.fn(async () => [{ Name: 'v1' }]),
     deleteVolume: vi.fn(async () => undefined),
@@ -85,106 +84,5 @@ describe('the job cache handoff', () => {
 
     expect(subject.orchestration.deleteImage).toHaveBeenCalledWith('ubuntu');
     expect(subject.orchestration.deleteVolume).toHaveBeenCalledWith('v1');
-  });
-
-  describe('shared volumes 24h cache lifecycle', () => {
-    const SHARED_KEY = 'volume::model-cache::ProjectA';
-
-    it('persists shared volumes from job cache changes and keeps them within 24 hours', async () => {
-      subject.orchestration.listVolumes.mockResolvedValue([
-        { Name: 'v1' },
-        { Name: 'docker-shared-1' },
-      ]);
-
-      subject.manager.applyJobCacheChanges({
-        version: 1,
-        images: {},
-        volumes: {
-          [SHARED_KEY]: {
-            volume: 'docker-shared-1',
-            lastUsed: OLD,
-            usage: 2,
-            required: false,
-            pending: false,
-            project: 'ProjectA',
-          },
-        },
-      });
-
-      expect(subject.volumes[SHARED_KEY].project).toBe('ProjectA');
-      expect(subject.volumes[SHARED_KEY].lastUsed.getTime()).toBeGreaterThan(OLD.getTime());
-
-      await subject.manager.resyncResourcesDB();
-
-      expect(subject.orchestration.deleteVolume).not.toHaveBeenCalledWith('docker-shared-1');
-      expect(subject.volumes[SHARED_KEY]).toBeDefined();
-    });
-
-    it('expires shared volumes after 24 hours of inactivity', async () => {
-      const twentyFiveHoursAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
-      subject.volumes[SHARED_KEY] = {
-        volume: 'docker-shared-expired',
-        lastUsed: twentyFiveHoursAgo,
-        usage: 1,
-        required: false,
-        pending: false,
-        project: 'ProjectA',
-      };
-      subject.orchestration.listVolumes.mockResolvedValue([
-        { Name: 'v1' },
-        { Name: 'docker-shared-expired' },
-      ]);
-
-      await subject.manager.resyncResourcesDB();
-
-      expect(subject.orchestration.deleteVolume).toHaveBeenCalledWith('docker-shared-expired');
-      expect(subject.volumes[SHARED_KEY]).toBeUndefined();
-    });
-
-    it('removes stale shared volume DB entries when the Docker volume is already gone', async () => {
-      subject.volumes[SHARED_KEY] = {
-        volume: 'docker-shared-missing',
-        lastUsed: new Date(),
-        usage: 1,
-        required: false,
-        pending: false,
-        project: 'ProjectA',
-      };
-      subject.orchestration.listVolumes.mockResolvedValue([{ Name: 'v1' }]);
-
-      await subject.manager.resyncResourcesDB();
-
-      expect(subject.orchestration.deleteVolume).not.toHaveBeenCalledWith('docker-shared-missing');
-      expect(subject.volumes[SHARED_KEY]).toBeUndefined();
-    });
-
-    it('prunes cached shared volumes while preserving required market volumes', async () => {
-      subject.volumes[SHARED_KEY] = {
-        volume: 'docker-shared-1',
-        lastUsed: new Date(),
-        usage: 1,
-        required: false,
-        pending: false,
-        project: 'ProjectA',
-      };
-      subject.volumes['https://models.nosana.io/market'] = {
-        volume: 'docker-market-1',
-        lastUsed: new Date(),
-        usage: 1,
-        required: true,
-        pending: false,
-      };
-      subject.orchestration.listVolumes.mockResolvedValue([
-        { Name: 'docker-shared-1' },
-        { Name: 'docker-market-1' },
-      ]);
-
-      await subject.manager.prune();
-
-      expect(subject.orchestration.deleteVolume).toHaveBeenCalledWith('docker-shared-1');
-      expect(subject.orchestration.deleteVolume).not.toHaveBeenCalledWith('docker-market-1');
-      expect(subject.volumes[SHARED_KEY]).toBeUndefined();
-      expect(subject.volumes['https://models.nosana.io/market']).toBeDefined();
-    });
   });
 });
