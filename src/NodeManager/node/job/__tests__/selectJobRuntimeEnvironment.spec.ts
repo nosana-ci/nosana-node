@@ -137,6 +137,7 @@ describe('selectJobRuntimeEnvironment', () => {
         frp: { serverAddr: 'frp.example.com', serverPort: 7000, containerImage: 'frpc:1' },
         resourceManagerImage: 'resource-manager:1',
         nodeVersion: pkg.version,
+        getMinDiskSpaceGb: expect.any(Function),
       },
       {
         hypervisor: vi.mocked(QemuHypervisor).mock.instances[0],

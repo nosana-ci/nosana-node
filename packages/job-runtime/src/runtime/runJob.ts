@@ -44,6 +44,11 @@ import { ImageCache } from '../resources/ImageCache.js';
 import { createJobResources } from '../resources/jobResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
 import { ProgressBarReporter } from '../resources/progressBarReporter.js';
+import { collectProtectedJobResources } from '../resources/protectedJobResources.js';
+import {
+  DiskSpaceReclaimer,
+  HOURLY_RECLAIM_INTERVAL_MS,
+} from '../resources/reclaimDiskSpace.js';
 import { VolumeCache } from '../resources/VolumeCache.js';
 import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
 import { SshAccessManager } from '../provider/SshAccessManager.js';
@@ -177,15 +182,59 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     seed.resources,
     path.join(config.hostDir, JOB_RUNTIME_FILES.resources),
   );
+  const targetFreeGb = seed.resources.minDiskSpaceGb ?? 0;
+
+  // Who the job is for, its onchain IPFS definition (which carries receive
+  // logistics), and the definition currently executing (for disk-reclaim protection).
+  let project = '';
+  let envelope: JobDefinition | undefined;
+  let activeDefinition: JobDefinition | undefined;
+
+  const imageCache = new ImageCache(orchestration, records, seed.resources.marketImages);
+  const infraImages = [config.frp.containerImage, config.resourceManagerImage];
+  let volumeCache: VolumeCache;
+
+  const protectedResources = () =>
+    collectProtectedJobResources(
+      store.getFlow(job)?.jobDefinition ?? activeDefinition,
+      {
+        project: project || undefined,
+        infraImages,
+        activeVolumes: volumeCache?.activeProtectedVolumes,
+      },
+    );
+
+  const reclaimer = new DiskSpaceReclaimer({
+    orchestration,
+    records,
+    getMarketImages: () => imageCache.marketImages,
+    getMarketVolumes: () => volumeCache.marketVolumeKeys,
+    protectedImages: () => protectedResources().images,
+    protectedVolumes: () => protectedResources().volumes,
+  });
+
+  volumeCache = new VolumeCache(orchestration, records, config.resourceManagerImage, {
+    marketVolumes: seed.resources.marketVolumes,
+    progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
+    reclaimSocketDir: config.hostDir,
+    onReclaim: (neededBytes) => reclaimer.reclaim(targetFreeGb, true, { neededBytes }),
+  });
+
   const resources = createJobResources(
     orchestration,
-    new ImageCache(orchestration, records, seed.resources.marketImages),
-    new VolumeCache(orchestration, records, config.resourceManagerImage, {
-      marketVolumes: seed.resources.marketVolumes,
-      progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
-    }),
+    imageCache,
+    volumeCache,
     store,
+    { reclaimer, targetFreeGb },
   );
+
+  const reclaimTimer = setInterval(() => {
+    void reclaimer.reclaim(targetFreeGb, true).catch((error) => {
+      console.error(`Periodic disk reclamation failed: ${describeError(error)}`);
+    });
+  }, HOURLY_RECLAIM_INTERVAL_MS);
+  reclaimTimer.unref();
+  const stopReclaimTimer = () => clearInterval(reclaimTimer);
 
   // An inline run has no job onchain to resolve or serve.
   const chain =
@@ -212,11 +261,6 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let result: JobRuntimeResult | undefined;
   let serviceReady = false;
   const revisions = new JobRevisionRunner(job, store, provider, sshAccess, stopping.signal);
-
-  // Who the job is for, and its onchain IPFS definition: that, not the one
-  // send logistics resolve, carries the receive logistics.
-  let project = '';
-  let envelope: JobDefinition | undefined;
 
   // One status in flight at a time, so none overtakes another; behind it
   // waits only the latest. Nothing but finish() waits for a send.
@@ -334,6 +378,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         if (!definition || !validate(definition)) return;
       }
 
+      activeDefinition = definition;
       await revisions.run(project, resolved.host, definition, {
         execute: runTaskManager,
         onBeforeStart: () => { serviceReady = false; },
@@ -347,6 +392,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
 
   /** What is left once the job is over: its result, for the node. */
   async function finish(): Promise<void> {
+    stopReclaimTimer();
     endExpiryBackstop();
     await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
     summarise();
@@ -617,6 +663,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   return {
     done,
     async close() {
+      stopReclaimTimer();
       stop(StopReasons.QUIT);
       await done.catch(() => undefined);
       runtimeLog.close();

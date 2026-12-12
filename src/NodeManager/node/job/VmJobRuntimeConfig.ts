@@ -21,6 +21,8 @@ export interface VmJobRuntimeConfig extends JobRuntimeNodeSettings {
   shutdownGraceMs?: number;
   /** How often the console is read for what the guest wrote since; 250 ms by default. */
   outputPollMs?: number;
+  /** Target free disk space in GiB passed into each guest's seed. */
+  getMinDiskSpaceGb?: () => number;
 }
 
 /** What the runtime runs its VMs with; injectable for tests. */

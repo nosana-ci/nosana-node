@@ -1,15 +1,28 @@
 import { HFResource, Market, RequiredResource } from '@nosana/kit';
 import { JOB_RUNTIME_CONTAINER_PREFIX } from '@nosana/job-runtime/host';
-import type {
-  ResourceCacheChanges,
-  ResourceCacheSnapshot,
+import {
+  DiskSpaceReclaimer,
+  HOURLY_RECLAIM_INTERVAL_MS,
+  type FreeBytesProbe,
+  type ReclaimOptions,
+  type ReclaimResult,
+  type ResourceCacheChanges,
+  type ResourceCacheSnapshot,
 } from '@nosana/job-runtime/resources';
 
+import { configs } from '../../configs/configs.js';
 import { HostManager } from '../market/hostManager.js';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 import { NodeRepository } from '../../repository/NodeRepository.js';
 import { ImageManager, RequiredImage } from './image/imageManager.js';
 import { VolumeManager } from './volume/volumeManager.js';
+
+export interface ResourceManagerOptions {
+  /** Directory for `resource-manager` unix sockets during market downloads. */
+  reclaimSocketDir?: string;
+  /** Injectable free-space probe for deterministic testing. */
+  getFreeBytes?: FreeBytesProbe;
+}
 
 /**
  * The market endpoint reports an HF resource's model as `url`, the field it
@@ -42,11 +55,11 @@ export function normalizeMarketResources(
 export type MarketRequiredImage =
   | string
   | {
-    name: string;
-    server?: string;
-    username?: string;
-    password?: string;
-  };
+      name: string;
+      server?: string;
+      username?: string;
+      password?: string;
+    };
 
 /**
  * Translates market required images into the shape the pull path reads.
@@ -72,6 +85,10 @@ export function normalizeMarketImages(
 
 export class ResourceManager {
   private required_market: string | undefined;
+  private marketMinDiskSpaceGb: number | undefined;
+  private readonly reclaimer: DiskSpaceReclaimer;
+  private sweepTimer: NodeJS.Timeout | undefined;
+  private sweepInFlight = false;
 
   public images: ImageManager;
   public volumes: VolumeManager;
@@ -79,9 +96,59 @@ export class ResourceManager {
   constructor(
     private containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
+    options: ResourceManagerOptions = {},
   ) {
     this.images = new ImageManager(containerOrchestration, repository);
-    this.volumes = new VolumeManager(containerOrchestration, repository);
+    this.volumes = new VolumeManager(containerOrchestration, repository, {
+      reclaimSocketDir: options.reclaimSocketDir,
+      onReclaim: (neededBytes) =>
+        this.reclaimDiskSpace(this.minDiskSpaceGb, false, { neededBytes }),
+    });
+    this.reclaimer = new DiskSpaceReclaimer({
+      orchestration: containerOrchestration,
+      records: repository,
+      getMarketImages: () => this.images.marketImages,
+      getMarketVolumes: () => this.volumes.marketVolumeKeys,
+      protectedImages: () => this.infraProtectedImages(),
+      protectedVolumes: () => this.volumes.activeProtectedVolumes,
+      getFreeBytes: options.getFreeBytes,
+    });
+  }
+
+  /** Active market's target free disk space in GiB, falling back to `.env` `MIN_DISK_SPACE`. */
+  get minDiskSpaceGb(): number {
+    return this.marketMinDiskSpaceGb ?? configs().minDiskSpace;
+  }
+
+  /** Delegates disk-space reclamation to the centralized LRU reclaimer. */
+  public reclaimDiskSpace(
+    targetFreeGb: number,
+    pruneRequired: boolean,
+    options?: ReclaimOptions,
+  ): Promise<ReclaimResult> {
+    return this.reclaimer.reclaim(targetFreeGb, pruneRequired, options);
+  }
+
+  /**
+   * Starts an `.unref()`ed periodic sweep while the node is idle/queued,
+   * expiring 24h-old resources and reclaiming disk space below `minDiskSpaceGb`.
+   */
+  public startPeriodicSweep(
+    shouldRun: () => boolean,
+    intervalMs: number = HOURLY_RECLAIM_INTERVAL_MS,
+  ): void {
+    this.stopPeriodicSweep();
+    this.sweepTimer = setInterval(() => {
+      void this.runPeriodicSweep(shouldRun);
+    }, intervalMs);
+    this.sweepTimer.unref();
+  }
+
+  /** Stops any active periodic idle reclamation sweep. */
+  public stopPeriodicSweep(): void {
+    if (!this.sweepTimer) return;
+    clearInterval(this.sweepTimer);
+    this.sweepTimer = undefined;
   }
 
   /**
@@ -98,6 +165,7 @@ export class ResourceManager {
 
     await this.images.resyncImagesDB();
     await this.volumes.resyncResourcesDB();
+    await this.reclaimDiskSpace(this.minDiskSpaceGb, false);
 
     if (this.required_market) {
       await this.fetchMarketRequiredResources(this.required_market);
@@ -134,7 +202,8 @@ export class ResourceManager {
         // A container that will not go stays tracked for the next resync rather
         // than being forgotten; the volume it holds is reclaimed once it does.
         console.error(
-          `Failed to clean up leftover container ${name ?? id}: ${(err as Error).message
+          `Failed to clean up leftover container ${name ?? id}: ${
+            (err as Error).message
           }`,
         );
         continue;
@@ -146,22 +215,25 @@ export class ResourceManager {
   public async fetchMarketRequiredResources(market: Market | string): Promise<void> {
     this.required_market = typeof market === 'string' ? market : market.address.toString();
 
-    try {
-      const data = await HostManager.getMarketRequiredResources(this.required_market);
+    const data = await HostManager.getMarketRequiredResources(this.required_market);
 
-      if (!data) {
-        return;
-      }
-
-      await this.images.pullMarketRequiredImages(
-        normalizeMarketImages(data.required_images),
-      );
-      await this.volumes.pullMarketRequiredVolumes(
-        normalizeMarketResources(data.required_remote_resources),
-      );
-    } catch (error) {
-      throw error;
+    if (!data) {
+      return;
     }
+
+    this.marketMinDiskSpaceGb =
+      typeof data.min_disk_space_gb === 'number' &&
+      Number.isFinite(data.min_disk_space_gb) &&
+      data.min_disk_space_gb >= 0
+        ? data.min_disk_space_gb
+        : undefined;
+
+    await this.images.pullMarketRequiredImages(
+      normalizeMarketImages(data.required_images),
+    );
+    await this.volumes.pullMarketRequiredVolumes(
+      normalizeMarketResources(data.required_remote_resources),
+    );
   }
 
   /** The records a job's sidecar starts from (see FileResourceRecords). */
@@ -171,6 +243,7 @@ export class ResourceManager {
       volumes: this.repository.getVolumesResources(),
       marketImages: [...this.images.marketImages],
       marketVolumes: this.volumes.marketVolumeKeys,
+      minDiskSpaceGb: this.minDiskSpaceGb,
     };
   }
 
@@ -182,7 +255,8 @@ export class ResourceManager {
   public applyJobCacheChanges(changes: ResourceCacheChanges): void {
     const lastUsed = new Date();
     for (const [image, record] of Object.entries(changes.images ?? {})) {
-      this.repository.updateImageResource(image, { ...record, lastUsed });
+      if (record) this.repository.updateImageResource(image, { ...record, lastUsed });
+      else this.repository.deleteImageResource(image);
     }
     for (const [key, record] of Object.entries(changes.volumes ?? {})) {
       if (record) this.repository.updateVolumeResource(key, { ...record, lastUsed });
@@ -193,5 +267,32 @@ export class ResourceManager {
   public async prune(): Promise<void> {
     await this.images.pruneImages();
     await this.volumes.pruneVolumes();
+  }
+
+  private infraProtectedImages(): string[] {
+    const { jobRuntime, frp, resourceManager } = configs();
+    return [
+      jobRuntime.containerImage,
+      frp.containerImage,
+      resourceManager.containerImage,
+    ].filter(Boolean);
+  }
+
+  private async runPeriodicSweep(shouldRun: () => boolean): Promise<void> {
+    if (this.sweepInFlight || !shouldRun()) return;
+    this.sweepInFlight = true;
+    try {
+      await this.images.resyncImagesDB();
+      await this.volumes.resyncResourcesDB();
+      await this.reclaimDiskSpace(this.minDiskSpaceGb, false);
+    } catch (error) {
+      console.error(
+        `Periodic disk reclamation sweep failed: ${
+          (error as Error).message ?? String(error)
+        }`,
+      );
+    } finally {
+      this.sweepInFlight = false;
+    }
   }
 }

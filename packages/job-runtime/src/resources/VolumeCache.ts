@@ -24,6 +24,10 @@ import { createS3Args } from './helpers/createS3Args.js';
 import { extractLogsAndResultsFromLogBuffer } from './helpers/extractLogsAndResultsFromLogBuffer.js';
 import { ProgressBarReporter } from './progressBarReporter.js';
 import type { ResourceRecords } from './records.js';
+import {
+  attachReclaimSocket,
+  type ReclaimHandler,
+} from './ReclaimServer.js';
 
 /**
  * Renders the runtime state that says why the download stopped, for inclusion in
@@ -145,6 +149,9 @@ export class VolumeCache {
   /** Keys of the volumes the market requires: shared, and never expired. */
   protected marketVolumes: Set<string>;
   protected progressBarReporter: ProgressBarReporter;
+  private readonly reclaimSocketDir?: string;
+  private readonly onReclaim?: ReclaimHandler;
+  private readonly activeVolumeCounts = new Map<string, number>();
 
   constructor(
     protected containerOrchestration: ContainerOrchestrationInterface,
@@ -155,10 +162,21 @@ export class VolumeCache {
       marketVolumes?: Iterable<string>;
       /** Its calls are the download progress in the logs. */
       progressBarReporter?: ProgressBarReporter;
+      /** Directory where a unix socket is served for `resource-manager` to request reclamation. */
+      reclaimSocketDir?: string;
+      /** Handler invoked when `resource-manager` posts to `RECLAIM_SOCKET`. */
+      onReclaim?: ReclaimHandler;
     } = {},
   ) {
     this.marketVolumes = new Set(options.marketVolumes);
     this.progressBarReporter = options.progressBarReporter ?? new ProgressBarReporter();
+    this.reclaimSocketDir = options.reclaimSocketDir;
+    this.onReclaim = options.onReclaim;
+  }
+
+  /** Resource keys and Docker volume names of downloads currently in progress. */
+  get activeProtectedVolumes(): ReadonlySet<string> {
+    return new Set(this.activeVolumeCounts.keys());
   }
 
   /** Keys of the volumes the market requires, which every project may reuse. */
@@ -380,7 +398,22 @@ export class VolumeCache {
     controller: AbortController,
     syncing = false,
   ): Promise<void> {
-    const container = await this.containerOrchestration.runContainer(args);
+    this.trackActiveVolumes(name, volume);
+    const { server: reclaimServer, containerArgs } = await attachReclaimSocket(
+      this.reclaimSocketDir,
+      this.onReclaim,
+      this.containerOrchestration,
+      args,
+    );
+
+    let container;
+    try {
+      container = await this.containerOrchestration.runContainer(containerArgs);
+    } catch (error) {
+      await reclaimServer?.close();
+      this.untrackActiveVolumes(name, volume);
+      throw error;
+    }
 
     try {
       const logStream = await container.logs({
@@ -423,7 +456,7 @@ export class VolumeCache {
               valueFiles: logJSON.count.current,
             });
           }
-        } catch (error) { }
+        } catch { }
       });
 
       const { StatusCode } = await container.wait({
@@ -487,6 +520,9 @@ export class VolumeCache {
       } catch { }
 
       throw error;
+    } finally {
+      await reclaimServer?.close();
+      this.untrackActiveVolumes(name, volume);
     }
 
     this.progressBarReporter.stop(
@@ -494,6 +530,20 @@ export class VolumeCache {
     );
 
     await this.containerOrchestration.stopAndDeleteContainer(container.id);
+  }
+
+  private trackActiveVolumes(...keys: string[]): void {
+    for (const key of keys) {
+      this.activeVolumeCounts.set(key, (this.activeVolumeCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  private untrackActiveVolumes(...keys: string[]): void {
+    for (const key of keys) {
+      const remaining = (this.activeVolumeCounts.get(key) ?? 1) - 1;
+      if (remaining <= 0) this.activeVolumeCounts.delete(key);
+      else this.activeVolumeCounts.set(key, remaining);
+    }
   }
 
   public async setVolume(

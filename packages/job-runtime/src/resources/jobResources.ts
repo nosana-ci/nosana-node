@@ -4,17 +4,91 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 
 import type { JobResources, VolumeMount } from '../provider/ports.js';
 import type { FlowStore } from '../store/FlowStore.js';
+import { isNoSpaceError } from './diskSpace.js';
 import { createResourceName } from './helpers/createResourceName.js';
 import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
 import type { ImageCache } from './ImageCache.js';
+import type { DiskSpaceReclaimer } from './reclaimDiskSpace.js';
 import { ResourceDownloadError, type VolumeCache } from './VolumeCache.js';
+
+export interface JobReclaimConfig {
+  reclaimer: DiskSpaceReclaimer;
+  targetFreeGb: number;
+  getProtected?: () => {
+    images?: Iterable<string>;
+    volumes?: Iterable<string>;
+  };
+}
+
+interface ReclaimScope {
+  images?: () => Iterable<string>;
+  volumes?: () => Iterable<string>;
+}
+
+function mergeIterables(
+  a?: Iterable<string>,
+  b?: Iterable<string>,
+): string[] {
+  const merged = new Set<string>(a);
+  if (b) {
+    for (const item of b) merged.add(item);
+  }
+  return [...merged];
+}
+
+function createReclaimHelpers(reclaim?: JobReclaimConfig) {
+  const buildProtection = (scope: ReclaimScope) => {
+    const base = reclaim?.getProtected?.();
+    return {
+      protectedImages: mergeIterables(base?.images, scope.images?.()),
+      protectedVolumes: mergeIterables(base?.volumes, scope.volumes?.()),
+    };
+  };
+
+  const reclaimBefore = async (scope: ReclaimScope): Promise<void> => {
+    if (!reclaim) return;
+    await reclaim.reclaimer.reclaim(
+      reclaim.targetFreeGb,
+      true,
+      buildProtection(scope),
+    );
+  };
+
+  const withNoSpaceRetry = async <T>(
+    action: () => Promise<T>,
+    scope: ReclaimScope,
+  ): Promise<T> => {
+    try {
+      return await action();
+    } catch (error) {
+      if (!reclaim || !isNoSpaceError(error)) throw error;
+
+      const result = await reclaim.reclaimer.reclaim(
+        reclaim.targetFreeGb,
+        true,
+        {
+          forceEvictOne: true,
+          ...buildProtection(scope),
+        },
+      );
+      if (result.evicted <= 0 && result.freedBytes <= 0) throw error;
+
+      return await action();
+    }
+  };
+
+  return { reclaimBefore, withNoSpaceRetry };
+}
 
 /**
  * An operation's remote resources as volumes. Logged as the node's
  * ResourceManager was, which is what the job log's download lines read.
  */
 class ResourceVolumes {
-  constructor(private readonly volumes: VolumeCache) {}
+  constructor(
+    private readonly volumes: VolumeCache,
+    private readonly reclaim: ReturnType<typeof createReclaimHelpers>,
+  ) {}
 
   async getResourceVolumes(
     resources: Resource[],
@@ -42,13 +116,30 @@ class ResourceVolumes {
       // reuse does not clear the claim; the shared key carries none. The key
       // itself is the source of truth here, not this job's lock state.
       const claimedForProject = resourceKey !== createResourceName(resource);
+      const existingVolume = await this.volumes.getVolume(resource, resourceKey);
+      let currentVolume = existingVolume;
 
-      await this.volumes.createRemoteVolume(
-        resource,
-        controller,
-        resourceKey,
-        claimedForProject ? project : undefined,
-      );
+      const scope: ReclaimScope = {
+        images: () => [this.volumes.resourceManagerImage],
+        volumes: () => (currentVolume ? [resourceKey, currentVolume] : [resourceKey]),
+      };
+
+      await this.reclaim.reclaimBefore(scope);
+      await this.reclaim.withNoSpaceRetry(async () => {
+        try {
+          currentVolume = await this.volumes.createRemoteVolume(
+            resource,
+            controller,
+            resourceKey,
+            claimedForProject ? project : undefined,
+          );
+        } catch (error) {
+          currentVolume =
+            (await this.volumes.getVolume(resource, resourceKey)) ?? currentVolume;
+          throw error;
+        }
+      }, scope);
+
       if ((await this.volumes.hasVolume(resource, resourceKey)) === false) {
         throw new Error(`Missing required resource ${createResourceName(resource)}.`);
       }
@@ -80,8 +171,13 @@ export function createJobResources(
   images: ImageCache,
   volumes: VolumeCache,
   store: Pick<FlowStore, 'updateOpStateError'>,
+  reclaim?: JobReclaimConfig,
 ): JobResources {
-  const resourceVolumes = createLoggingProxy(new ResourceVolumes(volumes), 'ResourceManager');
+  const reclaimHelpers = createReclaimHelpers(reclaim);
+  const resourceVolumes = createLoggingProxy(
+    new ResourceVolumes(volumes, reclaimHelpers),
+    'ResourceManager',
+  );
 
   const pullImage: JobResources['pullImage'] = async (
     image,
@@ -91,11 +187,22 @@ export function createJobResources(
     // so this job must re-authenticate against the registry (reusing cached
     // layers) instead of reusing a copy it is not entitled to. The owning
     // project and public images reuse the cache with no pull.
-    await containerOrchestration.pullImage(
-      image,
-      auth,
-      controller,
-      images.requiresReauth(image, project),
+    const forceReauth = images.requiresReauth(image, project);
+    const scope: ReclaimScope = { images: () => [image] };
+
+    if (reclaim) {
+      const isCached =
+        !forceReauth &&
+        typeof containerOrchestration.hasImage === 'function' &&
+        (await containerOrchestration.hasImage(image));
+      if (!isCached) {
+        await reclaimHelpers.reclaimBefore(scope);
+      }
+    }
+
+    await reclaimHelpers.withNoSpaceRetry(
+      () => containerOrchestration.pullImage(image, auth, controller, forceReauth),
+      scope,
     );
 
     // Record the image, tagging it private and owned by this project when it

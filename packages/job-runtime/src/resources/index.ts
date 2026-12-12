@@ -13,6 +13,31 @@ export {
   describeUnreportedExit,
   findReportedErrors,
 } from './VolumeCache.js';
+export {
+  GIB,
+  isNoSpaceError,
+  probeContainerStorageFreeBytes,
+  type FreeBytesProbe,
+  type StatfsFn,
+  type StatfsResult,
+} from './diskSpace.js';
+export {
+  DiskSpaceReclaimer,
+  HOURLY_RECLAIM_INTERVAL_MS,
+  type DiskSpaceReclaimerDeps,
+  type ReclaimOptions,
+  type ReclaimResult,
+} from './reclaimDiskSpace.js';
+export {
+  RECLAIM_CONTAINER_SOCKET,
+  ReclaimServer,
+  withReclaimSocket,
+  type ReclaimHandler,
+} from './ReclaimServer.js';
+export {
+  collectProtectedJobResources,
+  type ProtectedJobResourcesOptions,
+} from './protectedJobResources.js';
 export { createResourceName } from './helpers/createResourceName.js';
 export { nosanaBucket } from './helpers/nosanaBucket.js';
 export { ProgressBarReporter } from './progressBarReporter.js';

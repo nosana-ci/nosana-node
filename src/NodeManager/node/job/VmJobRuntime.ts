@@ -64,7 +64,14 @@ export class VmJobRuntime implements JobRuntimeEnvironment {
 
   /** A VM's cache dies with its overlay: its runtime starts from none. */
   public cacheSnapshot(): ResourceCacheSnapshot {
-    return { images: {}, volumes: {}, marketImages: [], marketVolumes: [] };
+    const minDiskSpaceGb = this.config.getMinDiskSpaceGb?.();
+    return {
+      images: {},
+      volumes: {},
+      marketImages: [],
+      marketVolumes: [],
+      ...(minDiskSpaceGb === undefined ? {} : { minDiskSpaceGb }),
+    };
   }
 
   /** ...and leaves no changes to the node's. */

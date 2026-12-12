@@ -213,6 +213,18 @@ describe('VmJobRuntime', () => {
     expect(vm.isOutdated).toBeUndefined();
   });
 
+  it('includes minDiskSpaceGb in cacheSnapshot when configured', () => {
+    config.getMinDiskSpaceGb = () => 40;
+    const vm: JobRuntimeEnvironment = runtime();
+    expect(vm.cacheSnapshot()).toEqual({
+      images: {},
+      volumes: {},
+      marketImages: [],
+      marketVolumes: [],
+      minDiskSpaceGb: 40,
+    });
+  });
+
   describe('prepare', () => {
     it('resolves the golden image, then sweeps the cache keeping it', async () => {
       await runtime().prepare();

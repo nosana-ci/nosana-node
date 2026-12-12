@@ -2830,6 +2830,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb?: number | null;
                     };
                     "multipart/form-data": {
                         required_images: {
@@ -2850,6 +2851,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb?: number | null;
                     };
                     "text/plain": {
                         required_images: {
@@ -2870,6 +2872,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb?: number | null;
                     };
                 };
             };

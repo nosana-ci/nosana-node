@@ -6,6 +6,7 @@ import {
   nosanaBucket,
   ProgressBarReporter,
   VolumeCache,
+  type ReclaimHandler,
 } from '@nosana/job-runtime/resources';
 
 import { NodeRepository } from '../../../repository/NodeRepository.js';
@@ -28,6 +29,10 @@ export class VolumeManager {
   constructor(
     private containerOrchestration: ContainerOrchestrationInterface,
     private repository: NodeRepository,
+    options: {
+      reclaimSocketDir?: string;
+      onReclaim?: ReclaimHandler;
+    } = {},
   ) {
     applyLoggingProxyToClass(this);
 
@@ -38,8 +43,17 @@ export class VolumeManager {
       this.containerOrchestration,
       this.repository,
       configs().resourceManager.containerImage,
-      { progressBarReporter: createLoggingProxy(new ProgressBarReporter()) },
+      {
+        progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
+        reclaimSocketDir: options.reclaimSocketDir,
+        onReclaim: options.onReclaim,
+      },
     );
+  }
+
+  /** Resource keys and Docker volume names of downloads currently in progress. */
+  get activeProtectedVolumes(): ReadonlySet<string> {
+    return this.cache.activeProtectedVolumes;
   }
 
   /** The image that downloads resources into volumes. */

@@ -66,4 +66,18 @@ describe('FileResourceRecords', () => {
       'hf:org/model',
     ]);
   });
+
+  it('lists resources and persists image deletions across restarts', () => {
+    const before = new FileResourceRecords(snapshot(), file);
+    expect(Object.keys(before.listImageResources())).toEqual(['ubuntu']);
+    expect(Object.keys(before.listVolumeResources())).toEqual(['hf:org/model']);
+
+    before.deleteImageResource('ubuntu');
+    expect(before.getImageResource('ubuntu')).toBeUndefined();
+    expect(readJson<ResourceCacheChanges>(file)?.images.ubuntu).toBeNull();
+
+    const after = new FileResourceRecords(snapshot(), file);
+    expect(after.getImageResource('ubuntu')).toBeUndefined();
+    expect(after.listImageResources()).toEqual({});
+  });
 });
