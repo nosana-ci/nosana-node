@@ -606,11 +606,7 @@ export class ContainerProvider implements OrchestrationProvider {
     emitter.emit('end');
   }
 
-  async taskManagerVolumeStopOperation(
-    _flow: Flow,
-    _op: Operation<'container/create-volume'>,
-    _emitter?: EventEmitter,
-  ) {
+  async taskManagerVolumeStopOperation() {
     // Named volumes live in the project-scoped 24h cache (VolumeManager),
     // not deleted when an operation or job stops.
   }
@@ -657,11 +653,7 @@ export class ContainerProvider implements OrchestrationProvider {
         );
 
       case 'container/create-volume':
-        return this.taskManagerVolumeStopOperation(
-          flow,
-          op as Operation<'container/create-volume'>,
-          emitter,
-        );
+        return this.taskManagerVolumeStopOperation();
 
       default:
         throw new Error(`operation type '${op.type}' not supported`);
