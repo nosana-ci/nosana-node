@@ -6,10 +6,10 @@ import {
   GIB,
   isNoSpaceError,
   probeContainerStorageFreeBytes,
-} from '../diskSpace.js';
+} from '../reclaim/diskSpace.js';
 import { createResourceName } from '../helpers/createResourceName.js';
-import { collectProtectedJobResources } from '../protectedJobResources.js';
-import { DiskSpaceReclaimer } from '../reclaimDiskSpace.js';
+import { collectProtectedJobResources } from '../reclaim/protectedJobResources.js';
+import { DiskSpaceReclaimer } from '../reclaim/DiskSpaceReclaimer.js';
 import type {
   ResourceHistory,
   ResourceRecords,

@@ -1,6 +1,6 @@
 import type { JobDefinition, OperationArgsMap, Resource } from '@nosana/kit';
 
-import { createResourceName } from './helpers/createResourceName.js';
+import { createResourceName } from '../helpers/createResourceName.js';
 
 export interface ProtectedJobResourcesOptions {
   project?: string;

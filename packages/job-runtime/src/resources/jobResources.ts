@@ -4,11 +4,11 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 
 import type { JobResources, VolumeMount } from '../provider/ports.js';
 import type { FlowStore } from '../store/FlowStore.js';
-import { isNoSpaceError } from './diskSpace.js';
+import { isNoSpaceError } from './reclaim/diskSpace.js';
 import { createResourceName } from './helpers/createResourceName.js';
 import { isAuthGatedResource } from './helpers/isAuthGatedResource.js';
 import type { ImageCache } from './ImageCache.js';
-import type { DiskSpaceReclaimer } from './reclaimDiskSpace.js';
+import type { DiskSpaceReclaimer } from './reclaim/DiskSpaceReclaimer.js';
 import { ResourceDownloadError, type VolumeCache } from './VolumeCache.js';
 
 export interface JobReclaimConfig {

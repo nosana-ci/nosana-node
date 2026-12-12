@@ -3,11 +3,11 @@ import http from 'http';
 import path from 'path';
 import { describeError } from '@nosana/common';
 
-import type { ReclaimResult } from './reclaimDiskSpace.js';
+import type { ReclaimResult } from './DiskSpaceReclaimer.js';
+import { parseNeededBytes, readRequestBody, sendJson } from './reclaimHttp.js';
 
 /** Longest unix domain socket path accepted across Linux and macOS. */
 const MAX_SOCKET_PATH_BYTES = 103;
-const MAX_BODY_BYTES = 64 * 1024;
 
 export type ReclaimHandler = (neededBytes?: number) => Promise<ReclaimResult>;
 
@@ -93,60 +93,4 @@ export class ReclaimServer {
       sendJson(res, 500, { error: describeError(error) });
     }
   }
-}
-
-async function readRequestBody(req: http.IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buffer.length;
-    if (total > MAX_BODY_BYTES) {
-      throw new Error('request body too large');
-    }
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-function parseNeededBytes(
-  raw: string,
-): { ok: true; neededBytes?: number } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true };
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return { ok: false, error: 'invalid JSON body' };
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: 'request body must be a JSON object' };
-  }
-
-  const { neededBytes } = parsed as { neededBytes?: unknown };
-  if (neededBytes === undefined) return { ok: true };
-  if (
-    typeof neededBytes !== 'number' ||
-    !Number.isFinite(neededBytes) ||
-    neededBytes < 0
-  ) {
-    return { ok: false, error: 'neededBytes must be a non-negative number' };
-  }
-  return { ok: true, neededBytes };
-}
-
-function sendJson(
-  res: http.ServerResponse,
-  statusCode: number,
-  payload: unknown,
-): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
-    'content-type': 'application/json',
-    'content-length': Buffer.byteLength(body),
-  });
-  res.end(body);
 }

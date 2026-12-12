@@ -1,12 +1,17 @@
 import { describeError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
+import type { ResourceRecords } from '../records.js';
 import {
   GIB,
   probeContainerStorageFreeBytes,
   type FreeBytesProbe,
 } from './diskSpace.js';
-import type { ResourceRecords } from './records.js';
+import {
+  mergeProtected,
+  selectEvictionCandidates,
+  type EvictionCandidate,
+} from './selectEvictionCandidates.js';
 
 export const HOURLY_RECLAIM_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -45,95 +50,6 @@ export interface DiskSpaceReclaimerDeps {
   protectedVolumes?: () => Iterable<string>;
   getFreeBytes?: FreeBytesProbe;
   log?: ReclaimLogger;
-}
-
-type EvictionCandidate =
-  | {
-      kind: 'volume';
-      key: string;
-      volume: string;
-      lastUsedMs: number;
-      required: boolean;
-    }
-  | {
-      kind: 'image';
-      key: string;
-      lastUsedMs: number;
-      required: boolean;
-    };
-
-function toTimestampMs(value: Date | string | undefined): number {
-  if (value instanceof Date) {
-    const ms = value.getTime();
-    return Number.isNaN(ms) ? 0 : ms;
-  }
-  if (typeof value === 'string') {
-    const ms = Date.parse(value);
-    return Number.isNaN(ms) ? 0 : ms;
-  }
-  return 0;
-}
-
-function mergeSets(
-  base?: Iterable<string>,
-  extra?: Iterable<string>,
-): Set<string> {
-  const result = new Set<string>(base);
-  if (extra) {
-    for (const item of extra) result.add(item);
-  }
-  return result;
-}
-
-function collectVolumeCandidates(
-  records: ResourceRecords,
-  marketVolumes: Set<string>,
-  protectedVolumes: Set<string>,
-): EvictionCandidate[] {
-  const candidates: EvictionCandidate[] = [];
-  for (const [key, record] of Object.entries(records.listVolumeResources())) {
-    if (protectedVolumes.has(key) || protectedVolumes.has(record.volume)) {
-      continue;
-    }
-    candidates.push({
-      kind: 'volume',
-      key,
-      volume: record.volume,
-      lastUsedMs: toTimestampMs(record.lastUsed),
-      required: Boolean(record.required) || marketVolumes.has(key),
-    });
-  }
-  return candidates;
-}
-
-function collectImageCandidates(
-  records: ResourceRecords,
-  marketImages: Set<string>,
-  protectedImages: Set<string>,
-): EvictionCandidate[] {
-  const candidates: EvictionCandidate[] = [];
-  for (const [key, record] of Object.entries(records.listImageResources())) {
-    if (protectedImages.has(key)) continue;
-    candidates.push({
-      kind: 'image',
-      key,
-      lastUsedMs: toTimestampMs(record.lastUsed),
-      required: Boolean(record.required) || marketImages.has(key),
-    });
-  }
-  return candidates;
-}
-
-function orderCandidates(
-  candidates: EvictionCandidate[],
-  pruneRequired: boolean,
-): EvictionCandidate[] {
-  const byOldest = (a: EvictionCandidate, b: EvictionCandidate) =>
-    a.lastUsedMs - b.lastUsedMs;
-  const tier1 = candidates.filter((c) => !c.required).sort(byOldest);
-  if (!pruneRequired) return tier1;
-  const tier2 = candidates.filter((c) => c.required).sort(byOldest);
-  return [...tier1, ...tier2];
 }
 
 /**
@@ -180,9 +96,8 @@ export class DiskSpaceReclaimer {
     pruneRequired: boolean,
     options: ReclaimOptions,
   ): Promise<ReclaimResult> {
-    const targetBytes = Math.max(0, targetFreeGb) * GIB;
-    const extraBytes = Math.max(0, options.neededBytes ?? 0);
-    const requiredFreeBytes = targetBytes + extraBytes;
+    const requiredFreeBytes =
+      Math.max(0, targetFreeGb) * GIB + Math.max(0, options.neededBytes ?? 0);
     const forceEvictOne = Boolean(options.forceEvictOne);
 
     const initialFreeBytes = await this.getFreeBytes();
@@ -200,7 +115,21 @@ export class DiskSpaceReclaimer {
       return { ok: true, freedBytes: 0, evicted: 0, freeBytes: currentFreeBytes };
     }
 
-    const candidates = this.selectCandidates(pruneRequired, options);
+    const candidates = selectEvictionCandidates({
+      records: this.deps.records,
+      marketImages: this.deps.getMarketImages?.(),
+      marketVolumes: this.deps.getMarketVolumes?.(),
+      protectedImages: mergeProtected(
+        this.deps.protectedImages?.(),
+        options.protectedImages,
+      ),
+      protectedVolumes: mergeProtected(
+        this.deps.protectedVolumes?.(),
+        options.protectedVolumes,
+      ),
+      pruneRequired,
+    });
+
     for (const candidate of candidates) {
       if (isSatisfied()) break;
 
@@ -217,28 +146,6 @@ export class DiskSpaceReclaimer {
       evicted,
       freeBytes: currentFreeBytes,
     };
-  }
-
-  private selectCandidates(
-    pruneRequired: boolean,
-    options: ReclaimOptions,
-  ): EvictionCandidate[] {
-    const marketImages = new Set(this.deps.getMarketImages?.() ?? []);
-    const marketVolumes = new Set(this.deps.getMarketVolumes?.() ?? []);
-    const protectedImages = mergeSets(
-      this.deps.protectedImages?.(),
-      options.protectedImages,
-    );
-    const protectedVolumes = mergeSets(
-      this.deps.protectedVolumes?.(),
-      options.protectedVolumes,
-    );
-
-    const candidates = [
-      ...collectVolumeCandidates(this.deps.records, marketVolumes, protectedVolumes),
-      ...collectImageCandidates(this.deps.records, marketImages, protectedImages),
-    ];
-    return orderCandidates(candidates, pruneRequired);
   }
 
   private async evictCandidate(candidate: EvictionCandidate): Promise<boolean> {

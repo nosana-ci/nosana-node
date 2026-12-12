@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
-import { GIB } from '../diskSpace.js';
+import { GIB } from '../reclaim/diskSpace.js';
 import { createResourceName } from '../helpers/createResourceName.js';
 import type { ImageCache } from '../ImageCache.js';
 import { createJobResources, type JobReclaimConfig } from '../jobResources.js';
-import { DiskSpaceReclaimer } from '../reclaimDiskSpace.js';
+import { DiskSpaceReclaimer } from '../reclaim/DiskSpaceReclaimer.js';
 import type { ResourceHistory, ResourceRecords, VolumeResource } from '../records.js';
 import { ResourceDownloadError, type VolumeCache } from '../VolumeCache.js';
 

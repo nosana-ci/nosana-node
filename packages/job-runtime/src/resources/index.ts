@@ -20,24 +20,24 @@ export {
   type FreeBytesProbe,
   type StatfsFn,
   type StatfsResult,
-} from './diskSpace.js';
+} from './reclaim/diskSpace.js';
 export {
   DiskSpaceReclaimer,
   HOURLY_RECLAIM_INTERVAL_MS,
   type DiskSpaceReclaimerDeps,
   type ReclaimOptions,
   type ReclaimResult,
-} from './reclaimDiskSpace.js';
-export { ReclaimServer, type ReclaimHandler } from './ReclaimServer.js';
+} from './reclaim/DiskSpaceReclaimer.js';
+export { ReclaimServer, type ReclaimHandler } from './reclaim/ReclaimServer.js';
 export {
   RECLAIM_CONTAINER_SOCKET,
   withReclaimSocket,
   withReclaimSocketSession,
-} from './reclaimSocketSession.js';
+} from './reclaim/reclaimSocketSession.js';
 export {
   collectProtectedJobResources,
   type ProtectedJobResourcesOptions,
-} from './protectedJobResources.js';
+} from './reclaim/protectedJobResources.js';
 export { createResourceName } from './helpers/createResourceName.js';
 export { nosanaBucket } from './helpers/nosanaBucket.js';
 export { ProgressBarReporter } from './progressBarReporter.js';

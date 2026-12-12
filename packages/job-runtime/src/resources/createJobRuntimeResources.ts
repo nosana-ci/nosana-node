@@ -10,11 +10,11 @@ import { FileResourceRecords } from './FileResourceRecords.js';
 import { ImageCache } from './ImageCache.js';
 import { createJobResources } from './jobResources.js';
 import { ProgressBarReporter } from './progressBarReporter.js';
-import { collectProtectedJobResources } from './protectedJobResources.js';
+import { collectProtectedJobResources } from './reclaim/protectedJobResources.js';
 import {
   DiskSpaceReclaimer,
   HOURLY_RECLAIM_INTERVAL_MS,
-} from './reclaimDiskSpace.js';
+} from './reclaim/DiskSpaceReclaimer.js';
 import type { ResourceCacheSnapshot } from './records.js';
 import { VolumeCache } from './VolumeCache.js';
 

@@ -4,11 +4,11 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ReclaimServer } from '../ReclaimServer.js';
+import { ReclaimServer } from '../reclaim/ReclaimServer.js';
 import {
   RECLAIM_CONTAINER_SOCKET,
   withReclaimSocket,
-} from '../reclaimSocketSession.js';
+} from '../reclaim/reclaimSocketSession.js';
 
 function postUnix(
   socketPath: string,
