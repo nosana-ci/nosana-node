@@ -7,6 +7,7 @@ import type {
 } from '@nosana/kit';
 
 import {
+  DEFAULT_DIR_CACHE_TIME,
   DEFAULT_RCLONE_CON_TIMEOUT,
   DEFAULT_RCLONE_IO_TIMEOUT,
   DEFAULT_RCLONE_LOW_LEVEL_RETRIES,
@@ -17,8 +18,6 @@ import {
   DEFAULT_VFS_CACHE_POLL_INTERVAL,
   DEFAULT_VFS_READ_AHEAD,
   DEFAULT_VFS_READ_CHUNK_STREAMS,
-  SHARED_DIR_CACHE_TIME,
-  SINGLE_WRITER_DIR_CACHE_TIME,
   type RcloneRcAuth,
 } from './rcloneConfig.js';
 import { validateS3EndpointUrl } from './rcloneEndpointGuard.js';
@@ -34,8 +33,6 @@ export type S3RcloneSpec = {
   /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
   endpoint?: string;
   forcePathStyle: boolean;
-  /** Shorten dir-cache TTL when multiple nodes read/write the same remote concurrently. */
-  shared: boolean;
 };
 
 export type RcloneMountCmdOptions = {
@@ -57,9 +54,6 @@ export function parseS3VolumeSpec(
   options: ParseS3VolumeOptions = {},
 ): S3RcloneSpec | undefined {
   if (!isS3VolumeDefinition(volumeDef)) return undefined;
-  if (volumeDef.shared !== undefined && typeof volumeDef.shared !== 'boolean') {
-    return undefined;
-  }
   const iam = parseS3Auth(volumeDef.IAM);
   if (!iam) return undefined;
 
@@ -76,7 +70,6 @@ export function parseS3VolumeSpec(
     region: iam.REGION,
     accessKeyId: iam.ACCESS_KEY_ID,
     secretAccessKey: iam.SECRET_ACCESS_KEY,
-    shared: volumeDef.shared === true,
   };
 }
 
@@ -160,7 +153,6 @@ export function rcloneMountId(spec: S3RcloneSpec): string {
         spec.region,
         spec.accessKeyId,
         secretHash,
-        spec.shared,
       ]),
     )
     .digest('hex')
@@ -235,7 +227,9 @@ export function buildRcloneMountCmd(
     '--s3-upload-concurrency',
     DEFAULT_S3_UPLOAD_CONCURRENCY,
     '--dir-cache-time',
-    spec.shared ? SHARED_DIR_CACHE_TIME : SINGLE_WRITER_DIR_CACHE_TIME,
+    DEFAULT_DIR_CACHE_TIME,
+    '--use-server-modtime',
+    '--vfs-fast-fingerprint',
     '--retries',
     DEFAULT_RCLONE_RETRIES,
     '--retries-sleep',

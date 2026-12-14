@@ -24,7 +24,6 @@ describe('parseS3VolumeSpec', () => {
         type: 's3',
         bucket: 'my-bucket/models',
         url: 'https://pipe.network/s3/',
-        shared: true,
         IAM,
       }),
     ).toEqual({
@@ -35,7 +34,6 @@ describe('parseS3VolumeSpec', () => {
       secretAccessKey: 'secret-key',
       endpoint: 'https://pipe.network/s3',
       forcePathStyle: true,
-      shared: true,
     });
   });
 
@@ -49,7 +47,6 @@ describe('parseS3VolumeSpec', () => {
       accessKeyId: 'key-id',
       secretAccessKey: 'secret-key',
       forcePathStyle: false,
-      shared: false,
     });
 
     expect(parseS3VolumeSpec('data', { type: 's3', bucket: 'my-bucket', IAM })).toEqual({
@@ -59,7 +56,6 @@ describe('parseS3VolumeSpec', () => {
       accessKeyId: 'key-id',
       secretAccessKey: 'secret-key',
       forcePathStyle: false,
-      shared: false,
     });
   });
 
@@ -174,7 +170,7 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
 });
 
 describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
-  it('produces stable 12-char ids and distinguishes prefixes, credentials, and shared mode', () => {
+  it('produces stable 12-char ids and distinguishes prefixes and credentials', () => {
     const base = {
       volumeName: 'workspace',
       remotePath: 'bucket/a',
@@ -183,17 +179,15 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       secretAccessKey: 's1',
       endpoint: 'https://r2.example.com',
       forcePathStyle: true,
-      shared: false,
     };
 
     expect(rcloneMountId(base)).toMatch(/^[a-f0-9]{12}$/);
     expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, volumeName: 'alias' }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
-    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, shared: true }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
   });
 
-  it('builds custom S3 env vars, AI-scale chunk/read tuning, retry flags, JSON logging, and dir-cache TTL', () => {
+  it('builds custom S3 env vars, AI-scale chunk/read tuning, retry flags, JSON logging, and 10s dir-cache TTL', () => {
     const spec = {
       volumeName: 'workspace',
       remotePath: 'bucket',
@@ -202,7 +196,6 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       secretAccessKey: 'sk',
       endpoint: 'https://pipe.network/s3',
       forcePathStyle: true,
-      shared: false,
     };
 
     expect(buildRcloneEnv(spec)).toContain('RCLONE_CONFIG_REMOTE_ENDPOINT=https://pipe.network/s3');
@@ -233,20 +226,11 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(cmd).toContain('--retries');
     expect(cmd).toContain('--low-level-retries');
     expect(cmd).toContain('--use-json-log');
-    expect(cmd).toContain('5m');
+    expect(cmd).toContain('--dir-cache-time');
+    expect(cmd).toContain('10s');
+    expect(cmd).toContain('--use-server-modtime');
+    expect(cmd).toContain('--vfs-fast-fingerprint');
     expect(cmd).toContain('unix:///rc/rclone.sock');
-
-    const sharedCmd = buildRcloneMountCmd(
-      { ...spec, shared: true },
-      {
-        mountTarget: '/mnt/rclone/data',
-        cacheDir: '/cache',
-        cacheMaxSize: '10G',
-        minFreeSpace: '25G',
-        rcSocketPath: '/rc/rclone.sock',
-      },
-    );
-    expect(sharedCmd).toContain('10s');
   });
 
   it('parses rclone size strings into bytes', () => {

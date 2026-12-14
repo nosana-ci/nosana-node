@@ -24,7 +24,6 @@ const SPEC: S3RcloneSpec = {
   secretAccessKey: 'super-secret-value-123',
   endpoint: 'https://r2.example.com',
   forcePathStyle: true,
-  shared: false,
 };
 
 describe('RcloneMountManager', () => {
