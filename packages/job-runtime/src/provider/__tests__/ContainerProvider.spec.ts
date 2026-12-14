@@ -617,6 +617,195 @@ describe('ContainerProvider', () => {
 
         expect(findWorkloadArgs()).not.toHaveProperty('shm_size');
       });
+
+      it('mounts op.args.volumes with rw default and explicit readonly mode, creating each volume once', async () => {
+        const created = new Set<string>();
+        mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
+          created.has(name),
+        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) created.add(name);
+          return { Name: name };
+        });
+
+        const controller = new AbortController();
+        const opWithVolumes: Operation<'container/run'> = {
+          ...baseOp,
+          args: {
+            ...baseOp.args,
+            volumes: [
+              { name: 'model-cache', dest: '/cache' },
+              { name: 'weights', dest: '/weights', readonly: true },
+            ],
+          },
+        };
+        const flowWithVolumes: Flow = {
+          ...baseFlow,
+          jobDefinition: { ...baseFlow.jobDefinition, ops: [opWithVolumes] },
+        };
+
+        await provider.taskManagerContainerRunOperation(
+          flowWithVolumes,
+          opWithVolumes,
+          controller,
+          new EventEmitter(),
+        );
+
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledWith(
+          `${TEST_FLOW_ID}-model-cache`,
+          controller,
+        );
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledWith(
+          `${TEST_FLOW_ID}-weights`,
+          controller,
+        );
+        expect(findWorkloadArgs().volumes).toEqual([
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/cache', readonly: false },
+          { name: `${TEST_FLOW_ID}-weights`, dest: '/weights', readonly: true },
+        ]);
+      });
+
+      it('resolves legacy container/create-volume and op.args.volumes to the same job-scoped volume without deleting on op stop', async () => {
+        const created = new Set<string>();
+        mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
+          created.has(name),
+        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) created.add(name);
+          return { Name: name };
+        });
+        mockContainerOrchestration.deleteVolume = vi.fn();
+
+        const controller = new AbortController();
+        const createVolOp: Operation<'container/create-volume'> = {
+          id: 'create-cache',
+          type: 'container/create-volume',
+          args: { name: 'model-cache' },
+        };
+        const runOp: Operation<'container/run'> = {
+          ...baseOp,
+          args: {
+            ...baseOp.args,
+            volumes: [{ name: 'model-cache', dest: '/models', readonly: true }],
+          },
+        };
+        const flowWithCreateVol: Flow = {
+          ...baseFlow,
+          jobDefinition: {
+            ...baseFlow.jobDefinition,
+            ops: [createVolOp, runOp],
+          },
+        };
+
+        const volEmitter = new EventEmitter();
+        const hosts: { name: string }[] = [];
+        volEmitter.on('updateOpHost', (h) => hosts.push(h));
+
+        await provider.runTaskManagerOperation(
+          flowWithCreateVol,
+          createVolOp,
+          controller,
+          volEmitter,
+        );
+        await provider.taskManagerContainerRunOperation(
+          flowWithCreateVol,
+          runOp,
+          controller,
+          new EventEmitter(),
+        );
+        await provider.stopTaskManagerOperation(flowWithCreateVol, createVolOp);
+
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledTimes(1);
+        expect(hosts).toEqual([{ name: `${TEST_FLOW_ID}-model-cache` }]);
+        expect(findWorkloadArgs().volumes).toEqual([
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/models', readonly: true },
+        ]);
+        expect(mockContainerOrchestration.deleteVolume).not.toHaveBeenCalled();
+      });
+
+      it('shares one job-scoped volume across concurrent rw/ro operations and sequential operations', async () => {
+        const createdVolumes = new Set<string>();
+        mockContainerOrchestration.hasVolume = vi.fn(async (name: string) =>
+          createdVolumes.has(name),
+        );
+        mockContainerOrchestration.createVolume = vi.fn(async (name?: string) => {
+          if (name) createdVolumes.add(name);
+          return { Name: name };
+        });
+
+        const writerOp: Operation<'container/run'> = {
+          id: 'writer',
+          type: 'container/run',
+          args: {
+            image: 'writer:1',
+            volumes: [{ name: 'model-cache', dest: '/cache' }],
+          },
+        };
+        const readerOp: Operation<'container/run'> = {
+          id: 'reader',
+          type: 'container/run',
+          args: {
+            image: 'reader:1',
+            volumes: [{ name: 'model-cache', dest: '/models', readonly: true }],
+          },
+        };
+        const syncOp: Operation<'container/run'> = {
+          id: 'sync',
+          type: 'container/run',
+          args: {
+            image: 'sync:1',
+            volumes: [{ name: 'model-cache', dest: '/upload', readonly: true }],
+          },
+        };
+        const multiOpFlow: Flow = {
+          ...baseFlow,
+          jobDefinition: {
+            ...baseFlow.jobDefinition,
+            ops: [writerOp, readerOp, syncOp],
+          },
+        };
+
+        // Journey 1: Concurrent operations mount the exact same volume (rw + ro)
+        await Promise.all([
+          provider.taskManagerContainerRunOperation(
+            multiOpFlow,
+            writerOp,
+            new AbortController(),
+            new EventEmitter(),
+          ),
+          provider.taskManagerContainerRunOperation(
+            multiOpFlow,
+            readerOp,
+            new AbortController(),
+            new EventEmitter(),
+          ),
+        ]);
+
+        // Journey 2: Sequential operation after completion mounts the exact same volume
+        await provider.taskManagerContainerRunOperation(
+          multiOpFlow,
+          syncOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        expect(mockContainerOrchestration.createVolume).toHaveBeenCalledTimes(1);
+
+        const mountsFor = (image: string) =>
+          mockContainerOrchestration.runFlowContainer.mock.calls.find(
+            (call: unknown[]) => call[0] === image,
+          )[1].volumes;
+
+        expect(mountsFor('writer:1')).toEqual([
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/cache', readonly: false },
+        ]);
+        expect(mountsFor('reader:1')).toEqual([
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/models', readonly: true },
+        ]);
+        expect(mountsFor('sync:1')).toEqual([
+          { name: `${TEST_FLOW_ID}-model-cache`, dest: '/upload', readonly: true },
+        ]);
+      });
     });
 
     describe('when SSH is enabled', () => {

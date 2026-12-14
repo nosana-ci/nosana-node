@@ -34,6 +34,7 @@ import type {
 import { ContainerStateManager } from './ContainerStateManager.js';
 import { ExposedPortHealthCheck } from './ExposedPortHealthCheck.js';
 import { generateProxies, generateUrlSecretObject } from './expose.js';
+import { JobVolumes } from './JobVolumes.js';
 import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
@@ -59,13 +60,17 @@ type OperationContainers = {
  * through the ports in ./ports.ts.
  */
 export class ContainerProvider implements OrchestrationProvider {
+  private readonly jobVolumes: JobVolumes;
+
   constructor(
     public readonly containerOrchestration: ContainerOrchestrationInterface,
     private readonly flows: ProviderFlowStore,
     private readonly resources: JobResources,
     private readonly seedSshSidecar: SshSidecarSeeder,
     private readonly config: ContainerProviderConfig,
-  ) {}
+  ) {
+    this.jobVolumes = new JobVolumes(containerOrchestration);
+  }
 
   private hostSocketPath?: Promise<string>;
   /** The runtime socket as a host path, which is what a bind source must be. */
@@ -177,7 +182,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = getVolumes(op.args, flow);
+        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -588,19 +593,13 @@ export class ContainerProvider implements OrchestrationProvider {
     try {
       emitter.emit('start');
 
-      const name = flow.id + '-' + op.args.name;
+      const name = await this.jobVolumes.ensure(
+        flow.id,
+        op.args.name,
+        controller,
+      );
 
-      const isVolume = await this.containerOrchestration.hasVolume(name);
-      if (!isVolume) {
-        const volume = await this.containerOrchestration.createVolume(
-          name,
-          controller,
-        );
-
-        emitter.emit('updateOpHost', { name });
-        emitter.emit('updateOpState', { providerId: volume.Status });
-      }
-
+      emitter.emit('updateOpHost', { name });
       emitter.emit('healthcheck:startup:success');
 
       emitter.emit('exit', { exitCode: 0 });
@@ -611,22 +610,9 @@ export class ContainerProvider implements OrchestrationProvider {
     emitter.emit('end');
   }
 
-  async taskManagerVolumeStopOperation(
-    flow: Flow,
-    op: Operation<'container/create-volume'>,
-    emitter?: EventEmitter,
-  ) {
-    try {
-      const name = flow.id + '-' + op.args.name;
-
-      const isVolume = await this.containerOrchestration.hasVolume(name);
-      if (!isVolume) {
-        await this.containerOrchestration.deleteVolume(name);
-      }
-    } catch (error) {
-      emitter?.emit('log', error, 'error');
-      throw error;
-    }
+  async taskManagerVolumeStopOperation() {
+    // Job volumes are shared across operations and mid-job revisions,
+    // and removed once the job finishes by cleanupJobResources.
   }
 
   public runTaskManagerOperation(
@@ -671,11 +657,7 @@ export class ContainerProvider implements OrchestrationProvider {
         );
 
       case 'container/create-volume':
-        return this.taskManagerVolumeStopOperation(
-          flow,
-          op as Operation<'container/create-volume'>,
-          emitter,
-        );
+        return this.taskManagerVolumeStopOperation();
 
       default:
         throw new Error(`operation type '${op.type}' not supported`);
@@ -726,21 +708,6 @@ function getGpu(arg: OperationArgsMap['container/run'], flow: Flow) {
   return (
     arg.gpu || (flow.jobDefinition.global && flow.jobDefinition.global.gpu)
   );
-}
-
-function getVolumes(arg: OperationArgsMap['container/run'], flow: Flow) {
-  const volumes: { dest: string; name: string; readonly?: boolean }[] = [];
-
-  if (arg.volumes && arg.volumes.length > 0) {
-    for (let i = 0; i < arg.volumes.length; i++) {
-      const volume = arg.volumes[i];
-      volumes.push({
-        dest: volume.dest,
-        name: flow.id + '-' + volume.name,
-      });
-    }
-  }
-  return volumes;
 }
 
 function getAliases(args: OperationArgsMap['container/run']) {

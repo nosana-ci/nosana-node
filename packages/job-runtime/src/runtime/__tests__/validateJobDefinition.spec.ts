@@ -97,4 +97,66 @@ describe('validateJobDefinition', () => {
       expect(validateJobDefinition(value as never).success).toBe(false);
     }
   });
+
+  it('validates shared volumes with optional readonly flag', () => {
+    expect(
+      validateJobDefinition(
+        definition([
+          run(
+            {
+              image: 'ubuntu',
+              volumes: [{ name: 'model-cache', dest: '/cache', readonly: false }],
+            },
+            'writer',
+          ),
+          run(
+            {
+              image: 'ubuntu',
+              volumes: [{ name: 'model-cache', dest: '/models', readonly: true }],
+            },
+            'reader',
+          ),
+        ]),
+      ).success,
+    ).toBe(true);
+
+    expect(
+      validateJobDefinition(
+        definition([
+          run({
+            image: 'ubuntu',
+            volumes: [{ name: 'bad:name', dest: '/cache' }],
+          }),
+        ]),
+      ).success,
+    ).toBe(false);
+
+    expect(
+      validateJobDefinition(
+        definition([
+          run({
+            image: 'ubuntu',
+            volumes: [{ name: 'model-cache', dest: 'relative/path' }],
+          }),
+        ]),
+      ).success,
+    ).toBe(false);
+
+    expect(
+      validateJobDefinition(
+        definition(
+          [run({ image: 'ubuntu', volumes: [{ name: 'model-cache', dest: '/cache' }] })],
+          { volumes: { 'model-cache': { type: 'local' } } },
+        ),
+      ).success,
+    ).toBe(true);
+
+    expect(
+      validateJobDefinition(
+        definition([run({ image: 'ubuntu' })], {
+          volumes: { 'bad:name': { type: 'local' } },
+        }),
+      ).success,
+    ).toBe(false);
+  });
 });
