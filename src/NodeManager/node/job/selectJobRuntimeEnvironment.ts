@@ -237,6 +237,7 @@ function createVmJobRuntime(
       },
       resourceManagerImage: resourceManager.volumes.resourceManagerImage,
       nodeVersion: pkg.version,
+      getMinDiskSpaceGb: () => resourceManager.minDiskSpaceGb,
     },
     { hypervisor, repository, resolveImage: createVmImageResolver({ cacheDir }) },
   );

@@ -1,4 +1,5 @@
 import type { LowSync } from 'lowdb';
+import type { ResourceRecords } from '@nosana/job-runtime/resources';
 
 import type {
   ContainerResource,
@@ -41,7 +42,7 @@ function describePersistFailure(message: string): string {
 }
 
 /** The node's own records: its info, and the images, volumes, containers and VMs it keeps. */
-export class NodeRepository {
+export class NodeRepository implements ResourceRecords {
   constructor(private readonly db: LowSync<NodeDb>) {}
 
   private lastPersistError?: string;
@@ -93,6 +94,10 @@ export class NodeRepository {
     this.persist();
   }
 
+  public listImageResources(): { [key: string]: ResourceHistory } {
+    return this.getImagesResources();
+  }
+
   public getImagesResources(): { [key: string]: ResourceHistory } {
     return this.db.data.resources.images;
   }
@@ -120,6 +125,10 @@ export class NodeRepository {
   public deleteImageResource(image: string): void {
     delete this.db.data.resources.images[image];
     this.persist();
+  }
+
+  public listVolumeResources(): { [key: string]: VolumeResource } {
+    return this.getVolumesResources();
   }
 
   public getVolumesResources(): { [key: string]: VolumeResource } {

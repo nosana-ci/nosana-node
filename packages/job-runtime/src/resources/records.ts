@@ -41,8 +41,11 @@ export type VolumeResource = ResourceHistory & {
 
 /** What the cache code reads and writes of the records. */
 export interface ResourceRecords {
+  listImageResources(): Record<string, ResourceHistory>;
   getImageResource(image: string): ResourceHistory | undefined;
   updateImageResource(image: string, fields: Partial<ResourceHistory>): void;
+  deleteImageResource(image: string): void;
+  listVolumeResources(): Record<string, VolumeResource>;
   getVolumeResource(key: string): VolumeResource | undefined;
   updateVolumeResource(key: string, fields: Partial<VolumeResource>): void;
   deleteVolumeResource(key: string): void;
@@ -58,15 +61,19 @@ export interface ResourceCacheSnapshot {
   marketImages: string[];
   /** Resource keys (createResourceName), not the resources: no credentials. */
   marketVolumes: string[];
+  /** Target free disk space in GiB for automatic LRU reclamation; 0 disables proactive eviction. */
+  minDiskSpaceGb?: number;
+  /** Node infrastructure images (e.g. job-runtime, frpc, resource-manager) that must never be evicted. */
+  protectedImages?: string[];
 }
 
 /**
  * What a job changed in the records: each entry it wrote, whole, and `null`
- * for each volume entry it deleted. The node writes them back once the job is
- * over, stamped as used then.
+ * for each image or volume entry it deleted. The node writes them back once
+ * the job is over, stamped as used then.
  */
 export interface ResourceCacheChanges {
   version: number;
-  images: Record<string, ResourceHistory>;
+  images: Record<string, ResourceHistory | null>;
   volumes: Record<string, VolumeResource | null>;
 }

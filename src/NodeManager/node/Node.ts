@@ -85,10 +85,7 @@ export class BasicNode {
       options.trustedExecutionRuntime,
       nodeOrchestrationHooks(this.repository),
     );
-    this.resourceManager = new ResourceManager(
-      this.containerOrchestration,
-      this.repository,
-    );
+    this.resourceManager = new ResourceManager(this.containerOrchestration, this.repository, { reclaimSocketDir: store.dir });
 
     this.provider = new Provider(
       this.containerOrchestration,
@@ -170,6 +167,7 @@ export class BasicNode {
   }
 
   async stop(): Promise<void> {
+    this.resourceManager.stopPeriodicSweep();
     await this.marketHandler.stop();
     await this.runHandler.stop();
 
@@ -183,6 +181,7 @@ export class BasicNode {
     /**
      * we want to use stop because it functions like we want
      */
+    this.resourceManager.stopPeriodicSweep();
     await this.jobHandler.nodeStop();
 
     await this.marketHandler.clean();
@@ -302,8 +301,9 @@ export class BasicNode {
          * and running a job, the job's sidecar runs it on and the next node
          * takes it over. The claim and the finish in between are not.
          */
-        const run = await updateWatcher.leaveDuring(
-          this.runHandler.startRunMonitoring(periodicHealthcheck),
+        const run = await this.resourceManager.withPeriodicSweep(
+          () => !this.jobRunning,
+          () => updateWatcher.leaveDuring(this.runHandler.startRunMonitoring(periodicHealthcheck)),
         );
 
         /**

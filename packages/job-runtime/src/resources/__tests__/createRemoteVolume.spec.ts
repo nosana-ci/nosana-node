@@ -1,9 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 
+import type { ContainerCreateOptions } from 'dockerode';
 import { RequiredResource } from '@nosana/kit';
 import { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
+import { RECLAIM_CONTAINER_SOCKET } from '../reclaim/reclaimSocketSession.js';
 import { ResourceDownloadError, VolumeCache } from '../VolumeCache.js';
 import type { ResourceRecords, VolumeResource } from '../records.js';
 
@@ -73,6 +79,7 @@ function makeMocks(statusCode = 0) {
     stopAndDeleteContainer: vi.fn(async () => {}),
     hasImage: vi.fn(async () => true),
     pullImage: vi.fn(async () => {}),
+    resolveHostPath: vi.fn(async (p: string) => `/host${p}`),
   } as unknown as ContainerOrchestrationInterface;
 
   return { volumes, container, repository, containerOrchestration };
@@ -218,6 +225,116 @@ describe('createRemoteVolume', () => {
       expect(failure.reported).toEqual(ERRORS);
       // The node keeps no op state; the job's runtime records them.
       expect(mocks.repository.updateOpStateError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('RECLAIM_SOCKET wiring', () => {
+    let socketDir: string;
+
+    beforeEach(() => {
+      socketDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vol-reclaim-'));
+    });
+
+    afterEach(() => {
+      fs.rmSync(socketDir, { recursive: true, force: true });
+    });
+
+    it('mounts RECLAIM_SOCKET, serves live POST /reclaim with active volume protected, and cleans up the socket', async () => {
+      const singleResource = {
+        type: 'HF',
+        repo: 'org/model',
+      } as unknown as RequiredResource;
+      let activeDuringReclaim: string[] = [];
+      const onReclaim = vi.fn(async (neededBytes?: number) => {
+        activeDuringReclaim = [...cache.activeProtectedVolumes];
+        return {
+          ok: true,
+          freedBytes: neededBytes ?? 0,
+          evicted: 1,
+          freeBytes: 30_000_000_000,
+        };
+      });
+
+      const cache = new VolumeCache(
+        mocks.containerOrchestration,
+        mocks.repository,
+        'resource-manager:test',
+        { reclaimSocketDir: socketDir, onReclaim },
+      );
+
+      let capturedArgs: ContainerCreateOptions | undefined;
+      let reclaimResponse: unknown;
+      (
+        mocks.containerOrchestration.runContainer as ReturnType<typeof vi.fn>
+      ).mockImplementation(async (args: ContainerCreateOptions) => {
+        capturedArgs = args;
+        const files = fs.readdirSync(socketDir);
+        expect(files).toHaveLength(1);
+        const sockPath = path.join(socketDir, files[0]);
+
+        reclaimResponse = await new Promise((resolve, reject) => {
+          const body = JSON.stringify({ neededBytes: 4096 });
+          const req = http.request(
+            {
+              socketPath: sockPath,
+              path: '/reclaim',
+              method: 'POST',
+              agent: false,
+              headers: {
+                'content-type': 'application/json',
+                'content-length': Buffer.byteLength(body),
+              },
+            },
+            (res) => {
+              let data = '';
+              res.on('data', (chunk) => (data += chunk));
+              res.on('end', () => resolve(JSON.parse(data)));
+            },
+          );
+          req.on('error', reject);
+          req.end(body);
+        });
+
+        return mocks.container;
+      });
+
+      await cache.createRemoteVolume(singleResource, new AbortController());
+
+      expect(capturedArgs?.Env).toContain(
+        `RECLAIM_SOCKET=${RECLAIM_CONTAINER_SOCKET}`,
+      );
+      const reclaimMount = capturedArgs?.HostConfig?.Mounts?.find(
+        (m) => m.Target === RECLAIM_CONTAINER_SOCKET,
+      );
+      expect(reclaimMount).toMatchObject({
+        Target: RECLAIM_CONTAINER_SOCKET,
+        Type: 'bind',
+      });
+      expect(reclaimMount?.Source).toMatch(/^\/host\//);
+      expect(onReclaim).toHaveBeenCalledWith(4096);
+      expect(reclaimResponse).toEqual({
+        ok: true,
+        freedBytes: 4096,
+        evicted: 1,
+        freeBytes: 30_000_000_000,
+      });
+      expect(activeDuringReclaim).toContain('fresh-volume');
+      expect(cache.activeProtectedVolumes.size).toBe(0);
+      expect(fs.readdirSync(socketDir)).toEqual([]);
+    });
+
+    it('omits RECLAIM_SOCKET when reclaimSocketDir is not configured', async () => {
+      await manager.createRemoteVolume(RESOURCE, new AbortController());
+
+      const firstCallArgs = (
+        mocks.containerOrchestration.runContainer as ReturnType<typeof vi.fn>
+      ).mock.calls[0][0] as ContainerCreateOptions;
+      expect(firstCallArgs.Env).toBeUndefined();
+      expect(
+        firstCallArgs.HostConfig?.Mounts?.some(
+          (m) => m.Target === RECLAIM_CONTAINER_SOCKET,
+        ),
+      ).toBe(false);
     });
   });
 });

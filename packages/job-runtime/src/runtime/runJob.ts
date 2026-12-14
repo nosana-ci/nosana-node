@@ -39,12 +39,8 @@ import { JobDefinitionStrategySelector } from '../logistics/JobDefinitionStrateg
 import { ResultReturnStrategySelector } from '../logistics/ResultReturnStrategy.js';
 import { ContainerProvider } from '../provider/ContainerProvider.js';
 import type { JobResources } from '../provider/ports.js';
-import { FileResourceRecords } from '../resources/FileResourceRecords.js';
-import { ImageCache } from '../resources/ImageCache.js';
-import { createJobResources } from '../resources/jobResources.js';
+import { createJobRuntimeResources } from '../resources/createJobRuntimeResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
-import { ProgressBarReporter } from '../resources/progressBarReporter.js';
-import { VolumeCache } from '../resources/VolumeCache.js';
 import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
 import { SshAccessManager } from '../provider/SshAccessManager.js';
 import { sshSidecarFilters } from '../provider/sshSidecar.js';
@@ -173,19 +169,20 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
     ),
   );
 
-  const records = new FileResourceRecords(
-    seed.resources,
-    path.join(config.hostDir, JOB_RUNTIME_FILES.resources),
-  );
-  const resources = createJobResources(
+  let project = '';
+  let envelope: JobDefinition | undefined;
+  let activeDefinition: JobDefinition | undefined;
+
+  const { resources, stopReclaimTimer } = createJobRuntimeResources({
     orchestration,
-    new ImageCache(orchestration, records, seed.resources.marketImages),
-    new VolumeCache(orchestration, records, config.resourceManagerImage, {
-      marketVolumes: seed.resources.marketVolumes,
-      progressBarReporter: createLoggingProxy(new ProgressBarReporter()),
-    }),
+    snapshot: seed.resources,
+    hostDir: config.hostDir,
+    frpImage: config.frp.containerImage,
+    resourceManagerImage: config.resourceManagerImage,
     store,
-  );
+    getActiveDefinition: () => store.getFlow(job)?.jobDefinition ?? activeDefinition,
+    getProject: () => project,
+  });
 
   // An inline run has no job onchain to resolve or serve.
   const chain =
@@ -212,11 +209,6 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let result: JobRuntimeResult | undefined;
   let serviceReady = false;
   const revisions = new JobRevisionRunner(job, store, provider, sshAccess, stopping.signal);
-
-  // Who the job is for, and its onchain IPFS definition: that, not the one
-  // send logistics resolve, carries the receive logistics.
-  let project = '';
-  let envelope: JobDefinition | undefined;
 
   // One status in flight at a time, so none overtakes another; behind it
   // waits only the latest. Nothing but finish() waits for a send.
@@ -334,6 +326,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         if (!definition || !validate(definition)) return;
       }
 
+      activeDefinition = definition;
       await revisions.run(project, resolved.host, definition, {
         execute: runTaskManager,
         onBeforeStart: () => { serviceReady = false; },
@@ -347,6 +340,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
 
   /** What is left once the job is over: its result, for the node. */
   async function finish(): Promise<void> {
+    stopReclaimTimer();
     endExpiryBackstop();
     await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
     summarise();
@@ -617,6 +611,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   return {
     done,
     async close() {
+      stopReclaimTimer();
       stop(StopReasons.QUIT);
       await done.catch(() => undefined);
       runtimeLog.close();

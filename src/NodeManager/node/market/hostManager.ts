@@ -6,7 +6,10 @@ import type { operations } from "../../clients/hostManager/schema.d.js";
 type RequestMarketResponse = operations["getNodesRequest-market"]["responses"][200]["content"]["application/json"];
 export type SubmitBenchmarkBody = operations["postBenchmarksByIdSubmit-results"]["requestBody"]["content"]["application/json"];
 export type NodeMetricsResponse = operations["getNodesByIdMetrics"]["responses"][200]["content"]["application/json"];
-type RequiredResourcesResponse = operations["getMarketsByIdRequired-resources"]["responses"][200]["content"]["application/json"];
+type RequiredResourcesResponse =
+  operations["getMarketsByIdRequired-resources"]["responses"][200]["content"]["application/json"] & {
+    min_disk_space_gb?: number | null;
+  };
 type HeartbeatResponse = operations["postNodesHeartbeat"]["responses"][200]["content"]["application/json"];
 type ErrorReportBody = operations["postErrorsReport"]["requestBody"]["content"]["application/json"];
 type SubmitAccessKeyTxResponse = operations["postNodesAccess-keySubmit"]["responses"][200]["content"]["application/json"];

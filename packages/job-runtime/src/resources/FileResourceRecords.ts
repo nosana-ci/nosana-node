@@ -29,12 +29,20 @@ export class FileResourceRecords implements ResourceRecords {
       images: {},
       volumes: {},
     };
-    this.images = { ...snapshot.images, ...this.changes.images };
+    this.images = { ...snapshot.images };
+    for (const [image, record] of Object.entries(this.changes.images)) {
+      if (record) this.images[image] = record;
+      else delete this.images[image];
+    }
     this.volumes = { ...snapshot.volumes };
     for (const [key, record] of Object.entries(this.changes.volumes)) {
       if (record) this.volumes[key] = record;
       else delete this.volumes[key];
     }
+  }
+
+  listImageResources(): Record<string, ResourceHistory> {
+    return this.images;
   }
 
   getImageResource(image: string): ResourceHistory | undefined {
@@ -46,6 +54,16 @@ export class FileResourceRecords implements ResourceRecords {
     this.images[image] = record;
     this.changes.images[image] = record;
     this.save();
+  }
+
+  deleteImageResource(image: string): void {
+    delete this.images[image];
+    this.changes.images[image] = null;
+    this.save();
+  }
+
+  listVolumeResources(): Record<string, VolumeResource> {
+    return this.volumes;
   }
 
   getVolumeResource(key: string): VolumeResource | undefined {
