@@ -2656,6 +2656,7 @@ export interface operations {
                     utilization_target?: (number | null) | null;
                     spare_utilization_percent?: ((string | number) | null) | null;
                     spare_max_timeout_seconds?: ((string | number) | null) | null;
+                    min_disk_space_gb?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: string | number;
                     job_expiration?: number;
@@ -2684,6 +2685,7 @@ export interface operations {
                     utilization_target?: (number | null) | null;
                     spare_utilization_percent?: ((string | number) | null) | null;
                     spare_max_timeout_seconds?: ((string | number) | null) | null;
+                    min_disk_space_gb?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: string | number;
                     job_expiration?: number;
@@ -2712,6 +2714,7 @@ export interface operations {
                     utilization_target?: (number | null) | null;
                     spare_utilization_percent?: ((string | number) | null) | null;
                     spare_max_timeout_seconds?: ((string | number) | null) | null;
+                    min_disk_space_gb?: ((string | number) | null) | null;
                     job_price?: number;
                     job_timeout?: string | number;
                     job_expiration?: number;
@@ -2830,6 +2833,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb: ((string | number) | null) | null;
                     };
                     "multipart/form-data": {
                         required_images: {
@@ -2850,6 +2854,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb: ((string | number) | null) | null;
                     };
                     "text/plain": {
                         required_images: {
@@ -2870,6 +2875,7 @@ export interface operations {
                                 secret_access_key: string;
                             };
                         })[];
+                        min_disk_space_gb: ((string | number) | null) | null;
                     };
                 };
             };
@@ -6130,13 +6136,6 @@ export interface operations {
                                 isValid: boolean;
                                 createdAt: Record<string, never> | string | number;
                             }[];
-                            antiSpoofs: {
-                                gpuType: string;
-                                gpuUUID: string;
-                                verified: boolean;
-                                seedAt: Record<string, never> | string | number;
-                                predictedAt: ((Record<string, never> | string | number) | null) | null;
-                            }[];
                             deviceChecks: {
                                 gpuType: string;
                                 gpuUUID: string;
@@ -6176,13 +6175,6 @@ export interface operations {
                                 isValid: boolean;
                                 createdAt: Record<string, never> | string | number;
                             }[];
-                            antiSpoofs: {
-                                gpuType: string;
-                                gpuUUID: string;
-                                verified: boolean;
-                                seedAt: Record<string, never> | string | number;
-                                predictedAt: ((Record<string, never> | string | number) | null) | null;
-                            }[];
                             deviceChecks: {
                                 gpuType: string;
                                 gpuUUID: string;
@@ -6221,13 +6213,6 @@ export interface operations {
                                 value: unknown;
                                 isValid: boolean;
                                 createdAt: Record<string, never> | string | number;
-                            }[];
-                            antiSpoofs: {
-                                gpuType: string;
-                                gpuUUID: string;
-                                verified: boolean;
-                                seedAt: Record<string, never> | string | number;
-                                predictedAt: ((Record<string, never> | string | number) | null) | null;
                             }[];
                             deviceChecks: {
                                 gpuType: string;
