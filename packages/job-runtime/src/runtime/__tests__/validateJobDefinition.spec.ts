@@ -61,6 +61,30 @@ describe('validateJobDefinition', () => {
     ).toBe(false);
   });
 
+  it('accepts stay_alive true, false, and empty ops with stay_alive', () => {
+    expect(
+      validateJobDefinition(definition([run({ image: 'ubuntu' })], { stay_alive: true }))
+        .success,
+    ).toBe(true);
+    expect(
+      validateJobDefinition(definition([run({ image: 'ubuntu' })], { stay_alive: false }))
+        .success,
+    ).toBe(true);
+    expect(
+      validateJobDefinition(definition([], { stay_alive: true })).success,
+    ).toBe(true);
+  });
+
+  it('refuses non-boolean stay_alive values', () => {
+    for (const value of ['true', 1, null, {}]) {
+      expect(
+        validateJobDefinition(
+          definition([run({ image: 'ubuntu' })], { stay_alive: value }),
+        ).success,
+      ).toBe(false);
+    }
+  });
+
   it('refuses what the node cannot run', () => {
     const refused = [
       definition('not ops'),

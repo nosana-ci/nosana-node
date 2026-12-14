@@ -21,7 +21,7 @@ import { stopAllTaskManagerOperations } from './operations/stopAllTaskManagerOpe
 import { overtakeUpdateStop, resolveStopReason, stopLockKey } from './operations/overtakeUpdateStop.js';
 import {
   cleanupTaskManagerOperations,
-  finalizeTaskManagerState,
+  completeTaskManagerRun,
 } from './operations/finalizeTaskManagerRun.js';
 import { createInitialFlow } from './helpers/createInitialFlow.js';
 import { createDependencyMap } from './executions/createDependencyMap.js';
@@ -629,7 +629,7 @@ export default class TaskManager {
           }
         }
 
-        finalizeTaskManagerState.call(this);
+        await completeTaskManagerRun.call(this);
       } catch (error) {
         // Any uncaught failure sets the flow to 'failed'
         this.repository.updateflowState(this.job, {
