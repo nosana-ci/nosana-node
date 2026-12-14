@@ -31,6 +31,7 @@ export interface JobRuntimeNodeSettings {
     containerImage: string;
     cacheMaxSize?: string;
     minFreeSpace?: string;
+    allowPrivateEndpoints?: boolean;
   };
   /** The node's version. */
   nodeVersion: string;
@@ -86,10 +87,14 @@ function rcloneEnv(
   const cacheMaxSize = config?.cacheMaxSize ?? nodeEnv.RCLONE_CACHE_MAX_SIZE?.trim();
   const minFreeSpace =
     config?.minFreeSpace ?? nodeEnv.RCLONE_CACHE_MIN_FREE_SPACE?.trim();
+  const allowPrivate =
+    config?.allowPrivateEndpoints ??
+    nodeEnv.RCLONE_ALLOW_PRIVATE_ENDPOINTS?.trim().toLowerCase() === 'true';
   return {
     ...(image ? { RCLONE_IMAGE: image } : {}),
     ...(cacheMaxSize ? { RCLONE_CACHE_MAX_SIZE: cacheMaxSize } : {}),
     ...(minFreeSpace ? { RCLONE_CACHE_MIN_FREE_SPACE: minFreeSpace } : {}),
+    ...(allowPrivate ? { RCLONE_ALLOW_PRIVATE_ENDPOINTS: 'true' } : {}),
   };
 }
 

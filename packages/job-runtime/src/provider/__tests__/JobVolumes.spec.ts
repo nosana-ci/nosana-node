@@ -101,9 +101,11 @@ describe('JobVolumes', () => {
     const { orchestration } = createFixture();
     const rcloneMounts = {
       ensureMount: vi.fn(async () => '/host/rclone/abc/mnt/data'),
-      unmountAll: vi.fn(async () => undefined),
+      unmountAll: vi.fn(async () => ({ errors: [] })),
     };
-    const jobVolumes = new JobVolumes(orchestration, rcloneMounts);
+    const jobVolumes = new JobVolumes(orchestration, rcloneMounts, {
+      allowPrivateEndpoints: true,
+    });
     const definition = {
       version: '0.1',
       type: 'container',
@@ -152,5 +154,44 @@ describe('JobVolumes', () => {
         readonly: false,
       },
     ]);
+  });
+
+  it('throws OperationError and reports raw config error instead of falling back to a local volume when an S3 volume config is blocked or invalid', async () => {
+    const { orchestration } = createFixture();
+    const rcloneMounts = {
+      ensureMount: vi.fn(async () => '/host/rclone/abc/mnt/data'),
+      unmountAll: vi.fn(async () => ({ errors: [] })),
+    };
+    const reportNodeError = vi.fn();
+    const jobVolumes = new JobVolumes(orchestration, rcloneMounts, { reportNodeError });
+    const definition = {
+      version: '0.1',
+      type: 'container',
+      volumes: {
+        workspace: {
+          type: 's3',
+          bucket: 'my-bucket',
+          url: 'http://169.254.169.254',
+          IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
+        },
+      },
+      ops: [],
+    } as never;
+
+    await expect(
+      jobVolumes.resolveMounts(
+        'job-1',
+        [{ name: 'workspace', dest: '/workspace' }],
+        undefined,
+        definition,
+      ),
+    ).rejects.toThrow(/invalid or disallowed S3 configuration/);
+    expect(orchestration.createVolume).not.toHaveBeenCalled();
+    expect(reportNodeError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error_type: 'cloudVolumeConfig',
+        error_name: 'InvalidCloudVolumeConfig',
+      }),
+    );
   });
 });

@@ -49,7 +49,7 @@ import { configureJobRuntime } from '../taskManager/runtimeConfig.js';
 import TaskManager, { StopReasons, type StopReason } from '../taskManager/TaskManager.js';
 import { TaskManagerRegistry } from '../taskManager/TaskManagerRegistry.js';
 import { checkJobDefinition } from './checkJobDefinition.js';
-import { cleanupJobResources } from './cleanupJobResources.js';
+import { finishJobCleanup } from './cleanupJobResources.js';
 import { JobRevisionRunner } from './JobRevisionRunner.js';
 import { retrieveJobDefinitionWithRetry } from './retrieveJobDefinition.js';
 import { RuntimeLog } from './RuntimeLog.js';
@@ -191,7 +191,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   const events = new EventEmitter();
 
   const { sshAccess, provider, closeVolumes } = createRuntimeProvider({
-    orchestration, store, resources, config, inline, reclaimSpace,
+    orchestration, store, resources, config, inline, reclaimSpace, runtimeLog, reportNodeError: (r) => host.reportError(r),
   });
 
   // Aborts what is in flight when the node stops the job: resolution, the
@@ -334,7 +334,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   async function finish(): Promise<void> {
     stopReclaimTimer();
     endExpiryBackstop();
-    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job), closeVolumes);
+    await finishJobCleanup(orchestration, job, store, closeVolumes);
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the
@@ -553,7 +553,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       startTime: state.startTime,
       endTime: state.endTime,
       opStates: [],
-      errors: state.errors ?? [],
+      errors: [...(state.errors ?? [])],
     };
 
     store.updateflowState(job, { status: 'waiting-for-result' });
@@ -565,7 +565,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         .load(job, receive.args, state, originalStatus);
     } catch (error) {
       store.updateflowStateError(job, { error });
-      blankResult.errors?.push(error as string);
+      blankResult.errors?.push(describeError(error));
     } finally {
       store.updateflowState(job, { status: originalStatus });
     }

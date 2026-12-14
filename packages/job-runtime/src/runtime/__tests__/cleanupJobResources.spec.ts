@@ -56,8 +56,9 @@ describe('cleanupJobResources', () => {
       },
     ];
 
-    await cleanupJobResources(orchestration, 'job-42', definitions);
+    const result = await cleanupJobResources(orchestration, 'job-42', definitions);
 
+    expect(result).toEqual({ volumeErrors: [] });
     expect(orchestration.deleteVolume).toHaveBeenCalledTimes(4);
     expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
     expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-model-cache');
@@ -67,15 +68,17 @@ describe('cleanupJobResources', () => {
     expect(orchestration.deleteImage).toHaveBeenCalledWith('private.reg/app:v1');
   });
 
-  it('invokes closeVolumes and skips local Docker volume deletion for cloud-backed volumes', async () => {
+  it('invokes closeVolumes, skips local deletion for cloud volumes, and returns flush errors', async () => {
     const orchestration = {
       hasVolume: vi.fn().mockResolvedValue(true),
       deleteVolume: vi.fn().mockResolvedValue(undefined),
       deleteImage: vi.fn().mockResolvedValue(undefined),
     };
-    const closeVolumes = vi.fn().mockResolvedValue(undefined);
+    const closeVolumes = vi.fn().mockResolvedValue({
+      errors: ['Cloud volume "workspace" flush incomplete (1 errored upload(s))'],
+    });
 
-    const definitions = [
+    const definitions: JobDefinition[] = [
       {
         version: '0.1',
         type: 'container',
@@ -101,12 +104,48 @@ describe('cleanupJobResources', () => {
           },
         ],
       },
-    ] as unknown as JobDefinition[];
+    ];
 
-    await cleanupJobResources(orchestration, 'job-42', definitions, closeVolumes);
+    const result = await cleanupJobResources(orchestration, 'job-42', definitions, closeVolumes);
 
     expect(closeVolumes).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      volumeErrors: ['Cloud volume "workspace" flush incomplete (1 errored upload(s))'],
+    });
     expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
+  });
+
+  it('captures unexpected closeVolumes exceptions without blocking local cleanup', async () => {
+    const orchestration = {
+      hasVolume: vi.fn().mockResolvedValue(true),
+      deleteVolume: vi.fn().mockResolvedValue(undefined),
+      deleteImage: vi.fn().mockResolvedValue(undefined),
+    };
+    const closeVolumes = vi.fn().mockRejectedValue(new Error('socket exploded'));
+
+    const definitions: JobDefinition[] = [
+      {
+        version: '0.1',
+        type: 'container',
+        ops: [
+          {
+            type: 'container/run',
+            id: 'writer',
+            args: {
+              image: 'alpine:3.20',
+              volumes: [{ name: 'scratch', dest: '/scratch' }],
+            },
+          },
+        ],
+      },
+    ];
+
+    const result = await cleanupJobResources(orchestration, 'job-42', definitions, closeVolumes);
+
+    expect(result).toEqual({
+      volumeErrors: ['Cloud volume cleanup failed: socket exploded'],
+    });
     expect(orchestration.deleteVolume).toHaveBeenCalledWith('job-42-scratch');
   });
 });

@@ -10,8 +10,9 @@ import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
   DEFAULT_RCLONE_IMAGE,
   DEFAULT_RCLONE_MIN_FREE_SPACE,
+  parseRcloneSizeBytes,
   type RcloneMountConfig,
-} from './provider/rclone/rcloneVolumeSpec.js';
+} from './provider/rclone/rcloneConfig.js';
 
 /**
  * What the node tells the sidecar: the job, and the host the job runs on. An
@@ -35,7 +36,7 @@ export type JobRuntimeServerConfig = {
   frp: { serverAddr: string; serverPort: number; containerImage: string };
   /** The image that downloads remote resources into volumes. */
   resourceManagerImage: string;
-  /** Opt-in live rclone FUSE mounts for authenticated S3 resources. */
+  /** Live rclone FUSE mount configuration for S3-backed job volumes. */
   rcloneMount?: RcloneMountConfig;
   /** The node's own version, surfaced to workloads as %%global.version%%. */
   nodeVersion: string;
@@ -61,15 +62,22 @@ function port(value: string | undefined, name: string, fallback: number): number
   return parsed;
 }
 
+function readValidRcloneSize(raw: string | undefined, fallback: string): string {
+  const trimmed = raw?.trim();
+  return trimmed && parseRcloneSizeBytes(trimmed) !== undefined ? trimmed : fallback;
+}
+
 function readRcloneMountConfig(env: NodeJS.ProcessEnv): RcloneMountConfig {
   const minDiskGb = env.MIN_DISK_SPACE?.trim();
-  const minFreeSpace =
-    env.RCLONE_CACHE_MIN_FREE_SPACE?.trim() ||
-    (minDiskGb && /^\d+$/.test(minDiskGb) ? `${minDiskGb}G` : DEFAULT_RCLONE_MIN_FREE_SPACE);
+  const fallbackMinFree =
+    minDiskGb && /^\d+$/.test(minDiskGb) ? `${minDiskGb}G` : DEFAULT_RCLONE_MIN_FREE_SPACE;
+  const allowPrivateEndpoints =
+    env.RCLONE_ALLOW_PRIVATE_ENDPOINTS?.trim().toLowerCase() === 'true';
   return {
     image: env.RCLONE_IMAGE?.trim() || DEFAULT_RCLONE_IMAGE,
-    cacheMaxSize: env.RCLONE_CACHE_MAX_SIZE?.trim() || DEFAULT_RCLONE_CACHE_MAX_SIZE,
-    minFreeSpace,
+    cacheMaxSize: readValidRcloneSize(env.RCLONE_CACHE_MAX_SIZE, DEFAULT_RCLONE_CACHE_MAX_SIZE),
+    minFreeSpace: readValidRcloneSize(env.RCLONE_CACHE_MIN_FREE_SPACE, fallbackMinFree),
+    ...(allowPrivateEndpoints ? { allowPrivateEndpoints: true } : {}),
   };
 }
 

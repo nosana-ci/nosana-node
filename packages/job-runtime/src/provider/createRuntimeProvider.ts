@@ -6,13 +6,17 @@ import type { FlowStore } from '../store/FlowStore.js';
 import { ContainerProvider } from './ContainerProvider.js';
 import { createGpuSampler } from './gpu/gpuSampler.js';
 import type { JobResources } from './ports.js';
-import { RcloneMountManager } from './rclone/RcloneMountManager.js';
 import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
   DEFAULT_RCLONE_IMAGE,
   DEFAULT_RCLONE_MIN_FREE_SPACE,
+  type RcloneMountReporter,
+  type RcloneNodeErrorReporter,
   type RcloneSpaceReclaimer,
-} from './rclone/rcloneVolumeSpec.js';
+  type RcloneUnmountReport,
+} from './rclone/rcloneConfig.js';
+import { RcloneMountManager } from './rclone/RcloneMountManager.js';
+import { collectJobS3Secrets } from './rclone/rcloneVolumeSpec.js';
 import { SshAccessManager } from './SshAccessManager.js';
 import { sshSidecarFilters } from './sshSidecar.js';
 
@@ -26,6 +30,11 @@ export type CreateRuntimeProviderOptions = {
   >;
   inline?: Pick<InlineJob, 'noSwap'>;
   reclaimSpace?: RcloneSpaceReclaimer;
+  reportVolume?: RcloneMountReporter;
+  reportNodeError?: RcloneNodeErrorReporter;
+  runtimeLog?: { phase: RcloneMountReporter };
+  /** Effective min-free-space floor from the active market/node seed (GiB). */
+  seedMinDiskSpaceGb?: number;
 };
 
 /** Wires a job's `SshAccessManager`, `RcloneMountManager`, and `ContainerProvider`. */
@@ -34,24 +43,30 @@ export function createRuntimeProvider(
 ): {
   sshAccess: SshAccessManager;
   provider: ContainerProvider;
-  closeVolumes: () => Promise<void>;
+  closeVolumes: () => Promise<RcloneUnmountReport>;
 } {
   const { orchestration, store, resources, config, inline, reclaimSpace } = options;
+  const report =
+    options.reportVolume ??
+    (options.runtimeLog
+      ? (level, message) => options.runtimeLog?.phase(level, message)
+      : undefined);
   const sshAccess = new SshAccessManager(store, (jobId) =>
     orchestration.getContainersByLabels(sshSidecarFilters(jobId), { all: true }),
   );
+  const rcloneConfig = resolveRcloneConfig(config.rcloneMount, options.seedMinDiskSpaceGb);
+
   const rcloneMounts = new RcloneMountManager(
     orchestration,
     (image, pullOpts) => resources.pullImage(image, pullOpts),
     {
       jobId: config.jobAddress,
       hostDir: config.hostDir,
-      config: config.rcloneMount ?? {
-        image: DEFAULT_RCLONE_IMAGE,
-        cacheMaxSize: DEFAULT_RCLONE_CACHE_MAX_SIZE,
-        minFreeSpace: DEFAULT_RCLONE_MIN_FREE_SPACE,
-      },
+      config: rcloneConfig,
       reclaimSpace,
+      report,
+      reportNodeError: options.reportNodeError,
+      getJobSecrets: () => collectJobS3Secrets(store.getJobDefinitions(config.jobAddress)),
     },
   );
   const provider = new ContainerProvider(
@@ -64,6 +79,8 @@ export function createRuntimeProvider(
       gpu: createGpuSampler(),
       noSwap: inline?.noSwap === true,
       rcloneMounts,
+      allowPrivateS3Endpoints: rcloneConfig.allowPrivateEndpoints === true,
+      reportNodeError: options.reportNodeError,
     },
   );
   return {
@@ -71,4 +88,19 @@ export function createRuntimeProvider(
     provider,
     closeVolumes: () => rcloneMounts.unmountAll(),
   };
+}
+
+function resolveRcloneConfig(
+  configured: JobRuntimeServerConfig['rcloneMount'],
+  seedMinDiskSpaceGb?: number,
+) {
+  const base = configured ?? {
+    image: DEFAULT_RCLONE_IMAGE,
+    cacheMaxSize: DEFAULT_RCLONE_CACHE_MAX_SIZE,
+    minFreeSpace: DEFAULT_RCLONE_MIN_FREE_SPACE,
+  };
+  if (seedMinDiskSpaceGb && seedMinDiskSpaceGb > 0 && !configured?.minFreeSpace) {
+    return { ...base, minFreeSpace: `${seedMinDiskSpaceGb}G` };
+  }
+  return base;
 }

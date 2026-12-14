@@ -135,11 +135,18 @@ function phase(
     t.flog('info', plain(verbs.done));
   }
   if (data.type === 'error') {
-    const reason = describeError(data.error);
+    const reason = scrubLogSecrets(describeError(data.error));
     const because = reason ? `: ${reason}` : '';
     t.entry('error', chalk.red(colored(verbs.failed)) + because);
     t.flog('error', plain(verbs.failed) + because);
   }
+}
+
+function scrubLogSecrets(text: string): string {
+  return text
+    .replace(/RCLONE_(?:CONFIG_REMOTE|RC)_[A-Z0-9_]+=[^\s,'"]+/gi, 'RCLONE_[REDACTED]')
+    .replace(/(https?:\/\/)[^/\s@'"]+:[^/\s@'"]+@/gi, '$1[REDACTED]@')
+    .replace(/(Authorization:\s*(?:AWS4-HMAC-SHA256|AWS|Bearer|Basic)\s+)[^\r\n]+/gi, '$1[REDACTED]');
 }
 
 /**

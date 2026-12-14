@@ -18,6 +18,9 @@ export interface JobReclaimConfig {
     images?: Iterable<string>;
     volumes?: Iterable<string>;
   };
+  /** Called whenever an image or resource volume is resolved/used by the job. */
+  onImageUsed?: (image: string) => void;
+  onVolumeUsed?: (keys: Iterable<string>) => void;
 }
 
 interface ReclaimScope {
@@ -88,6 +91,7 @@ class ResourceVolumes {
   constructor(
     private readonly volumes: VolumeCache,
     private readonly reclaim: ReturnType<typeof createReclaimHelpers>,
+    private readonly onVolumeUsed?: (keys: Iterable<string>) => void,
   ) {}
 
   async getResourceVolumes(
@@ -144,6 +148,8 @@ class ResourceVolumes {
         throw new Error(`Missing required resource ${createResourceName(resource)}.`);
       }
 
+      const volumeName = (await this.volumes.getVolume(resource, resourceKey))!;
+      this.onVolumeUsed?.([resourceKey, volumeName]);
       mounts.push({
         dest:
           resource.type === 'Ollama'
@@ -152,7 +158,7 @@ class ResourceVolumes {
               : resource.target
             : resource.target,
         // There since hasVolume found it.
-        name: (await this.volumes.getVolume(resource, resourceKey))!,
+        name: volumeName,
         readonly: !allowWrite,
       });
     }
@@ -175,7 +181,7 @@ export function createJobResources(
 ): JobResources {
   const reclaimHelpers = createReclaimHelpers(reclaim);
   const resourceVolumes = createLoggingProxy(
-    new ResourceVolumes(volumes, reclaimHelpers),
+    new ResourceVolumes(volumes, reclaimHelpers, reclaim?.onVolumeUsed),
     'ResourceManager',
   );
 
@@ -209,6 +215,7 @@ export function createJobResources(
     // came from an auth-gated registry, so a later job from another project
     // is forced to re-authenticate rather than reuse the cache.
     await images.setImage(image, !!auth, auth ? project : undefined);
+    reclaim?.onImageUsed?.(image);
   };
 
   return {

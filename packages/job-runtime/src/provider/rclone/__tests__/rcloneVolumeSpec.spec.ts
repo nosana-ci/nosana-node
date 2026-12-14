@@ -1,15 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
+import { parseRcloneSizeBytes } from '../rcloneConfig.js';
 import {
   buildRcloneEnv,
   buildRcloneMountCmd,
   getLocalDeclaredVolumeNames,
   isCloudVolume,
-  parseRcloneSizeBytes,
   parseS3VolumeSpec,
   rcloneMountId,
-  type JobDefinitionWithVolumes,
 } from '../rcloneVolumeSpec.js';
 
 const IAM = {
@@ -21,7 +20,7 @@ const IAM = {
 describe('parseS3VolumeSpec', () => {
   it('parses custom S3-compatible endpoint with bucket and optional prefix', () => {
     expect(
-      parseS3VolumeSpec({
+      parseS3VolumeSpec('models', {
         type: 's3',
         bucket: 'my-bucket/models',
         url: 'https://pipe.network/s3/',
@@ -29,6 +28,7 @@ describe('parseS3VolumeSpec', () => {
         IAM,
       }),
     ).toEqual({
+      volumeName: 'models',
       remotePath: 'my-bucket/models',
       region: 'us-east-1',
       accessKeyId: 'key-id',
@@ -40,7 +40,10 @@ describe('parseS3VolumeSpec', () => {
   });
 
   it('parses standard s3:// URL and bucket-only AWS specs', () => {
-    expect(parseS3VolumeSpec({ type: 's3', url: 's3://my-bucket/prefix/', IAM })).toEqual({
+    expect(
+      parseS3VolumeSpec('data', { type: 's3', url: 's3://my-bucket/prefix/', IAM }),
+    ).toEqual({
+      volumeName: 'data',
       remotePath: 'my-bucket/prefix',
       region: 'us-east-1',
       accessKeyId: 'key-id',
@@ -49,7 +52,8 @@ describe('parseS3VolumeSpec', () => {
       shared: false,
     });
 
-    expect(parseS3VolumeSpec({ type: 's3', bucket: 'my-bucket', IAM })).toEqual({
+    expect(parseS3VolumeSpec('data', { type: 's3', bucket: 'my-bucket', IAM })).toEqual({
+      volumeName: 'data',
       remotePath: 'my-bucket',
       region: 'us-east-1',
       accessKeyId: 'key-id',
@@ -59,12 +63,26 @@ describe('parseS3VolumeSpec', () => {
     });
   });
 
-  it('rejects unsupported types, missing credentials, or missing bucket/url', () => {
-    expect(parseS3VolumeSpec({ type: 'nfs', bucket: 'b', IAM })).toBeUndefined();
-    expect(parseS3VolumeSpec({ type: 's3', bucket: 'b' })).toBeUndefined();
-    expect(parseS3VolumeSpec({ type: 's3', IAM })).toBeUndefined();
+  it('rejects unsupported types, missing credentials, ambiguous bucket+s3://, path traversal, empty region, or blocked private URLs', () => {
+    expect(parseS3VolumeSpec('v', { type: 'nfs', bucket: 'b', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', bucket: 'b' })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', bucket: 'b', url: 's3://other', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', bucket: '', url: 's3://other', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', bucket: 'b/../other', IAM })).toBeUndefined();
+    expect(parseS3VolumeSpec('v', { type: 's3', bucket: 'b', url: 'https://', IAM })).toBeUndefined();
     expect(
-      parseS3VolumeSpec({
+      parseS3VolumeSpec('v', { type: 's3', bucket: 'b', url: 'http://169.254.169.254', IAM }),
+    ).toBeUndefined();
+    expect(
+      parseS3VolumeSpec('v', {
+        type: 's3',
+        bucket: 'b',
+        IAM: { REGION: '', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
+      }),
+    ).toBeUndefined();
+    expect(
+      parseS3VolumeSpec('v', {
         type: 's3',
         bucket: 'b',
         IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: '', SECRET_ACCESS_KEY: 's' },
@@ -83,7 +101,7 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
     },
   };
 
-  it('accepts mixed top-level local and S3 volumes and distinguishes them', () => {
+  it('accepts mixed top-level local and S3 volumes via @nosana/kit schema and distinguishes them', () => {
     const result = checkJobDefinition({
       version: '0.1',
       type: 'container',
@@ -101,9 +119,8 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    const def = result.definition as JobDefinitionWithVolumes;
-    expect(def.volumes?.cache).toEqual({ type: 'local' });
-    expect(def.volumes?.workspace?.type).toBe('s3');
+    expect(result.definition.volumes?.cache).toEqual({ type: 'local' });
+    expect(result.definition.volumes?.workspace?.type).toBe('s3');
     expect(isCloudVolume(result.definition, 'workspace')).toBe(true);
     expect(isCloudVolume(result.definition, 'cache')).toBe(false);
     expect(getLocalDeclaredVolumeNames(result.definition)).toEqual(['cache']);
@@ -144,12 +161,22 @@ describe('checkJobDefinition with top-level cloud volumes', () => {
         ],
       }).ok,
     ).toBe(false);
+
+    expect(
+      checkJobDefinition({
+        version: '0.1',
+        type: 'container',
+        volumes: { workspace: { type: 's3', bucket: 'my-bucket', IAM } },
+        ops: [{ id: 'cv', type: 'container/create-volume', args: { name: 'workspace' } }],
+      }).ok,
+    ).toBe(false);
   });
 });
 
 describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
-  it('produces stable 12-char ids and distinguishes prefixes/endpoints', () => {
+  it('produces stable 12-char ids and distinguishes prefixes, credentials, and shared mode', () => {
     const base = {
+      volumeName: 'workspace',
       remotePath: 'bucket/a',
       region: 'auto',
       accessKeyId: 'k1',
@@ -160,12 +187,15 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     };
 
     expect(rcloneMountId(base)).toMatch(/^[a-f0-9]{12}$/);
-    expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
+    expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, volumeName: 'alias' }));
+    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
+    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, shared: true }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
   });
 
-  it('builds custom S3 env vars, AI-scale chunk/read tuning, min-free-space, and shared dir-cache TTL', () => {
+  it('builds custom S3 env vars, AI-scale chunk/read tuning, retry flags, JSON logging, and dir-cache TTL', () => {
     const spec = {
+      volumeName: 'workspace',
       remotePath: 'bucket',
       region: 'auto',
       accessKeyId: 'ak',
@@ -187,6 +217,8 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       rcSocketPath: '/rc/rclone.sock',
     });
     expect(cmd).toContain('remote:bucket');
+    expect(cmd).toContain('--config');
+    expect(cmd).toContain('/dev/null');
     expect(cmd).toContain('--allow-other');
     expect(cmd).toContain('--vfs-cache-min-free-space');
     expect(cmd).toContain('25G');
@@ -198,6 +230,9 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(cmd).toContain('4');
     expect(cmd).toContain('--vfs-read-ahead');
     expect(cmd).toContain('256M');
+    expect(cmd).toContain('--retries');
+    expect(cmd).toContain('--low-level-retries');
+    expect(cmd).toContain('--use-json-log');
     expect(cmd).toContain('5m');
     expect(cmd).toContain('unix:///rc/rclone.sock');
 

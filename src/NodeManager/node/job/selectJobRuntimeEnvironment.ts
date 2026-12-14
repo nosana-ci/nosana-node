@@ -222,7 +222,7 @@ function createVmJobRuntime(
   settings: configType,
   { repository, resourceManager }: JobRuntimeEnvironmentDeps,
 ): VmJobRuntime {
-  const { vm, jobRuntime, frp, network } = settings;
+  const { vm, jobRuntime, frp, rclone, network } = settings;
   const cacheDir = path.join(workRoot, VM_IMAGE_CACHE_DIR);
   const hypervisor = new QemuHypervisor({ workRoot });
   const rpc = getKit().config.solana.rpcEndpoint;
@@ -244,6 +244,7 @@ function createVmJobRuntime(
         containerImage: frp.containerImage,
       },
       resourceManagerImage: resourceManager.volumes.resourceManagerImage,
+      rclone,
       nodeVersion: pkg.version,
       getMinDiskSpaceGb: () => resourceManager.minDiskSpaceGb,
     },

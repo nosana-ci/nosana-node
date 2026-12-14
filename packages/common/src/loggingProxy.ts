@@ -56,6 +56,12 @@ export function createLoggingProxy<T extends object>(
           ? '[AsyncFunction]'
           : '[Function]';
       }
+      if (arg && typeof arg === 'object' && ('Env' in arg || 'env' in arg)) {
+        const copy = { ...arg };
+        if ('Env' in copy) copy.Env = '[REDACTED]';
+        if ('env' in copy) copy.env = '[REDACTED]';
+        return copy;
+      }
       return arg;
     });
   };
@@ -124,6 +130,12 @@ export function createFunctionLoggingProxy<T extends (...args: any[]) => any>(
         return arg.constructor.name === 'AsyncFunction'
           ? '[AsyncFunction]'
           : '[Function]';
+      }
+      if (arg && typeof arg === 'object' && ('Env' in arg || 'env' in arg)) {
+        const copy = { ...arg };
+        if ('Env' in copy) copy.Env = '[REDACTED]';
+        if ('env' in copy) copy.env = '[REDACTED]';
+        return copy;
       }
       return arg;
     });

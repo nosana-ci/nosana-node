@@ -26,9 +26,10 @@ describe('job runtime socket', () => {
   let client: HostClient;
   const sign = vi.fn(async (address: string) => `signed:${address}`);
   const onStatus = vi.fn();
+  const onErrorReport = vi.fn();
 
   const createHost = () =>
-    new JobRuntimeHost({ socketPath, jobAddress: JOB, sign, statusFile, onStatus });
+    new JobRuntimeHost({ socketPath, jobAddress: JOB, sign, statusFile, onStatus, onErrorReport });
 
   /** A PUT of `body` as it is, answered with its status code. */
   const put = (route: string, body: string) =>
@@ -55,6 +56,7 @@ describe('job runtime socket', () => {
 
   beforeEach(async () => {
     onStatus.mockReset();
+    onErrorReport.mockReset();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'job-runtime-host-'));
     socketPath = path.join(dir, 'host.sock');
     statusFile = path.join(dir, 'status.json');
@@ -172,6 +174,36 @@ describe('job runtime socket', () => {
     await sent;
 
     expect(readJson(statusFile)).toEqual(finished);
+  });
+
+  it('forwards valid diagnostic error reports and rejects malformed payloads', async () => {
+    const sample = {
+      error_type: 'cloudVolumeFlush',
+      error_name: 'CloudVolumeFlushError',
+      error_message: 'raw flush detail',
+      error_stack: 'Error: trace',
+    };
+    await client.reportError(sample);
+    expect(onErrorReport).toHaveBeenCalledWith(sample);
+
+    const statusCode = await new Promise<number | undefined>((resolve, reject) =>
+      http
+        .request(
+          {
+            socketPath,
+            path: '/error',
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          },
+        )
+        .on('error', reject)
+        .end(JSON.stringify({ error_type: '' })),
+    );
+    expect(statusCode).toBe(400);
   });
 
   it('answers nothing else', async () => {

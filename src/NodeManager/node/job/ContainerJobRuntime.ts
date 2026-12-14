@@ -41,6 +41,10 @@ import { getKit, nodeAddress } from '../../sdk/index.js';
 import { pkg } from '../../../static/index.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 import { buildJobRuntimeEnv } from './buildJobRuntimeEnv.js';
+import {
+  removeJobRcloneCacheVolumes,
+  removeOrphanedJobRuntimeVolumes,
+} from './jobRuntimeVolumes.js';
 
 /** How long a job runtime's address is used before it is looked up again. */
 const JOB_RUNTIME_URL_TTL_MS = 5_000;
@@ -127,13 +131,13 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
     /** What its console carries; `entries` for `nosana node run` to render. */
     consoleOutput: JobRuntimeConsole = 'text',
   ): Promise<void> {
-    const { jobRuntime, frp, network } = configs();
+    const { jobRuntime, frp, rclone, network } = configs();
     const name = JOB_RUNTIME_CONTAINER_PREFIX + jobAddress;
     // A sidecar replaced comes back at another address.
     this.jobRuntimeUrls.delete(jobAddress);
 
     if (!this.jobRuntimeVolumesSwept) {
-      await this.removeOrphanedJobRuntimeVolumes(jobAddress);
+      await removeOrphanedJobRuntimeVolumes(this.containerOrchestration, jobAddress);
       this.jobRuntimeVolumesSwept = true;
     }
 
@@ -182,7 +186,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
           nodeAddress: node,
           network,
           rpc,
-          frp,
+          frp, rclone,
           resourceManagerImage: this.resourceManager.volumes.resourceManagerImage,
           nodeVersion: pkg.version,
         }),
@@ -458,7 +462,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
   public async fetchMarketResources(market: string): Promise<void> {
     const data = await HostManager.getMarketRequiredResources(market);
     if (!data) return;
-    const { jobRuntime, frp, network } = configs();
+    const { jobRuntime, frp, rclone, network } = configs();
     const name = `${JOB_RUNTIME_CONTAINER_PREFIX}market-resources`;
     await this.containerOrchestration.stopAndDeleteContainer(name);
     await this.containerOrchestration.pullImage(jobRuntime.containerImage);
@@ -473,7 +477,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
           nodeAddress: nodeAddress(),
           network,
           rpc: getKit().config.solana.rpcEndpoint,
-          frp,
+          frp, rclone,
           resourceManagerImage: this.resourceManager.volumes.resourceManagerImage,
           nodeVersion: pkg.version,
         }),
@@ -524,28 +528,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
     );
 
     await this.containerOrchestration.deleteVolume(name);
-  }
-
-  /**
-   * Removes job-runtime-<jobId> volumes left by a job whose stop never ran (the
-   * node died mid-job). The volume resync does not know them, and a reaped
-   * sidecar container leaves its named volume behind. Runs once, on the first
-   * sidecar start after boot. The job starting keeps its volume, to resume
-   * from, and a volume still in use fails to delete and is kept for the next
-   * boot.
-   */
-  private async removeOrphanedJobRuntimeVolumes(jobAddress: string): Promise<void> {
-    const orphans = (await this.containerOrchestration.listVolumes())
-      .map(({ Name }) => Name)
-      .filter(
-        (name) =>
-          name?.startsWith(JOB_RUNTIME_CONTAINER_PREFIX) &&
-          name !== JOB_RUNTIME_CONTAINER_PREFIX + jobAddress,
-      );
-    // One in use or already gone fails to delete, and is left.
-    await Promise.allSettled(
-      orphans.map((name) => this.containerOrchestration.deleteVolume(name)),
-    );
+    await removeJobRcloneCacheVolumes(this.containerOrchestration, jobAddress);
   }
 
   private hostSocketPath?: Promise<string>;
