@@ -11,7 +11,6 @@ import {
   QemuHypervisor,
   qemuSupportsIommufd,
   qemuSupportsSevSnp,
-  readQemuVersion,
   requiredHostTools,
   VM_IMAGE_CACHE_DIR,
   type VmSpec,
@@ -58,8 +57,10 @@ export interface VmHostSystem {
   hasSevSnp: () => boolean;
   /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 10.1 or newer). */
   canBootSevSnp: () => boolean;
-  /** The host's QEMU version string, or undefined when absent. */
-  readQemuVersion: () => string | undefined;
+  /** Reads a host file as UTF-8 text (e.g. `/proc/cpuinfo`, `/proc/sys/kernel/osrelease`). */
+  readText: (file: string) => string;
+  /** Lists a host directory's entries (e.g. `/sys/kernel/iommu_groups`). */
+  readDir: (dir: string) => string[];
   /** The OVMF firmware a confidential VM boots; undefined when the host has none. */
   findUefiFirmware: () => string | undefined;
   /** Reads the VM every job boots from the node's limits and the host. */
@@ -101,7 +102,8 @@ export function selectJobRuntimeEnvironment(
       { vm: options.vm, cvm: options.cvm, containerRuntime },
       {
         exists: deps.system?.exists ?? fs.existsSync,
-        readQemuVersion: deps.system?.readQemuVersion ?? (() => readQemuVersion()),
+        readText: deps.system?.readText ?? ((file) => fs.readFileSync(file, 'utf8')),
+        readDir: deps.system?.readDir ?? ((dir) => fs.readdirSync(dir)),
       },
     ),
   );
@@ -116,11 +118,12 @@ export function selectJobRuntimeEnvironment(
   const system: VmHostSystem = {
     platform: process.platform,
     exists: fs.existsSync,
+    readText: (file) => fs.readFileSync(file, 'utf8'),
+    readDir: (dir) => fs.readdirSync(dir),
     isOnPath,
     canPassGpus: qemuSupportsIommufd,
     hasSevSnp: () => hostHasSevSnp(),
     canBootSevSnp: () => qemuSupportsSevSnp(),
-    readQemuVersion: () => readQemuVersion(),
     findUefiFirmware: () => discoverUefiBios(),
     readVmSpec,
     findAccessProblems: findVmHostAccessProblems,

@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  qemuSupportsIommufd,
-  qemuSupportsSevSnp,
-  readQemuVersion,
-  requiredHostTools,
-} from '../hostTools.js';
+import { qemuSupportsIommufd, qemuSupportsSevSnp, requiredHostTools } from '../hostTools.js';
 import type { VmSpec } from '../VmSpec.js';
 
 const QEMU_TOOLS = ['qemu-system-x86_64', 'qemu-img', 'socat', 'genisoimage'];
@@ -50,29 +45,6 @@ describe('qemuSupportsIommufd', () => {
       throw new Error('spawnSync qemu-system-x86_64 ENOENT');
     };
     expect(qemuSupportsIommufd(run)).toBe(false);
-  });
-});
-
-describe('readQemuVersion', () => {
-  it('reads the dotted version string from QEMU’s banner', () => {
-    const run = vi.fn(
-      () => 'QEMU emulator version 10.2.0 (Debian 1:10.2.0+ds-1ubuntu1)\nCopyright (c) 2003-2025\n',
-    );
-    expect(readQemuVersion(run)).toBe('10.2.0');
-    expect(run).toHaveBeenCalledWith('qemu-system-x86_64', ['--version']);
-  });
-
-  it('accepts major.minor versions without a patch number', () => {
-    expect(readQemuVersion(() => 'QEMU emulator version 9.2\n')).toBe('9.2');
-  });
-
-  it('returns undefined when QEMU cannot run or prints no version', () => {
-    expect(readQemuVersion(() => 'qemu-system-x86_64: unknown option')).toBeUndefined();
-    expect(
-      readQemuVersion(() => {
-        throw new Error('spawnSync qemu-system-x86_64 ENOENT');
-      }),
-    ).toBeUndefined();
   });
 });
 

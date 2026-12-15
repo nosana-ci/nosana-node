@@ -46,8 +46,13 @@ vi.mock('@nosana/vm-orchestrator', () => ({
   requiredHostTools: vi.fn(),
   qemuSupportsIommufd: vi.fn(),
   qemuSupportsSevSnp: vi.fn(),
-  readQemuVersion: vi.fn(),
-  hostHasSevSnp: vi.fn(),
+  hostHasSevSnp: vi.fn((readText?: (file: string) => string) => {
+    try {
+      return readText?.('/sys/module/kvm_amd/parameters/sev_snp').trim() === 'Y';
+    } catch {
+      return false;
+    }
+  }),
   discoverUefiBios: vi.fn(),
   findVmHostAccessProblems: vi.fn(() => []),
   KVM_DEVICE: '/dev/kvm',
@@ -262,22 +267,31 @@ describe('selectJobRuntimeEnvironment', () => {
     });
   });
 
-  it('attaches startup VM capability metadata to docker, podman, and VM environments', () => {
+  it('attaches container-safe startup VM capability metadata to docker, podman, and VM environments', () => {
     const dockerEnv = selectJobRuntimeEnvironment(
       {},
       {
         ...deps,
         system: {
-          exists: (file) => file === '/.dockerenv',
-          readQemuVersion: () => undefined,
+          exists: (file) => file === '/.dockerenv' || file === '/sys/module/kvm_intel',
+          readText: (file) => {
+            if (file === '/proc/cpuinfo') return 'flags : fpu vmx\n';
+            if (file === '/proc/sys/kernel/osrelease') return '6.8.0-45-generic\n';
+            throw new Error(`ENOENT: ${file}`);
+          },
+          readDir: () => ['0', '1'],
         },
       },
     );
     expect(dockerEnv.agentMeta).toEqual({
-      AGENT_META_KVM_DEVICE: 'false',
-      AGENT_META_QEMU_VERSION: 'none',
       AGENT_META_IN_CONTAINER: 'true',
       AGENT_META_RUNTIME_MODE: 'docker',
+      AGENT_META_CPU_VIRT: 'true',
+      AGENT_META_KVM_MODULE: 'true',
+      AGENT_META_IOMMU_ENABLED: 'true',
+      AGENT_META_SEV_SNP: 'false',
+      AGENT_META_KERNEL_VERSION: '6.8.0-45-generic',
+      AGENT_META_VM_READY: 'true',
     });
 
     const podmanEnv = selectJobRuntimeEnvironment(
@@ -287,15 +301,24 @@ describe('selectJobRuntimeEnvironment', () => {
         containerOrchestration: { name: 'podman' } as unknown as ContainerOrchestrationInterface,
         system: {
           exists: (file) => file === '/run/.containerenv',
-          readQemuVersion: () => undefined,
+          readText: (file) => {
+            if (file === '/proc/cpuinfo') return 'flags : fpu\n';
+            if (file === '/proc/sys/kernel/osrelease') return '6.1.0-18-amd64\n';
+            throw new Error(`ENOENT: ${file}`);
+          },
+          readDir: () => [],
         },
       },
     );
     expect(podmanEnv.agentMeta).toEqual({
-      AGENT_META_KVM_DEVICE: 'false',
-      AGENT_META_QEMU_VERSION: 'none',
       AGENT_META_IN_CONTAINER: 'true',
       AGENT_META_RUNTIME_MODE: 'podman',
+      AGENT_META_CPU_VIRT: 'false',
+      AGENT_META_KVM_MODULE: 'false',
+      AGENT_META_IOMMU_ENABLED: 'false',
+      AGENT_META_SEV_SNP: 'false',
+      AGENT_META_KERNEL_VERSION: '6.1.0-18-amd64',
+      AGENT_META_VM_READY: 'false',
     });
 
     const vmEnv = selectJobRuntimeEnvironment(
@@ -304,16 +327,26 @@ describe('selectJobRuntimeEnvironment', () => {
         ...deps,
         system: {
           ...system,
-          exists: (file) => file === '/dev/kvm',
-          readQemuVersion: () => '10.2.0',
+          exists: (file) => file === '/dev/kvm' || file === '/sys/module/kvm_amd',
+          readText: (file) => {
+            if (file === '/proc/cpuinfo') return 'flags : svm\n';
+            if (file === '/proc/sys/kernel/osrelease') return '6.11.0\n';
+            if (file === '/sys/module/kvm_amd/parameters/sev_snp') return 'Y\n';
+            throw new Error(`ENOENT: ${file}`);
+          },
+          readDir: () => ['0'],
         },
       },
     );
     expect(vmEnv.agentMeta).toEqual({
-      AGENT_META_KVM_DEVICE: 'true',
-      AGENT_META_QEMU_VERSION: '10.2.0',
       AGENT_META_IN_CONTAINER: 'false',
       AGENT_META_RUNTIME_MODE: 'vm',
+      AGENT_META_CPU_VIRT: 'true',
+      AGENT_META_KVM_MODULE: 'true',
+      AGENT_META_IOMMU_ENABLED: 'true',
+      AGENT_META_SEV_SNP: 'true',
+      AGENT_META_KERNEL_VERSION: '6.11.0',
+      AGENT_META_VM_READY: 'true',
     });
   });
 });

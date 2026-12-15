@@ -7,12 +7,7 @@ export type {
 export { VmNotRunningError } from './Hypervisor.js';
 export type { Hypervisor, VmInstance, VmRecord, BootOptions } from './Hypervisor.js';
 export { HOST_VSOCK_PORT_BASE } from './vsockBridge.js';
-export {
-  qemuSupportsIommufd,
-  qemuSupportsSevSnp,
-  readQemuVersion,
-  requiredHostTools,
-} from './hostTools.js';
+export { qemuSupportsIommufd, qemuSupportsSevSnp, requiredHostTools } from './hostTools.js';
 export { hostHasSevSnp } from './sevSnp.js';
 export { discoverUefiBios } from './firmware.js';
 export { findVmHostAccessProblems } from './hostAccess/index.js';

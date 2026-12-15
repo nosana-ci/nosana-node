@@ -109,21 +109,21 @@ describe('Benchmark', () => {
     h.done = Promise.resolve(status(['success', 'success'], state));
 
     await run({
-      AGENT_META_KVM_DEVICE: 'true',
-      AGENT_META_QEMU_VERSION: '10.2.0',
+      AGENT_META_VM_READY: 'true',
+      AGENT_META_RUNTIME_MODE: 'docker',
       authorization: 'should-not-win',
     });
 
     expect(h.sessions[0].options.inline.ops.map((op: any) => op.args.env)).toEqual([
       {
-        AGENT_META_KVM_DEVICE: 'true',
-        AGENT_META_QEMU_VERSION: '10.2.0',
+        AGENT_META_VM_READY: 'true',
+        AGENT_META_RUNTIME_MODE: 'docker',
         authorization: 'node-signed',
       },
       {
         A: '1',
-        AGENT_META_KVM_DEVICE: 'true',
-        AGENT_META_QEMU_VERSION: '10.2.0',
+        AGENT_META_VM_READY: 'true',
+        AGENT_META_RUNTIME_MODE: 'docker',
         authorization: 'node-signed',
       },
     ]);
