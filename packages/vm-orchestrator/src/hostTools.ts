@@ -54,19 +54,27 @@ export function qemuSupportsIommufd(run: RunSync = runSync): boolean {
 const MIN_SEV_SNP_QEMU = { major: 10, minor: 1 };
 
 /**
- * Whether the host's QEMU can boot the confidential VMs: SEV-SNP with VFIO passthrough needs
- * QEMU 10.1 or newer, read from `--version`. False when QEMU cannot run or names no version.
+ * The host's QEMU version string (e.g. `10.2.0`), read from `qemu-system-x86_64 --version`.
+ * Undefined when QEMU cannot run or names no version.
  */
-export function qemuSupportsSevSnp(run: RunSync = runSync): boolean {
+export function readQemuVersion(run: RunSync = runSync): string | undefined {
   let banner: string;
   try {
     banner = run(QEMU_BINARY, ['--version']);
   } catch {
-    return false;
+    return undefined;
   }
-  const match = /version (\d+)\.(\d+)/.exec(banner);
-  if (!match) return false;
-  const [major, minor] = [Number(match[1]), Number(match[2])];
+  return /version (\d+\.\d+(?:\.\d+)?)/.exec(banner)?.[1];
+}
+
+/**
+ * Whether the host's QEMU can boot the confidential VMs: SEV-SNP with VFIO passthrough needs
+ * QEMU 10.1 or newer, read from `--version`. False when QEMU cannot run or names no version.
+ */
+export function qemuSupportsSevSnp(run: RunSync = runSync): boolean {
+  const version = readQemuVersion(run);
+  if (!version) return false;
+  const [major, minor] = version.split('.').map(Number);
   if (major !== MIN_SEV_SNP_QEMU.major) return major > MIN_SEV_SNP_QEMU.major;
   return minor >= MIN_SEV_SNP_QEMU.minor;
 }

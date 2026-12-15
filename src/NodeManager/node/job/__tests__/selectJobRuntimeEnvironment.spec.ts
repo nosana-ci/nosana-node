@@ -46,6 +46,7 @@ vi.mock('@nosana/vm-orchestrator', () => ({
   requiredHostTools: vi.fn(),
   qemuSupportsIommufd: vi.fn(),
   qemuSupportsSevSnp: vi.fn(),
+  readQemuVersion: vi.fn(),
   hostHasSevSnp: vi.fn(),
   discoverUefiBios: vi.fn(),
   findVmHostAccessProblems: vi.fn(() => []),
@@ -258,6 +259,43 @@ describe('selectJobRuntimeEnvironment', () => {
       expect(create).toThrow();
       expect(QemuHypervisor).not.toHaveBeenCalled();
       expect(VmJobRuntime).not.toHaveBeenCalled();
+    });
+  });
+
+  it('attaches startup VM capability metadata to both container and VM environments', () => {
+    const containerEnv = selectJobRuntimeEnvironment(
+      {},
+      {
+        ...deps,
+        system: {
+          exists: (file) => file === '/.dockerenv',
+          readQemuVersion: () => undefined,
+        },
+      },
+    );
+    expect(containerEnv.agentMeta).toEqual({
+      AGENT_META_KVM_DEVICE: 'false',
+      AGENT_META_QEMU_VERSION: 'none',
+      AGENT_META_IN_CONTAINER: 'true',
+      AGENT_META_RUNTIME_MODE: 'container',
+    });
+
+    const vmEnv = selectJobRuntimeEnvironment(
+      { vm: true },
+      {
+        ...deps,
+        system: {
+          ...system,
+          exists: (file) => file === '/dev/kvm',
+          readQemuVersion: () => '10.2.0',
+        },
+      },
+    );
+    expect(vmEnv.agentMeta).toEqual({
+      AGENT_META_KVM_DEVICE: 'true',
+      AGENT_META_QEMU_VERSION: '10.2.0',
+      AGENT_META_IN_CONTAINER: 'false',
+      AGENT_META_RUNTIME_MODE: 'vm',
     });
   });
 });

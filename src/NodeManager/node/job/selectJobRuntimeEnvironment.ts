@@ -11,6 +11,7 @@ import {
   QemuHypervisor,
   qemuSupportsIommufd,
   qemuSupportsSevSnp,
+  readQemuVersion,
   requiredHostTools,
   VM_IMAGE_CACHE_DIR,
   type VmSpec,
@@ -20,7 +21,9 @@ import { configs, type configType } from '../../configs/configs.js';
 import {
   hasPciAddress,
   makeVmWorkRoot,
+  readVmHostCapabilities,
   readVmSpec,
+  vmHostCapabilitiesToAgentMeta,
   type VmNodeOptions,
 } from '../../provider/vmHost/index.js';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
@@ -55,6 +58,8 @@ export interface VmHostSystem {
   hasSevSnp: () => boolean;
   /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 10.1 or newer). */
   canBootSevSnp: () => boolean;
+  /** The host's QEMU version string, or undefined when absent. */
+  readQemuVersion: () => string | undefined;
   /** The OVMF firmware a confidential VM boots; undefined when the host has none. */
   findUefiFirmware: () => string | undefined;
   /** Reads the VM every job boots from the node's limits and the host. */
@@ -90,10 +95,18 @@ export function selectJobRuntimeEnvironment(
   deps: JobRuntimeEnvironmentDeps,
 ): JobRuntimeEnvironment {
   const { containerOrchestration, resourceManager } = deps;
+  const agentMeta = vmHostCapabilitiesToAgentMeta(
+    readVmHostCapabilities(options, {
+      exists: deps.system?.exists ?? fs.existsSync,
+      readQemuVersion: deps.system?.readQemuVersion ?? (() => readQemuVersion()),
+    }),
+  );
   if (!options.vm) {
     // The container runtime selects GPUs by index.
     if (hasPciAddress(options.gpu)) throw new Error('PCI addresses in --gpu need --vm');
-    return new ContainerJobRuntime(containerOrchestration, resourceManager);
+    return Object.assign(new ContainerJobRuntime(containerOrchestration, resourceManager), {
+      agentMeta,
+    });
   }
 
   const system: VmHostSystem = {
@@ -103,6 +116,7 @@ export function selectJobRuntimeEnvironment(
     canPassGpus: qemuSupportsIommufd,
     hasSevSnp: () => hostHasSevSnp(),
     canBootSevSnp: () => qemuSupportsSevSnp(),
+    readQemuVersion: () => readQemuVersion(),
     findUefiFirmware: () => discoverUefiBios(),
     readVmSpec,
     findAccessProblems: findVmHostAccessProblems,
@@ -122,7 +136,7 @@ export function selectJobRuntimeEnvironment(
   const workRoot = system.makeVmWorkRoot(deps.dataDir);
   assertCanBootVms(spec, workRoot, system);
   const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
-  return createVmJobRuntime(host, settings, deps);
+  return Object.assign(createVmJobRuntime(host, settings, deps), { agentMeta });
 }
 
 function isOnPath(binary: string): boolean {

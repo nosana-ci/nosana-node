@@ -63,6 +63,7 @@ export class Benchmark {
       if (op.type === "container/run") {
         (op.args as ContainerRun).env = {
           ...((op.args as ContainerRun).env || {}),
+          ...(this.environment.agentMeta ?? {}),
           authorization: await this.sdk.authorization.generate(node),
         };
       }
