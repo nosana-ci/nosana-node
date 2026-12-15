@@ -4,7 +4,6 @@ import path from 'node:path';
 import { describeError } from '@nosana/common';
 import {
   JOB_LABEL,
-  parseLogFrames,
   SERVICE_LABEL,
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
@@ -21,11 +20,11 @@ import {
 } from './rcloneConfig.js';
 import { extractRcloneLogErrors } from './rcloneErrors.js';
 import {
-  postRcloneRc,
-  probeRcloneRemote,
-  waitForRcloneReady,
-  type VfsStatsResponse,
-} from './rcloneRcClient.js';
+  decodeContainerLogs,
+  verifySidecarMount,
+  type VerifyMountPropagationFn,
+} from './rcloneMountProbe.js';
+import { postRcloneRc, type VfsStatsResponse } from './rcloneRcClient.js';
 import { buildRcloneSidecarOptions, RC_SOCKET_NAME } from './rcloneSidecarOptions.js';
 import type { S3RcloneSpec } from './rcloneVolumeSpec.js';
 
@@ -287,7 +286,7 @@ export async function readSanitizedSidecarLogs(
   try {
     const container = orchestration.getContainer(containerRef);
     const buffer = await container.logs({ stdout: true, stderr: true, tail: LOG_TAIL_LINES });
-    return extractRcloneLogErrors(formatContainerLogs(buffer), secrets);
+    return extractRcloneLogErrors(decodeContainerLogs(buffer), secrets);
   } catch {
     return '';
   }
@@ -306,8 +305,7 @@ export async function enrichSidecarTimeoutError(
   return tail ? new Error(`${message}: ${tail}`) : error;
 }
 
-/** Prepares, starts, waits for readiness, and probes a single rclone sidecar attempt. */
-export async function launchAndVerifySidecar(params: {
+export type LaunchSidecarParams = {
   orchestration: ContainerOrchestrationInterface;
   jobId: string;
   mountId: string;
@@ -317,46 +315,32 @@ export async function launchAndVerifySidecar(params: {
   rcAuth: RcloneRcAuth;
   readyTimeoutMs: number;
   controller: AbortController;
-}): Promise<ActiveRcloneMount> {
-  const { orchestration, jobId, mountId, spec, config, layout, rcAuth, readyTimeoutMs, controller } =
-    params;
-  const mountStub: ActiveRcloneMount = {
-    ...layout.mount,
-    hostDataDir: layout.localMntData,
-    rcAuth,
-  };
+  verifyMountPropagation?: VerifyMountPropagationFn;
+};
+
+/** Prepares, starts, waits for readiness, and probes a single rclone sidecar attempt. */
+export async function launchAndVerifySidecar(
+  params: LaunchSidecarParams,
+): Promise<ActiveRcloneMount> {
+  const { orchestration, spec, config, layout, rcAuth, readyTimeoutMs, controller } = params;
+  const mountStub: ActiveRcloneMount = { ...layout.mount, hostDataDir: layout.localMntData, rcAuth };
   let containerId: string | undefined;
   try {
-    await prepareSidecarFilesystem(layout, rcAuth);
-    await prepareSidecarContainerAndVolume(orchestration, layout, controller);
-    const { hostMntRoot, hostMntData, hostRcDir } = await resolveSidecarHostPaths(
+    const started = await startSidecarContainer(params);
+    containerId = started.containerId;
+    mountStub.hostDataDir = started.hostMntData;
+    await verifySidecarMount({
       orchestration,
-      layout,
-    );
-    const container = await orchestration.runContainer(
-      buildRcloneSidecarOptions(spec, config, {
-        jobId,
-        mountId,
-        containerName: layout.containerName,
-        cacheVolumeName: layout.cacheVolumeName,
-        hostMntRoot,
-        hostRcDir,
-        rcAuth,
-        containerRuntime: orchestration.name,
-      }),
-    );
-    containerId = container.id;
-    mountStub.hostDataDir = hostMntData;
-
-    await waitForRcloneReady(layout.mount.localRcSocket, {
-      timeoutMs: readyTimeoutMs,
-      auth: rcAuth,
-      signal: controller.signal,
-      assertAlive: () => assertSidecarRunning(orchestration, container.id, layout.mount.secrets),
-    });
-    await probeRcloneRemote(layout.mount.localRcSocket, spec.remotePath, {
-      auth: rcAuth,
-      signal: controller.signal,
+      image: config.image,
+      remotePath: spec.remotePath,
+      localRcSocket: layout.mount.localRcSocket,
+      hostMntData: started.hostMntData,
+      probeContainerName: `${layout.containerName}-probe`,
+      rcAuth,
+      readyTimeoutMs,
+      controller,
+      assertAlive: () => assertSidecarRunning(orchestration, started.containerId, layout.mount.secrets),
+      verifyMountPropagation: params.verifyMountPropagation,
     });
     return mountStub;
   } catch (error) {
@@ -366,6 +350,28 @@ export async function launchAndVerifySidecar(params: {
     await removeSidecarResources(orchestration, mountStub);
     throw enriched;
   }
+}
+
+async function startSidecarContainer(
+  params: LaunchSidecarParams,
+): Promise<{ containerId: string; hostMntData: string }> {
+  const { orchestration, jobId, mountId, spec, config, layout, rcAuth, controller } = params;
+  await prepareSidecarFilesystem(layout, rcAuth);
+  await prepareSidecarContainerAndVolume(orchestration, layout, controller);
+  const { hostMntRoot, hostMntData, hostRcDir } = await resolveSidecarHostPaths(orchestration, layout);
+  const container = await orchestration.runContainer(
+    buildRcloneSidecarOptions(spec, config, {
+      jobId,
+      mountId,
+      containerName: layout.containerName,
+      cacheVolumeName: layout.cacheVolumeName,
+      hostMntRoot,
+      hostRcDir,
+      rcAuth,
+      containerRuntime: orchestration.name,
+    }),
+  );
+  return { containerId: container.id, hostMntData };
 }
 
 async function assertSidecarRunning(
@@ -380,12 +386,4 @@ async function assertSidecarRunning(
       ? `rclone sidecar exited before becoming ready: ${tail}`
       : 'rclone sidecar exited before becoming ready',
   );
-}
-
-function formatContainerLogs(buffer: Buffer): string {
-  const { logs, rest } = parseLogFrames(buffer);
-  if (logs.length > 0) {
-    return logs.map((entry) => entry.log).join('').trim();
-  }
-  return rest.toString('utf8').trim();
 }

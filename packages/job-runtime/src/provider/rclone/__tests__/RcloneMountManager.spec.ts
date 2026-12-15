@@ -48,6 +48,7 @@ describe('RcloneMountManager', () => {
       outOfSpacePollIntervalMs?: number;
       mountRetryBaseDelayMs?: number;
       getJobSecrets?: () => readonly string[];
+      verifyMountPropagation?: () => Promise<void>;
     } = {},
   ) {
     const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-rclone-mgr-'));
@@ -169,6 +170,7 @@ describe('RcloneMountManager', () => {
       getJobSecrets: options.getJobSecrets ?? (() => [SPEC.accessKeyId, SPEC.secretAccessKey]),
       outOfSpacePollIntervalMs: options.outOfSpacePollIntervalMs ?? 60_000,
       mountRetryBaseDelayMs: options.mountRetryBaseDelayMs ?? 1,
+      verifyMountPropagation: options.verifyMountPropagation ?? (async () => undefined),
     });
 
     return {
@@ -457,5 +459,23 @@ describe('RcloneMountManager', () => {
     });
 
     await manager.unmountAll();
+  });
+
+  it('fails fast and cleans up when FUSE mount does not propagate to the host path', async () => {
+    const { manager, runContainer, orchestration, nodeErrors } = await createHarness({
+      verifyMountPropagation: async () => {
+        throw new Error(
+          'rclone FUSE mount did not propagate to host path "/root/.nosana/jobs/j/mnt/data" (found filesystem "ext4"); parent mount is not a shared mount',
+        );
+      },
+    });
+
+    await expect(manager.ensureMount(SPEC)).rejects.toThrow(
+      /host storage setup failed on this node/,
+    );
+    expect(runContainer).toHaveBeenCalledTimes(1);
+    expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1);
+    expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
+    expect(nodeErrors[0]?.error_message).toContain('not a shared mount');
   });
 });

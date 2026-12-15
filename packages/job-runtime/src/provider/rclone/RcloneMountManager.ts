@@ -13,6 +13,7 @@ import {
   type RcloneUnmountReport,
 } from './rcloneConfig.js';
 import { classifyRcloneError, sanitizeRcloneText } from './rcloneErrors.js';
+import type { VerifyMountPropagationFn } from './rcloneMountProbe.js';
 import {
   buildSidecarLayout,
   createRcAuth,
@@ -54,6 +55,7 @@ export type RcloneMountManagerOptions = {
   mountRetryBaseDelayMs?: number;
   flushStallTimeoutMs?: number;
   flushMaxWaitMs?: number;
+  verifyMountPropagation?: VerifyMountPropagationFn;
 };
 
 /**
@@ -330,6 +332,7 @@ export class RcloneMountManager {
       rcAuth,
       readyTimeoutMs: READY_TIMEOUT_MS,
       controller: this.managerAbort,
+      verifyMountPropagation: this.options.verifyMountPropagation,
     });
   }
 
