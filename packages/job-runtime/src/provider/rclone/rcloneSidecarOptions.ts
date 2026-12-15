@@ -74,9 +74,11 @@ export function buildRcloneSidecarOptions(
 function buildSidecarHostConfig(
   paths: RcloneSidecarPaths,
 ): NonNullable<ContainerCreateOptions['HostConfig']> {
+  // Podman needs both SELinux label disabling and AppArmor unconfinement so
+  // fusermount3 succeeds on both SELinux (Fedora/RHEL) and AppArmor (Ubuntu/Debian) hosts.
   const securityOpt =
     paths.containerRuntime === 'podman'
-      ? ['label=disable']
+      ? ['label=disable', 'apparmor=unconfined']
       : ['apparmor:unconfined'];
   return {
     NetworkMode: 'bridge',
