@@ -95,11 +95,15 @@ export function selectJobRuntimeEnvironment(
   deps: JobRuntimeEnvironmentDeps,
 ): JobRuntimeEnvironment {
   const { containerOrchestration, resourceManager } = deps;
+  const containerRuntime = containerOrchestration.name === 'podman' ? 'podman' : 'docker';
   const agentMeta = vmHostCapabilitiesToAgentMeta(
-    readVmHostCapabilities(options, {
-      exists: deps.system?.exists ?? fs.existsSync,
-      readQemuVersion: deps.system?.readQemuVersion ?? (() => readQemuVersion()),
-    }),
+    readVmHostCapabilities(
+      { vm: options.vm, cvm: options.cvm, containerRuntime },
+      {
+        exists: deps.system?.exists ?? fs.existsSync,
+        readQemuVersion: deps.system?.readQemuVersion ?? (() => readQemuVersion()),
+      },
+    ),
   );
   if (!options.vm) {
     // The container runtime selects GPUs by index.

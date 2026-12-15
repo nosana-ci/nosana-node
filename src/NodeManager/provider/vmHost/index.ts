@@ -10,6 +10,7 @@ export {
   vmHostCapabilitiesToAgentMeta,
 } from './hostCapabilities.js';
 export type {
+  ContainerRuntimeName,
   NodeRuntimeMode,
   VmHostCapabilities,
   VmHostProbeSystem,

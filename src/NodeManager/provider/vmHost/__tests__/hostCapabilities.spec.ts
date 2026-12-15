@@ -8,10 +8,10 @@ import {
 } from '../hostCapabilities.js';
 
 describe('readVmHostCapabilities', () => {
-  it('reads KVM presence, QEMU version, and native container mode', () => {
+  it('reads KVM presence, QEMU version, and docker/podman runtime mode', () => {
     const files = new Set(['/dev/kvm']);
     const capabilities = readVmHostCapabilities(
-      {},
+      { containerRuntime: 'docker' },
       {
         exists: (file) => files.has(file),
         readQemuVersion: () => '10.2.0',
@@ -22,15 +22,22 @@ describe('readVmHostCapabilities', () => {
       kvmDevice: true,
       qemuVersion: '10.2.0',
       inContainer: false,
-      runtimeMode: 'container',
+      runtimeMode: 'docker',
     });
+
+    expect(
+      readVmHostCapabilities(
+        { containerRuntime: 'podman' },
+        { exists: () => false, readQemuVersion: () => undefined },
+      ).runtimeMode,
+    ).toBe('podman');
   });
 
   it('detects Docker and Podman container markers and absent KVM/QEMU', () => {
     for (const marker of ['/.dockerenv', '/run/.containerenv']) {
       const files = new Set([marker]);
       const capabilities = readVmHostCapabilities(
-        {},
+        { containerRuntime: 'podman' },
         {
           exists: (file) => files.has(file),
           readQemuVersion: () => undefined,
@@ -41,16 +48,22 @@ describe('readVmHostCapabilities', () => {
         kvmDevice: false,
         qemuVersion: undefined,
         inContainer: true,
-        runtimeMode: 'container',
+        runtimeMode: 'podman',
       });
     }
   });
 
   it('records vm and cvm runtime modes', () => {
     const stub = { exists: () => false, readQemuVersion: () => undefined };
-    expect(readVmHostCapabilities({ vm: true }, stub).runtimeMode).toBe('vm');
-    expect(readVmHostCapabilities({ vm: true, cvm: true }, stub).runtimeMode).toBe('cvm');
-    expect(readVmHostCapabilities({ cvm: true }, stub).runtimeMode).toBe('cvm');
+    expect(readVmHostCapabilities({ vm: true, containerRuntime: 'docker' }, stub).runtimeMode).toBe(
+      'vm',
+    );
+    expect(
+      readVmHostCapabilities({ vm: true, cvm: true, containerRuntime: 'docker' }, stub).runtimeMode,
+    ).toBe('cvm');
+    expect(
+      readVmHostCapabilities({ cvm: true, containerRuntime: 'podman' }, stub).runtimeMode,
+    ).toBe('cvm');
   });
 });
 
@@ -77,13 +90,13 @@ describe('vmHostCapabilitiesToAgentMeta', () => {
         kvmDevice: false,
         qemuVersion: undefined,
         inContainer: true,
-        runtimeMode: 'container',
+        runtimeMode: 'podman',
       }),
     ).toEqual({
       [AGENT_META_KEYS.kvmDevice]: 'false',
       [AGENT_META_KEYS.qemuVersion]: QEMU_VERSION_NONE,
       [AGENT_META_KEYS.inContainer]: 'true',
-      [AGENT_META_KEYS.runtimeMode]: 'container',
+      [AGENT_META_KEYS.runtimeMode]: 'podman',
     });
   });
 });

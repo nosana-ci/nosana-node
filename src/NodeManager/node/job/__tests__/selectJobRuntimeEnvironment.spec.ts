@@ -262,8 +262,8 @@ describe('selectJobRuntimeEnvironment', () => {
     });
   });
 
-  it('attaches startup VM capability metadata to both container and VM environments', () => {
-    const containerEnv = selectJobRuntimeEnvironment(
+  it('attaches startup VM capability metadata to docker, podman, and VM environments', () => {
+    const dockerEnv = selectJobRuntimeEnvironment(
       {},
       {
         ...deps,
@@ -273,11 +273,29 @@ describe('selectJobRuntimeEnvironment', () => {
         },
       },
     );
-    expect(containerEnv.agentMeta).toEqual({
+    expect(dockerEnv.agentMeta).toEqual({
       AGENT_META_KVM_DEVICE: 'false',
       AGENT_META_QEMU_VERSION: 'none',
       AGENT_META_IN_CONTAINER: 'true',
-      AGENT_META_RUNTIME_MODE: 'container',
+      AGENT_META_RUNTIME_MODE: 'docker',
+    });
+
+    const podmanEnv = selectJobRuntimeEnvironment(
+      {},
+      {
+        ...deps,
+        containerOrchestration: { name: 'podman' } as unknown as ContainerOrchestrationInterface,
+        system: {
+          exists: (file) => file === '/run/.containerenv',
+          readQemuVersion: () => undefined,
+        },
+      },
+    );
+    expect(podmanEnv.agentMeta).toEqual({
+      AGENT_META_KVM_DEVICE: 'false',
+      AGENT_META_QEMU_VERSION: 'none',
+      AGENT_META_IN_CONTAINER: 'true',
+      AGENT_META_RUNTIME_MODE: 'podman',
     });
 
     const vmEnv = selectJobRuntimeEnvironment(

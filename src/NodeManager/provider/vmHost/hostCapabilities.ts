@@ -16,7 +16,9 @@ export const AGENT_META_KEYS = {
   runtimeMode: 'AGENT_META_RUNTIME_MODE',
 } as const;
 
-export type NodeRuntimeMode = 'container' | 'vm' | 'cvm';
+export type ContainerRuntimeName = 'docker' | 'podman';
+
+export type NodeRuntimeMode = ContainerRuntimeName | 'vm' | 'cvm';
 
 /** Host VM capabilities probed once at node startup for benchmark telemetry. */
 export interface VmHostCapabilities {
@@ -41,7 +43,7 @@ export interface VmHostProbeSystem {
  * Never throws: absent devices or binaries are recorded as `false` / `undefined`.
  */
 export function readVmHostCapabilities(
-  options: { vm?: boolean; cvm?: boolean },
+  options: { vm?: boolean; cvm?: boolean; containerRuntime: ContainerRuntimeName },
   system?: Partial<VmHostProbeSystem>,
 ): VmHostCapabilities {
   const probe: VmHostProbeSystem = {
@@ -49,7 +51,11 @@ export function readVmHostCapabilities(
     readQemuVersion: () => readQemuVersion(),
     ...system,
   };
-  const runtimeMode: NodeRuntimeMode = options.cvm ? 'cvm' : options.vm ? 'vm' : 'container';
+  const runtimeMode: NodeRuntimeMode = options.cvm
+    ? 'cvm'
+    : options.vm
+      ? 'vm'
+      : options.containerRuntime;
   return {
     kvmDevice: probe.exists(KVM_DEVICE),
     qemuVersion: probe.readQemuVersion(),
