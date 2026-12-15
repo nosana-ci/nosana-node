@@ -20,9 +20,7 @@ import { configs, type configType } from '../../configs/configs.js';
 import {
   hasPciAddress,
   makeVmWorkRoot,
-  readVmHostCapabilities,
   readVmSpec,
-  vmHostCapabilitiesToAgentMeta,
   type VmNodeOptions,
 } from '../../provider/vmHost/index.js';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
@@ -31,6 +29,7 @@ import { pkg } from '../../../static/index.js';
 import type { ResourceManager } from '../resource/resourceManager.js';
 import { ContainerJobRuntime } from './ContainerJobRuntime.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
+import { buildNodeRuntimeMeta } from './nodeRuntimeMeta.js';
 import { VmJobRuntime } from './VmJobRuntime.js';
 
 /** The operator's choice of environment, and the VMs' limits. */
@@ -57,10 +56,6 @@ export interface VmHostSystem {
   hasSevSnp: () => boolean;
   /** Whether the host's QEMU boots SEV-SNP guests with GPUs (QEMU 10.1 or newer). */
   canBootSevSnp: () => boolean;
-  /** Reads a host file as UTF-8 text (e.g. `/proc/cpuinfo`, `/proc/sys/kernel/osrelease`). */
-  readText: (file: string) => string;
-  /** Lists a host directory's entries (e.g. `/sys/kernel/iommu_groups`). */
-  readDir: (dir: string) => string[];
   /** The OVMF firmware a confidential VM boots; undefined when the host has none. */
   findUefiFirmware: () => string | undefined;
   /** Reads the VM every job boots from the node's limits and the host. */
@@ -97,15 +92,9 @@ export function selectJobRuntimeEnvironment(
 ): JobRuntimeEnvironment {
   const { containerOrchestration, resourceManager } = deps;
   const containerRuntime = containerOrchestration.name === 'podman' ? 'podman' : 'docker';
-  const agentMeta = vmHostCapabilitiesToAgentMeta(
-    readVmHostCapabilities(
-      { vm: options.vm, cvm: options.cvm, containerRuntime },
-      {
-        exists: deps.system?.exists ?? fs.existsSync,
-        readText: deps.system?.readText ?? ((file) => fs.readFileSync(file, 'utf8')),
-        readDir: deps.system?.readDir ?? ((dir) => fs.readdirSync(dir)),
-      },
-    ),
+  const agentMeta = buildNodeRuntimeMeta(
+    { vm: options.vm, cvm: options.cvm, containerRuntime },
+    deps.system?.exists ?? fs.existsSync,
   );
   if (!options.vm) {
     // The container runtime selects GPUs by index.
@@ -118,8 +107,6 @@ export function selectJobRuntimeEnvironment(
   const system: VmHostSystem = {
     platform: process.platform,
     exists: fs.existsSync,
-    readText: (file) => fs.readFileSync(file, 'utf8'),
-    readDir: (dir) => fs.readdirSync(dir),
     isOnPath,
     canPassGpus: qemuSupportsIommufd,
     hasSevSnp: () => hostHasSevSnp(),

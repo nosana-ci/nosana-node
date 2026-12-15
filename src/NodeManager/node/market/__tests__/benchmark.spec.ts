@@ -109,20 +109,20 @@ describe('Benchmark', () => {
     h.done = Promise.resolve(status(['success', 'success'], state));
 
     await run({
-      AGENT_META_VM_READY: 'true',
+      AGENT_META_IN_CONTAINER: 'true',
       AGENT_META_RUNTIME_MODE: 'docker',
       authorization: 'should-not-win',
     });
 
     expect(h.sessions[0].options.inline.ops.map((op: any) => op.args.env)).toEqual([
       {
-        AGENT_META_VM_READY: 'true',
+        AGENT_META_IN_CONTAINER: 'true',
         AGENT_META_RUNTIME_MODE: 'docker',
         authorization: 'node-signed',
       },
       {
         A: '1',
-        AGENT_META_VM_READY: 'true',
+        AGENT_META_IN_CONTAINER: 'true',
         AGENT_META_RUNTIME_MODE: 'docker',
         authorization: 'node-signed',
       },
