@@ -10,6 +10,7 @@ import { QEMU_REAP_TIMEOUT_MS } from './GpuPool.js';
 import { ISO_BINARY, NUMA_TOOL, QEMU_BINARY, QEMU_IMG_BINARY } from './hostTools.js';
 import type { BootOptions, VmRecord } from './Hypervisor.js';
 import { lockVmImage } from './imageCache.js';
+import { readGpuNumaNodes } from './pciNuma.js';
 import {
   childExit,
   hasExited,
@@ -169,7 +170,13 @@ async function writeSeedIso(
   ]);
 }
 
-/** Spawn QEMU detached, wrapped in numactl when its first GPU is on a NUMA node. */
+/**
+ * Spawn QEMU detached, wrapped in numactl when its GPUs report NUMA nodes:
+ * - one node: bind cores and memory there (`--membind`) for NUMA-local passthrough;
+ * - multiple nodes: span those CPUs and interleave memory (`--interleave`) so a multi-socket
+ *   VM spreads guest RAM evenly instead of exhausting a single NUMA node and triggering OOM.
+ * numactl execs QEMU, so the pid is QEMU's either way.
+ */
 function spawnQemu(
   context: BootContext,
   spec: VmSpec,
@@ -188,21 +195,29 @@ function spawnQemu(
   // The full argv, so a boot that "succeeds" but behaves wrong (only some
   // passed-through GPUs initialise) can be diagnosed against the exact command.
   log?.(`QEMU args: ${args.join(' ')}`);
-  const numaNode = readGpuNumaNode(system, spec.gpus);
-  if (numaNode === undefined) return spawnDetached(system.spawn, QEMU_BINARY, args, paths.qemuLog);
-  log?.(`Pinning to NUMA node ${numaNode}`);
-  const pinned = [`--cpunodebind=${numaNode}`, `--membind=${numaNode}`, QEMU_BINARY, ...args];
-  return spawnDetached(system.spawn, NUMA_TOOL, pinned, paths.qemuLog);
+  const numaNodes = readGpuNumaNodes(spec.gpus, system.readPciNumaNode);
+  if (numaNodes.length === 0) return spawnDetached(system.spawn, QEMU_BINARY, args, paths.qemuLog);
+  const { flags, message } = buildNumaWrap(numaNodes);
+  log?.(message);
+  return spawnDetached(system.spawn, NUMA_TOOL, [...flags, QEMU_BINARY, ...args], paths.qemuLog);
 }
 
 /**
- * The NUMA node to pin a VM's cores and memory to: its first GPU's, so passthrough is
- * NUMA-local on multi-socket hosts; none without GPUs or on a single-node host. numactl execs
- * QEMU, so the pid is QEMU's either way.
+ * numactl flags for a non-empty sorted list of GPU NUMA nodes: pin to one node, or interleave
+ * across all spanned nodes so pinned guest memory does not fill node 0 alone.
  */
-function readGpuNumaNode(system: QemuHypervisorSystem, gpus: string[]): number | undefined {
-  const [gpu] = gpus;
-  return gpu === undefined ? undefined : system.readPciNumaNode(gpu);
+function buildNumaWrap(numaNodes: readonly number[]): { flags: string[]; message: string } {
+  const nodeList = numaNodes.join(',');
+  if (numaNodes.length === 1) {
+    return {
+      flags: [`--cpunodebind=${nodeList}`, `--membind=${nodeList}`],
+      message: `Pinning to NUMA node ${nodeList}`,
+    };
+  }
+  return {
+    flags: [`--cpunodebind=${nodeList}`, `--interleave=${nodeList}`],
+    message: `Interleaving across NUMA nodes ${nodeList}`,
+  };
 }
 
 /**
