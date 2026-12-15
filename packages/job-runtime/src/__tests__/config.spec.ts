@@ -30,7 +30,8 @@ describe('readJobRuntimeServerConfig', () => {
       },
       resourceManagerImage: 'nosana/resource-manager:1',
       rcloneMount: {
-        image: 'rclone/rclone:1.68.2',
+        image:
+          'rclone/rclone@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b',
         cacheMaxSize: '10G',
         minFreeSpace: '5G',
       },

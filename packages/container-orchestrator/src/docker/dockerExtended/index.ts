@@ -89,8 +89,8 @@ export class DockerExtended extends Dockerode {
   async hasImage(image: string): Promise<boolean> {
     const savedImages = await this.listImages();
 
-    return savedImages.some(({ RepoTags }) =>
-      repoTagsContainsImage(image, RepoTags),
+    return savedImages.some(({ RepoTags, RepoDigests }) =>
+      repoTagsContainsImage(image, RepoTags, RepoDigests),
     );
   }
 }

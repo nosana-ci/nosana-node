@@ -4,7 +4,9 @@ import { parseLogFrames } from '../utils/parseBuffer.js';
 
 const PATCH_CONTAINER_NAME = 'nosana-podman-rshared-patch';
 const TARGET_MOUNT_POINT = '/root/.nosana';
-const DEFAULT_PATCH_IMAGE = 'rclone/rclone:1.68.2';
+/** Pinned `rclone/rclone:1.68.2` multi-arch OCI index digest. */
+const DEFAULT_PATCH_IMAGE =
+  'rclone/rclone@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b';
 
 /**
  * Runs inside the `nosana/podman` container's PID namespace (guarded by

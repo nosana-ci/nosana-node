@@ -5,7 +5,9 @@ import {
 
 export { RCLONE_CACHE_VOLUME_PREFIX };
 
-export const DEFAULT_RCLONE_IMAGE = 'rclone/rclone:1.68.2';
+/** Pinned `rclone/rclone:1.68.2` multi-arch OCI index digest. */
+export const DEFAULT_RCLONE_IMAGE =
+  'rclone/rclone@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b';
 export const DEFAULT_RCLONE_CACHE_MAX_SIZE = '10G';
 export const DEFAULT_RCLONE_MIN_FREE_SPACE = '5G';
 export const DEFAULT_S3_CHUNK_SIZE = '64M';

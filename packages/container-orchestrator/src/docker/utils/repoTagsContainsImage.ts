@@ -1,18 +1,28 @@
 export function repoTagsContainsImage(
   image: string,
   repoTags: string[] | undefined,
+  repoDigests?: string[] | undefined,
 ): boolean {
-  if (!repoTags) return false;
+  if (image.includes('@')) {
+    if (!repoDigests?.length) return false;
+    const candidates = buildCandidateImageNames(image);
+    return repoDigests.some((digest) => candidates.includes(digest));
+  }
+
+  if (!repoTags?.length) return false;
 
   const imageWithTag = `${image}${!image.includes(':') ? ':latest' : ''}`;
+  const candidates = buildCandidateImageNames(imageWithTag);
+  return repoTags.some((tag) => candidates.includes(tag));
+}
 
-  const possible_options = [
-    imageWithTag,
-    `docker.io/${imageWithTag}`,
-    `docker.io/library/${imageWithTag}`,
-    `registry.hub.docker.com//${imageWithTag}`,
-    `registry.hub.docker.com/library/${imageWithTag}`,
+function buildCandidateImageNames(ref: string): string[] {
+  return [
+    ref,
+    `docker.io/${ref}`,
+    `docker.io/library/${ref}`,
+    `registry.hub.docker.com/${ref}`,
+    `registry.hub.docker.com//${ref}`,
+    `registry.hub.docker.com/library/${ref}`,
   ];
-
-  return repoTags.some((tag) => possible_options.includes(tag));
 }

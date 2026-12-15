@@ -57,7 +57,10 @@ export const configs = (options?: { [key: string]: any }): configType => {
       containerImage: loadConfigurationValue('RESOURCE_MANAGER_IMAGE'),
     },
     rclone: {
-      containerImage: loadConfigurationValue('RCLONE_IMAGE', 'rclone/rclone:1.68.2'),
+      containerImage: loadConfigurationValue(
+        'RCLONE_IMAGE',
+        'rclone/rclone@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b',
+      ),
       cacheMaxSize: loadConfigurationValue('RCLONE_CACHE_MAX_SIZE', '10G'),
       minFreeSpace: resolveRcloneMinFreeSpace(),
       allowPrivateEndpoints:
