@@ -21,3 +21,19 @@ export function readPciNumaNode(bdf: string, devicesDir = SYSFS_PCI_DEVICES): nu
     return undefined;
   }
 }
+
+/**
+ * Distinct NUMA nodes the VM's GPUs sit on, sorted ascending. Empty when the VM has no GPUs
+ * or none report a NUMA node (single-node host).
+ */
+export function readGpuNumaNodes(
+  gpus: readonly string[],
+  readNumaNode: PciNumaNodeReader = readPciNumaNode,
+): number[] {
+  const nodes = new Set<number>();
+  for (const gpu of gpus) {
+    const node = readNumaNode(gpu);
+    if (node !== undefined) nodes.add(node);
+  }
+  return [...nodes].sort((a, b) => a - b);
+}

@@ -14,14 +14,14 @@ describe('requiredHostTools', () => {
     expect(readNumaNode).not.toHaveBeenCalled();
   });
 
-  it('adds numactl when the first GPU is on a NUMA node', () => {
+  it('adds numactl when any GPU is on a NUMA node', () => {
     const readNumaNode = vi.fn((bdf: string) => (bdf === '0000:81:00.0' ? 1 : undefined));
-    const gpuVm = { ...spec, gpus: ['0000:81:00.0', '0000:07:00.0'] };
+    const gpuVm = { ...spec, gpus: ['0000:07:00.0', '0000:81:00.0'] };
     expect(requiredHostTools(gpuVm, readNumaNode)).toEqual([...QEMU_TOOLS, 'numactl']);
   });
 
-  it('needs no numactl when the first GPU has no NUMA node (single-node host)', () => {
-    const gpuVm = { ...spec, gpus: ['0000:07:00.0'] };
+  it('needs no numactl when no GPU has a NUMA node (single-node host)', () => {
+    const gpuVm = { ...spec, gpus: ['0000:07:00.0', '0000:81:00.0'] };
     expect(requiredHostTools(gpuVm, () => undefined)).toEqual(QEMU_TOOLS);
   });
 });

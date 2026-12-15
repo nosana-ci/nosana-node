@@ -289,18 +289,38 @@ describe('QemuHypervisor.boot', () => {
       return host.qemus()[0];
     }
 
-    it('reads the first GPU’s NUMA node at boot and pins cores+memory there via numactl', async () => {
-      const readPciNumaNode = vi.fn((bdf: string) => (bdf === '0000:01:00.0' ? 1 : 0));
-      const qemu = await pinBoot(gpuSpec(['0000:01:00.0', '0000:81:00.0']), readPciNumaNode);
-      expect(readPciNumaNode).toHaveBeenCalledWith('0000:01:00.0');
+    it('pins cores+memory via numactl when all GPUs share one NUMA node', async () => {
+      const readPciNumaNode = vi.fn(() => 1);
+      const qemu = await pinBoot(gpuSpec(['0000:84:00.0', '0000:85:00.0']), readPciNumaNode);
+      expect(readPciNumaNode).toHaveBeenCalledWith('0000:84:00.0');
+      expect(readPciNumaNode).toHaveBeenCalledWith('0000:85:00.0');
       expect(qemu.command).toBe('numactl');
       expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=1', '--membind=1']);
       expect(qemu.args[2]).toContain('qemu-system'); // the wrapped qemu binary
+      expect(qemu.args.join(' ')).toContain('vfio-pci,host=0000:84:00.0');
+      expect(qemu.options.detached).toBe(true);
+    });
+
+    it('interleaves memory across all spanned NUMA nodes when GPUs span sockets', async () => {
+      const readPciNumaNode = vi.fn((bdf: string) => (bdf === '0000:01:00.0' ? 1 : 0));
+      const qemu = await pinBoot(gpuSpec(['0000:01:00.0', '0000:81:00.0']), readPciNumaNode);
+      expect(readPciNumaNode).toHaveBeenCalledWith('0000:01:00.0');
+      expect(readPciNumaNode).toHaveBeenCalledWith('0000:81:00.0');
+      expect(qemu.command).toBe('numactl');
+      expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=0,1', '--interleave=0,1']);
+      expect(qemu.args[2]).toContain('qemu-system');
       expect(qemu.args.join(' ')).toContain('vfio-pci,host=0000:01:00.0');
       expect(qemu.options.detached).toBe(true);
     });
 
-    it('does not pin when the GPU has no NUMA node (single-node host)', async () => {
+    it('pins to the known NUMA node when some GPUs report no NUMA node', async () => {
+      const readPciNumaNode = vi.fn((bdf: string) => (bdf === '0000:81:00.0' ? 1 : undefined));
+      const qemu = await pinBoot(gpuSpec(['0000:01:00.0', '0000:81:00.0']), readPciNumaNode);
+      expect(qemu.command).toBe('numactl');
+      expect(qemu.args.slice(0, 2)).toEqual(['--cpunodebind=1', '--membind=1']);
+    });
+
+    it('does not pin when no GPU has a NUMA node (single-node host)', async () => {
       const qemu = await pinBoot(gpuSpec(['0000:01:00.0']), () => undefined);
       expect(qemu.command).toContain('qemu-system');
     });
