@@ -38,3 +38,19 @@ describe('DB written before the node ran VMs', () => {
     expect(new DB('test').db.data.resources.vms).toEqual({});
   });
 });
+
+describe('DB specs migration and persistence', () => {
+  it('drops legacy local info while preserving persisted host-manager specs', () => {
+    const specs = { cpu: { cpu_model: 'AMD EPYC' }, ram_gb: 64 };
+    h.data = {
+      info: { network: { ip: '203.0.113.10' }, ram_mb: 16384 },
+      specs,
+      resources: { images: {}, volumes: {}, containers: {}, vms: {} },
+    };
+
+    const { data } = new DB('test').db;
+
+    expect(data).not.toHaveProperty('info');
+    expect(data.specs).toEqual(specs);
+  });
+});

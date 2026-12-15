@@ -111,7 +111,7 @@ export class BasicNode {
     this.balanceHandler = new BalanceHandler(this.kit);
 
     this.jobHandler = new JobHandler(this.kit, this.environment, this.repository, store.dir);
-    this.marketHandler = new MarketHandler(this.kit, this.environment, store.dir);
+    this.marketHandler = new MarketHandler(this.kit, this.environment, store.dir, this.repository);
     this.runHandler = new RunHandler(this.kit, this.repository);
 
     this.keyHandler = new KeyHandler(this.kit);

@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { NodeMetricsResponse } from '../hostManager.js';
+import { HostManager } from '../hostManager.js';
 import { MarketHandler } from '../marketHandler.js';
+import { NodeNotQualifiedError } from '../../../errors/NodeNotQualifiedError.js';
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
+import * as sdkModule from '../../../sdk/index.js';
 import { randomAddress } from '../../__tests__/kitFakes.js';
 
 /**
@@ -21,11 +26,21 @@ function makeHandler() {
     },
     solana: { buildSignAndSend: vi.fn(async () => 'signature') },
   };
-  const handler = new MarketHandler(kit as any, {} as any, '/data');
-  return { handler, kit, node, market };
+  const repository = { setNodeSpecs: vi.fn() };
+  const handler = new MarketHandler(
+    kit as any,
+    {} as any,
+    '/data',
+    repository as unknown as NodeRepository,
+  );
+  return { handler, kit, node, market, repository };
 }
 
 describe('MarketHandler', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('enters the queue with the access key as the work nft', async () => {
     const { handler, kit, market } = makeHandler();
     const key = randomAddress();
@@ -93,5 +108,75 @@ describe('MarketHandler', () => {
 
     expect(kit.jobs.market).toHaveBeenCalledWith(market.address);
     await expect(handler.check('not an address')).rejects.toThrow('Error resolving Market');
+  });
+
+  it('persists only the public metrics tree from host-manager during request()', async () => {
+    const { handler, node, market, repository } = makeHandler();
+    const metrics = {
+      cpu: { cpu_model: 'AMD EPYC 9654' },
+      disk_gb: 800,
+      gpu: { devices: [{ name: 'NVIDIA H100' }] },
+      network: { country: 'NL', download_mbps: 950 },
+    };
+    vi.spyOn(HostManager, 'requestMarket').mockResolvedValue({
+      status: 'ONBOARDED',
+      market: { address: market.address },
+    });
+    vi.spyOn(HostManager, 'getNodeMetrics').mockResolvedValue({
+      nodeAddress: node,
+      status: 'ONBOARDED',
+      marketAddress: market.address,
+      metrics: metrics as unknown as NodeMetricsResponse['metrics'],
+      lastUpdatedAt: '2026-12-15T00:00:00Z',
+      email: 'operator@example.com',
+      discord: 'operator#0001',
+      twitter: '@operator',
+    });
+
+    await handler.request();
+
+    expect(repository.setNodeSpecs).toHaveBeenCalledTimes(1);
+    expect(repository.setNodeSpecs).toHaveBeenCalledWith(metrics);
+  });
+
+  it('persists metrics even when the node does not qualify for a market yet', async () => {
+    const { handler, node, repository } = makeHandler();
+    const metrics = { disk_gb: 20, ram_gb: 8 };
+    vi.spyOn(sdkModule, 'nodeAddress').mockReturnValue(node);
+    vi.spyOn(HostManager, 'requestMarket').mockResolvedValue({
+      status: 'ONBOARDED',
+    });
+    vi.spyOn(HostManager, 'getNodeMetrics').mockResolvedValue({
+      nodeAddress: node,
+      status: 'ONBOARDED',
+      marketAddress: null,
+      metrics: metrics as unknown as NodeMetricsResponse['metrics'],
+      lastUpdatedAt: '2026-12-15T00:00:00Z',
+    });
+
+    await expect(handler.request()).rejects.toBeInstanceOf(NodeNotQualifiedError);
+    expect(repository.setNodeSpecs).toHaveBeenCalledWith(metrics);
+  });
+
+  it('leaves stored specs untouched when host-manager metrics are missing or empty', async () => {
+    const { handler, market, repository } = makeHandler();
+    vi.spyOn(HostManager, 'requestMarket').mockResolvedValue({
+      status: 'ONBOARDED',
+      market: { address: market.address },
+    });
+    vi.spyOn(HostManager, 'getNodeMetrics').mockResolvedValue({
+      nodeAddress: 'node',
+      status: 'ONBOARDED',
+      marketAddress: market.address,
+      metrics: {} as unknown as NodeMetricsResponse['metrics'],
+      lastUpdatedAt: null,
+    });
+
+    await handler.request();
+    expect(repository.setNodeSpecs).not.toHaveBeenCalled();
+
+    vi.spyOn(HostManager, 'getNodeMetrics').mockRejectedValue(new Error('unreachable'));
+    await handler.request();
+    expect(repository.setNodeSpecs).not.toHaveBeenCalled();
   });
 });
