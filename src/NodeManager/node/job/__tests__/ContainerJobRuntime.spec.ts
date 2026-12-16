@@ -656,5 +656,24 @@ describe('ContainerJobRuntime', () => {
       await expect(runtime.remove(TEST_JOB)).rejects.toThrow('busy');
       expect(orchestration.deleteVolume).not.toHaveBeenCalled();
     });
+
+    it('also removes leftover rclone cache volumes belonging to the job', async () => {
+      orchestration.listVolumes.mockResolvedValue([
+        { Name: `rclone-cache-${TEST_JOB}-abcd1234ef56` },
+        { Name: 'rclone-cache-other-job-abcd1234ef56' },
+      ]);
+
+      await runtime.remove(TEST_JOB);
+
+      expect(orchestration.deleteVolume).toHaveBeenCalledWith(
+        `job-runtime-${TEST_JOB}`,
+      );
+      expect(orchestration.deleteVolume).toHaveBeenCalledWith(
+        `rclone-cache-${TEST_JOB}-abcd1234ef56`,
+      );
+      expect(orchestration.deleteVolume).not.toHaveBeenCalledWith(
+        'rclone-cache-other-job-abcd1234ef56',
+      );
+    });
   });
 });

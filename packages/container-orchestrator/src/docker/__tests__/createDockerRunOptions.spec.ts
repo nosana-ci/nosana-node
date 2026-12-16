@@ -92,4 +92,44 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig).not.toHaveProperty('Memory');
     expect(options.HostConfig).not.toHaveProperty('MemorySwap');
   });
+
+  it('sets BindOptions propagation for bind mounts when specified', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      {
+        name: 'test',
+        volumes: [
+          {
+            type: 'bind',
+            name: '/host/mnt',
+            dest: '/workspace',
+            readonly: true,
+            propagation: 'rslave',
+          },
+          {
+            type: 'volume',
+            name: 'named-vol',
+            dest: '/data',
+            propagation: 'rslave',
+          },
+        ],
+      },
+      'all',
+    );
+    expect(options.HostConfig?.Mounts).toEqual([
+      {
+        Target: '/workspace',
+        Source: '/host/mnt',
+        Type: 'bind',
+        ReadOnly: true,
+        BindOptions: { Propagation: 'rslave' },
+      },
+      {
+        Target: '/data',
+        Source: 'named-vol',
+        Type: 'volume',
+        ReadOnly: false,
+      },
+    ]);
+  });
 });

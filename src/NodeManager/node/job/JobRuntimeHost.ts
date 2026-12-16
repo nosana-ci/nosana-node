@@ -9,9 +9,11 @@ import express, {
 } from 'express';
 import { describeError } from '@nosana/common';
 import {
+  isJobRuntimeErrorReport,
   isReadableStatus,
   JOB_RUNTIME_HOST_PATHS as PATHS,
   writeJsonAtomic,
+  type JobRuntimeErrorReport,
   type JobRuntimeStatus,
   type StopRequest,
   type StopReason,
@@ -22,6 +24,7 @@ const MAX_SOCKET_PATH_BYTES = 103;
 
 /** The largest status taken: an inline run's last carries its whole flow state. */
 const STATUS_BODY_LIMIT = '256mb';
+const ERROR_REPORT_BODY_LIMIT = '64kb';
 
 export interface JobRuntimeHostOptions {
   /** The socket the server listens on, in the directory the sidecar binds. */
@@ -34,6 +37,8 @@ export interface JobRuntimeHostOptions {
   statusFile: string;
   /** Each status the sidecar sends, once it is kept. */
   onStatus?: (status: JobRuntimeStatus) => void;
+  /** Each sanitized diagnostic error the sidecar reports for the host-manager errors API. */
+  onErrorReport?: (report: JobRuntimeErrorReport) => void;
 }
 
 /** A handler whose rejection goes to the error handler. */
@@ -129,6 +134,15 @@ export class JobRuntimeHost {
       writeJsonAtomic(options.statusFile, status);
       res.status(204).end();
       options.onStatus?.(status);
+    });
+
+    app.post(PATHS.error, express.json({ limit: ERROR_REPORT_BODY_LIMIT }), (req, res) => {
+      const report: unknown = req.body;
+      if (!isJobRuntimeErrorReport(report)) {
+        return res.status(400).json({ error: 'not a job runtime error report' });
+      }
+      res.status(204).end();
+      options.onErrorReport?.(report);
     });
 
     app.use((_req: Request, res: Response) => {

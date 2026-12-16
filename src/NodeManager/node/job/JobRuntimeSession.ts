@@ -8,13 +8,16 @@ import {
   JOB_RUNTIME_HOST_SOCKET,
   JOB_RUNTIME_SEED_VERSION,
   readJson,
+  safeRemoveMountTree,
   writeJsonAtomic,
   type JobRuntimeConsole,
+  type JobRuntimeErrorReport,
   type JobRuntimeSeed,
   type JobRuntimeStatus,
   type StopReason,
 } from '@nosana/job-runtime/host';
 
+import { reportError } from '../../monitoring/reportError.js';
 import { JobRuntimeHost } from './JobRuntimeHost.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 
@@ -44,6 +47,8 @@ export interface JobRuntimeSessionOptions {
   noSwap?: boolean;
   /** The sidecar's status as it sends it, while the socket is served. */
   onStatus?: (status: JobRuntimeStatus) => void;
+  /** Override for diagnostic error reports (defaults to host-manager `reportError` on onchain jobs). */
+  onErrorReport?: (report: JobRuntimeErrorReport) => void;
   /** What the sidecar's console carries (see JobRuntimeConsole). */
   console?: JobRuntimeConsole;
 }
@@ -86,6 +91,18 @@ export class JobRuntimeSession {
       onStatus: (status) => {
         if (status.result) this.result.resolve();
         options.onStatus?.(status);
+      },
+      onErrorReport: (report) => {
+        if (options.onErrorReport) {
+          options.onErrorReport(report);
+          return;
+        }
+        if (!options.inline) {
+          void reportError({
+            ...report,
+            error_message: `[job ${options.jobAddress}] ${report.error_message}`,
+          });
+        }
       },
     });
   }
@@ -233,7 +250,12 @@ export class JobRuntimeSession {
       );
     }
     await this.host.close().catch(() => undefined);
-    await fs.rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
+    const cleaned = await safeRemoveMountTree(this.dir, { allowLazyUnmount: true });
+    if (!cleaned.removed) {
+      console.warn(
+        `Skipped removing job directory ${this.dir}: active mounts remain (${cleaned.remainingMounts.join(', ')})`,
+      );
+    }
   }
 
   /**
@@ -264,7 +286,12 @@ export class JobRuntimeSession {
       if (job === liveJob) continue;
       const dir = path.join(jobs, job);
       environment.writeBackCache(dir, job);
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      const cleaned = await safeRemoveMountTree(dir, { allowLazyUnmount: true });
+      if (!cleaned.removed) {
+        console.warn(
+          `Skipped removing leftover job directory ${dir}: active mounts remain (${cleaned.remainingMounts.join(', ')})`,
+        );
+      }
     }
   }
 

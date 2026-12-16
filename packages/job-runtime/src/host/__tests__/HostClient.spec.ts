@@ -115,4 +115,21 @@ describe('HostClient.reportStatus', () => {
 
     expect(requests).toBe(1);
   });
+
+  it('posts diagnostic error reports best-effort and never rejects when the node refuses or drops', async () => {
+    const sample = {
+      error_type: 'cloudVolumeMount',
+      error_name: 'CloudVolumeMountError',
+      error_message: 'raw diagnostic',
+      error_stack: '',
+    };
+
+    await serve('take');
+    await client().reportError(sample);
+    expect(taken).toEqual([{ method: 'POST', url: '/error', body: sample }]);
+
+    await close();
+    await serve('drop');
+    await expect(client().reportError(sample)).resolves.toBeUndefined();
+  });
 });

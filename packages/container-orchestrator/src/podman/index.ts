@@ -4,6 +4,7 @@ import type { OrchestrationHooks } from '../hooks.js';
 import { DockerContainerOrchestration } from '../docker/index.js';
 import { RunContainerArgs } from '../interface.js';
 import { createPodmanRunOptions } from './utils/createPodmanRunOptions.js';
+import { ensurePodmanSharedMount } from './podmanSharedMountPatch.js';
 import { fetch, Agent, RequestInit, Response } from 'undici';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
 
@@ -11,6 +12,7 @@ const LIBPOD_API = 'http://localhost/v4.5.0/libpod';
 
 export class PodmanContainerOrchestration extends DockerContainerOrchestration {
   private dispatcher: Agent;
+  private sharedMountPatched = false;
   public name: string = 'podman';
 
   constructor(
@@ -28,11 +30,25 @@ export class PodmanContainerOrchestration extends DockerContainerOrchestration {
     return fetch(`${LIBPOD_API}${path}`, { ...options, dispatcher: this.dispatcher });
   }
 
+  async healthy() {
+    const result = await super.healthy();
+    if (result.status) await this.ensureSharedMountOnce();
+    return result;
+  }
+
+  /** Temporary run-once self-patch for existing `nosana/podman` containers. */
+  private async ensureSharedMountOnce(): Promise<void> {
+    if (this.sharedMountPatched) return;
+    this.sharedMountPatched = true;
+    await ensurePodmanSharedMount(this);
+  }
+
   async createNetwork(
     _name: string,
     controller?: AbortController,
   ): Promise<void> {
     try {
+      await this.ensureSharedMountOnce();
       if (await this.hasNetwork('NOSANA_GATEWAY')) return;
       await this.docker.createNetwork({
         Name: 'NOSANA_GATEWAY',

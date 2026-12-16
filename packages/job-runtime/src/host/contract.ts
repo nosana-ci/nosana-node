@@ -30,6 +30,9 @@ import type { ResourceCacheSnapshot } from '../resources/records.js';
  */
 export const JOB_RUNTIME_CONTAINER_PREFIX = 'job-runtime-';
 
+/** Prefix for ephemeral per-job rclone VFS cache volumes (`rclone-cache-<jobId>-<mountId>`). */
+export const RCLONE_CACHE_VOLUME_PREFIX = 'rclone-cache-';
+
 /** The port the sidecar serves the job API on, inside the gateway network. */
 export const JOB_RUNTIME_PORT = 8080;
 
@@ -128,6 +131,11 @@ export const JOB_RUNTIME_HOST_PATHS = {
    * read, and keeps it in the job's directory (JOB_RUNTIME_FILES.status).
    */
   status: '/status',
+  /**
+   * POST {@link JobRuntimeErrorReport} → 204: best-effort sanitized raw
+   * diagnostic error forwarded by the node to the host-manager errors API.
+   */
+  error: '/error',
 } as const;
 
 /** An inline run: its definition, and who it runs for and on. */
@@ -150,6 +158,27 @@ export interface SignAuthResponse {
 
 export interface StopRequest {
   reason: StopReason;
+}
+
+/** Diagnostic error sent by the sidecar to the node for forwarding to host-manager `/errors/report`. */
+export interface JobRuntimeErrorReport {
+  error_type: string;
+  error_name: string;
+  error_message: string;
+  error_stack: string;
+}
+
+/** Validates the shape of a diagnostic error report received on `JOB_RUNTIME_HOST_PATHS.error`. */
+export function isJobRuntimeErrorReport(value: unknown): value is JobRuntimeErrorReport {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<Record<keyof JobRuntimeErrorReport, unknown>>;
+  return (
+    typeof candidate.error_type === 'string' &&
+    candidate.error_type.length > 0 &&
+    typeof candidate.error_name === 'string' &&
+    typeof candidate.error_message === 'string' &&
+    typeof candidate.error_stack === 'string'
+  );
 }
 
 /** Coarse lifecycle phase the node acts on, derived from the flow status. */

@@ -8,6 +8,13 @@ export * from './contract.js';
 export { HostClient, HostRequestError } from './HostClient.js';
 export { readJson, writeJsonAtomic } from '../utils/files.js';
 export {
+  findMountsUnder,
+  safeRemoveMountTree,
+  tryLazyUnmount,
+  type SafeRemoveMountTreeOptions,
+  type SafeRemoveMountTreeResult,
+} from './safeRemoveMountTree.js';
+export {
   StopReasons,
   type StopReason,
 } from '../taskManager/stopReasons.js';

@@ -3,6 +3,7 @@ import http from 'http';
 import type { StopReason } from '../taskManager/stopReasons.js';
 import {
   JOB_RUNTIME_HOST_PATHS,
+  type JobRuntimeErrorReport,
   type JobRuntimeStatus,
   type SignAuthResponse,
   type StopRequest,
@@ -20,6 +21,7 @@ const DEFAULT_RETRY_ATTEMPTS = 120;
  */
 const STATUS_RETRY_ATTEMPTS = 3;
 const STATUS_TIMEOUT_MS = 60_000;
+const ERROR_REPORT_TIMEOUT_MS = 5_000;
 /**
  * How long the last status, the result, is tried for: a node restarting
  * during the finish loses nothing, and one that never comes back cannot hold
@@ -85,6 +87,24 @@ export class HostClient {
       bound,
       attempts,
     );
+  }
+
+  /**
+   * Forwards a sanitized diagnostic error report to the node so it can publish
+   * it to the host-manager errors API. Best effort: never throws or rejects so
+   * an unreachable or older node never masks the primary job flow.
+   */
+  async reportError(report: JobRuntimeErrorReport): Promise<void> {
+    try {
+      await this.json(
+        'POST',
+        JOB_RUNTIME_HOST_PATHS.error,
+        report,
+        AbortSignal.timeout(ERROR_REPORT_TIMEOUT_MS),
+      );
+    } catch {
+      // Best effort: reporting must never interfere with job execution or cleanup.
+    }
   }
 
   /**

@@ -91,11 +91,15 @@ export function createPodmanRunOptions(
       };
     }),
     mounts: volumes?.filter((v) => v.type === 'bind').map((v) => {
+      const options = [
+        ...(v.readonly ? ['ro'] : []),
+        ...(v.propagation ? [v.propagation] : []),
+      ];
       return {
         type: 'bind',
         source: v.name,
         destination: v.dest,
-        options: v.readonly ? ['ro'] : [],
+        options,
       };
     }),
     ...(entrypoint

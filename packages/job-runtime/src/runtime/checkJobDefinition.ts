@@ -4,6 +4,7 @@ import {
   type OperationArgsMap,
 } from '@nosana/kit';
 
+import { isDeclaredS3Volume } from '../provider/rclone/rcloneVolumeSpec.js';
 import { buildOperationMap } from '../taskManager/executions/createOperationMap.js';
 import { assertValidExecutionPlan } from '../taskManager/executions/validateExecutionPlan.js';
 
@@ -26,6 +27,21 @@ export function checkJobDefinition(
   }
 
   const definition = input as JobDefinition;
+  const s3CreateConflict = definition.ops.find(
+    (op) =>
+      op.type === 'container/create-volume' &&
+      isDeclaredS3Volume(
+        definition,
+        (op.args as OperationArgsMap['container/create-volume']).name,
+      ),
+  );
+  if (s3CreateConflict) {
+    const name = (s3CreateConflict.args as OperationArgsMap['container/create-volume']).name;
+    return {
+      ok: false,
+      error: `container/create-volume cannot target S3 volume "${name}"`,
+    };
+  }
   const wantsTee = definition.ops.some(
     (op) =>
       op.type === 'container/run' &&

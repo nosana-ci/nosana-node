@@ -372,10 +372,7 @@ export class DockerContainerOrchestration
     controller?: AbortController,
   ): Promise<Container> {
     try {
-      if (controller?.signal.aborted) {
-        throw controller.signal.reason;
-      }
-
+      if (controller?.signal.aborted) throw controller.signal.reason;
       const container = await this.docker.createContainer({
         ...args,
         ...(this.hooks.labels
@@ -384,10 +381,13 @@ export class DockerContainerOrchestration
         abortSignal: liveAbortSignal(controller?.signal),
       });
       this.recordContainer(container.id, args.name);
-      await container.start();
-      if (controller) {
-        this.setupContainerAbortListener(container.id, controller);
+      try {
+        await container.start();
+      } catch (error) {
+        await this.stopAndDeleteContainer(container.id);
+        throw error;
       }
+      if (controller) this.setupContainerAbortListener(container.id, controller);
       return container;
     } catch (error) {
       throw OperationError.wrap(error, 'container-runtime-error');

@@ -18,11 +18,8 @@ import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 import { reportError } from '../../monitoring/reportError.js';
 import { watch } from '../utils/subscription.js';
 
-/**
- * How long a stopped job's sidecar has to wind it down, write its result and
- * exit before the node finishes the job on what the sidecar last wrote.
- */
-const STOP_GRACE_MS = 5 * 60 * 1000;
+/** How long a stopped job's sidecar has to flush cloud volumes and exit. */
+const STOP_GRACE_MS = 32 * 60 * 1000;
 
 /**
  * The node's side of a job: claiming it, watching it onchain, and finishing
@@ -271,10 +268,11 @@ export class JobHandler {
    * it can be stopped and its result submitted; false when it has none.
    */
   async attachExpired(job: Job): Promise<boolean> {
-    if (!(await this.environment.has(this.jobId()))) return false;
-
+    if (!(await this.environment.has(this.jobId()))) {
+      await this.environment.remove(this.jobId()).catch(() => undefined);
+      return false;
+    }
     const runtime = this.session(job);
-
     await runtime.attach();
     this.runtime = runtime;
     return true;

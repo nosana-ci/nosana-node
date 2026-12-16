@@ -37,13 +37,11 @@ import { HostClient } from '../host/HostClient.js';
 import { hostAuthHeaders } from '../host/hostPorts.js';
 import { JobDefinitionStrategySelector } from '../logistics/JobDefinitionStrategy.js';
 import { ResultReturnStrategySelector } from '../logistics/ResultReturnStrategy.js';
-import { ContainerProvider } from '../provider/ContainerProvider.js';
+import type { ContainerProvider } from '../provider/ContainerProvider.js';
+import { createRuntimeProvider } from '../provider/createRuntimeProvider.js';
 import type { JobResources } from '../provider/ports.js';
 import { createJobRuntimeResources } from '../resources/createJobRuntimeResources.js';
 import { MultiProgressBarReporter } from '../resources/multiProgressBarReporter.js';
-import { createGpuSampler } from '../provider/gpu/gpuSampler.js';
-import { SshAccessManager } from '../provider/SshAccessManager.js';
-import { sshSidecarFilters } from '../provider/sshSidecar.js';
 import { JobRuntimeServer } from '../server.js';
 import { FlowStore, type FlowStoreData } from '../store/FlowStore.js';
 import { createInitialFlow } from '../taskManager/helpers/createInitialFlow.js';
@@ -51,7 +49,7 @@ import { configureJobRuntime } from '../taskManager/runtimeConfig.js';
 import TaskManager, { StopReasons, type StopReason } from '../taskManager/TaskManager.js';
 import { TaskManagerRegistry } from '../taskManager/TaskManagerRegistry.js';
 import { checkJobDefinition } from './checkJobDefinition.js';
-import { cleanupJobResources } from './cleanupJobResources.js';
+import { finishJobCleanup } from './cleanupJobResources.js';
 import { JobRevisionRunner } from './JobRevisionRunner.js';
 import { retrieveJobDefinitionWithRetry } from './retrieveJobDefinition.js';
 import { RuntimeLog } from './RuntimeLog.js';
@@ -173,12 +171,13 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   let envelope: JobDefinition | undefined;
   let activeDefinition: JobDefinition | undefined;
 
-  const { resources, stopReclaimTimer } = createJobRuntimeResources({
+  const { resources, reclaimSpace, stopReclaimTimer } = createJobRuntimeResources({
     orchestration,
     snapshot: seed.resources,
     hostDir: config.hostDir,
     frpImage: config.frp.containerImage,
     resourceManagerImage: config.resourceManagerImage,
+    rcloneImage: config.rcloneMount?.image,
     store,
     getActiveDefinition: () => store.getFlow(job)?.jobDefinition ?? activeDefinition,
     getProject: () => project,
@@ -191,16 +190,9 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       : undefined;
   const events = new EventEmitter();
 
-  const sshAccess = new SshAccessManager(store, (jobId) =>
-    orchestration.getContainersByLabels(sshSidecarFilters(jobId), { all: true }),
-  );
-  const provider = new ContainerProvider(
-    orchestration,
-    store,
-    resources,
-    (jobId, sidecar) => sshAccess.prepare(jobId, sidecar),
-    { frp: config.frp, gpu: createGpuSampler(), noSwap: inline?.noSwap === true },
-  );
+  const { sshAccess, provider, closeVolumes } = createRuntimeProvider({
+    orchestration, store, resources, config, inline, reclaimSpace, runtimeLog, reportNodeError: (r) => host.reportError(r),
+  });
 
   // Aborts what is in flight when the node stops the job: resolution, the
   // api-listen waits, requests to the node.
@@ -342,7 +334,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
   async function finish(): Promise<void> {
     stopReclaimTimer();
     endExpiryBackstop();
-    await cleanupJobResources(orchestration, job, store.getJobDefinitions(job));
+    await finishJobCleanup(orchestration, job, store, closeVolumes);
     summarise();
 
     // Whatever ended the job, expiry and the node quitting included: the
@@ -561,7 +553,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       startTime: state.startTime,
       endTime: state.endTime,
       opStates: [],
-      errors: state.errors ?? [],
+      errors: [...(state.errors ?? [])],
     };
 
     store.updateflowState(job, { status: 'waiting-for-result' });
@@ -573,7 +565,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         .load(job, receive.args, state, originalStatus);
     } catch (error) {
       store.updateflowStateError(job, { error });
-      blankResult.errors?.push(error as string);
+      blankResult.errors?.push(describeError(error));
     } finally {
       store.updateflowState(job, { status: originalStatus });
     }

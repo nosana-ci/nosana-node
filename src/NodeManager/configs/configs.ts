@@ -20,6 +20,12 @@ export type configType = {
   resourceManager: {
     containerImage: string;
   };
+  rclone: {
+    containerImage: string;
+    cacheMaxSize: string;
+    minFreeSpace: string;
+    allowPrivateEndpoints: boolean;
+  };
   vm: {
     /** The golden VM image a `--vm` node boots each job's runtime in; '' when unset. */
     image: string;
@@ -50,6 +56,17 @@ export const configs = (options?: { [key: string]: any }): configType => {
     resourceManager: {
       containerImage: loadConfigurationValue('RESOURCE_MANAGER_IMAGE'),
     },
+    rclone: {
+      containerImage: loadConfigurationValue(
+        'RCLONE_IMAGE',
+        'rclone/rclone@sha256:74c51b8817e5431bd6d7ed27cb2a50d8ee78d77f6807b72a41ef6f898845942b',
+      ),
+      cacheMaxSize: loadConfigurationValue('RCLONE_CACHE_MAX_SIZE', '10G'),
+      minFreeSpace: resolveRcloneMinFreeSpace(),
+      allowPrivateEndpoints:
+        loadConfigurationValue('RCLONE_ALLOW_PRIVATE_ENDPOINTS', 'false').toLowerCase() ===
+        'true',
+    },
     vm: {
       image: loadConfigurationValue('GOLDEN_VM_IMAGE', ''),
     },
@@ -57,3 +74,10 @@ export const configs = (options?: { [key: string]: any }): configType => {
     network: options?.network ?? nodeConfigs.getNetwork(),
   };
 };
+
+function resolveRcloneMinFreeSpace(): string {
+  const explicit = loadConfigurationValue('RCLONE_CACHE_MIN_FREE_SPACE', '').trim();
+  if (explicit) return explicit;
+  const minDisk = loadConfigurationValue('MIN_DISK_SPACE', '').trim();
+  return /^\d+$/.test(minDisk) ? `${minDisk}G` : '5G';
+}

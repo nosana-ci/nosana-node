@@ -25,4 +25,31 @@ describe('buildJobRuntimeEnv', () => {
       'job',
     );
   });
+
+  it('forwards rclone image, cache size, and min free space from settings or node env', () => {
+    expect(buildJobRuntimeEnv(source, {}).RCLONE_IMAGE).toBeUndefined();
+    const fromEnv = buildJobRuntimeEnv(source, {
+      RCLONE_IMAGE: 'rclone/rclone:1.68.2',
+      RCLONE_CACHE_MAX_SIZE: '20G',
+      RCLONE_CACHE_MIN_FREE_SPACE: '25G',
+    });
+    expect(fromEnv.RCLONE_IMAGE).toBe('rclone/rclone:1.68.2');
+    expect(fromEnv.RCLONE_CACHE_MAX_SIZE).toBe('20G');
+    expect(fromEnv.RCLONE_CACHE_MIN_FREE_SPACE).toBe('25G');
+
+    const fromSource = buildJobRuntimeEnv(
+      {
+        ...source,
+        rclone: {
+          containerImage: 'rclone/rclone:custom',
+          cacheMaxSize: '5G',
+          minFreeSpace: '15G',
+        },
+      },
+      { RCLONE_IMAGE: 'rclone/rclone:ignored' },
+    );
+    expect(fromSource.RCLONE_IMAGE).toBe('rclone/rclone:custom');
+    expect(fromSource.RCLONE_CACHE_MAX_SIZE).toBe('5G');
+    expect(fromSource.RCLONE_CACHE_MIN_FREE_SPACE).toBe('15G');
+  });
 });

@@ -5,6 +5,7 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 
 import { JOB_RUNTIME_FILES } from '../host/contract.js';
 import type { JobResources } from '../provider/ports.js';
+import type { RcloneSpaceReclaimer } from '../provider/rclone/rcloneConfig.js';
 import type { FlowStore } from '../store/FlowStore.js';
 import { FileResourceRecords } from './FileResourceRecords.js';
 import { ImageCache } from './ImageCache.js';
@@ -24,6 +25,7 @@ export interface CreateJobRuntimeResourcesOptions {
   hostDir: string;
   frpImage: string;
   resourceManagerImage: string;
+  rcloneImage?: string;
   store: Pick<FlowStore, 'updateOpStateError'>;
   getActiveDefinition: () => JobDefinition | undefined;
   getProject: () => string | undefined;
@@ -36,7 +38,11 @@ export interface CreateJobRuntimeResourcesOptions {
  */
 export function createJobRuntimeResources(
   options: CreateJobRuntimeResourcesOptions,
-): { resources: JobResources; stopReclaimTimer: () => void } {
+): {
+  resources: JobResources;
+  reclaimSpace: RcloneSpaceReclaimer;
+  stopReclaimTimer: () => void;
+} {
   const records = new FileResourceRecords(
     options.snapshot,
     path.join(options.hostDir, JOB_RUNTIME_FILES.resources),
@@ -47,18 +53,16 @@ export function createJobRuntimeResources(
     records,
     options.snapshot.marketImages,
   );
-  const infraImages = [
-    ...(options.snapshot.protectedImages ?? []),
-    options.frpImage,
-    options.resourceManagerImage,
-  ];
+  const infraImages = buildInfraProtectedImages(options);
+  const dynamicImages = new Set<string>();
+  const dynamicVolumes = new Set<string>();
   let volumeCache: VolumeCache;
 
   const protectedResources = () =>
     collectProtectedJobResources(options.getActiveDefinition(), {
       project: options.getProject() || undefined,
-      infraImages,
-      activeVolumes: volumeCache?.activeProtectedVolumes,
+      infraImages: [...infraImages, ...dynamicImages],
+      activeVolumes: [...(volumeCache?.activeProtectedVolumes ?? []), ...dynamicVolumes],
     });
 
   const reclaimer = new DiskSpaceReclaimer({
@@ -88,18 +92,47 @@ export function createJobRuntimeResources(
     imageCache,
     volumeCache,
     options.store,
-    { reclaimer, targetFreeGb },
+    {
+      reclaimer,
+      targetFreeGb,
+      onImageUsed: (image) => dynamicImages.add(image),
+      onVolumeUsed: (keys) => addAll(dynamicVolumes, keys),
+    },
   );
 
-  const reclaimTimer = setInterval(() => {
+  const reclaimTimer = startHourlyReclaimTimer(reclaimer, targetFreeGb);
+  return {
+    resources,
+    reclaimSpace: (reclaimOptions) =>
+      reclaimer.reclaim(targetFreeGb, true, reclaimOptions),
+    stopReclaimTimer: () => clearInterval(reclaimTimer),
+  };
+}
+
+function addAll(target: Set<string>, items: Iterable<string>): void {
+  for (const item of items) target.add(item);
+}
+
+function buildInfraProtectedImages(
+  options: CreateJobRuntimeResourcesOptions,
+): string[] {
+  return [
+    ...(options.snapshot.protectedImages ?? []),
+    options.frpImage,
+    options.resourceManagerImage,
+    ...(options.rcloneImage ? [options.rcloneImage] : []),
+  ];
+}
+
+function startHourlyReclaimTimer(
+  reclaimer: DiskSpaceReclaimer,
+  targetFreeGb: number,
+): NodeJS.Timeout {
+  const timer = setInterval(() => {
     void reclaimer.reclaim(targetFreeGb, true).catch((error) => {
       console.error(`Periodic disk reclamation failed: ${describeError(error)}`);
     });
   }, HOURLY_RECLAIM_INTERVAL_MS);
-  reclaimTimer.unref();
-
-  return {
-    resources,
-    stopReclaimTimer: () => clearInterval(reclaimTimer),
-  };
+  timer.unref();
+  return timer;
 }

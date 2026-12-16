@@ -13,6 +13,7 @@ import type { JobRuntimeSeed, JobRuntimeStatus } from '../../host/contract.js';
 import type { ResourceCacheChanges } from '../../resources/records.js';
 import { createInitialFlow } from '../../taskManager/helpers/createInitialFlow.js';
 import { readJson } from '../../utils/files.js';
+import { RcloneMountManager } from '../../provider/rclone/RcloneMountManager.js';
 import type { JobRuntimeServerConfig } from '../../config.js';
 import { runJob, type JobRuntime } from '../runJob.js';
 
@@ -1660,6 +1661,38 @@ describe('runJob', () => {
         exitCode: 0,
         result: { ipfsHash: 'QmResult' },
       });
+    });
+  });
+
+  describe('cloud volume flush communication', () => {
+    it('forwards volume flush errors into pinned FlowState.errors and JobRuntimeStatus without overriding workload status', async () => {
+      const flushError =
+        'Cloud volume "workspace" flush incomplete (queue drained with upload errors; 2 errored upload(s))';
+      const unmountSpy = vi
+        .spyOn(RcloneMountManager.prototype, 'unmountAll')
+        .mockResolvedValueOnce({ errors: [flushError] });
+
+      try {
+        const { done } = await start();
+        await done;
+
+        expect(h.ipfs.pin).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: 'success',
+            errors: [flushError],
+          }),
+        );
+        expect(last()).toMatchObject({
+          phase: 'success',
+          status: 'success',
+          running: false,
+          exitCode: 0,
+          errors: [flushError],
+          result: { ipfsHash: 'QmResult' },
+        });
+      } finally {
+        unmountSpy.mockRestore();
+      }
     });
   });
 });

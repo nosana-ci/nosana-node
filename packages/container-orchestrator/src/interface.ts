@@ -14,6 +14,14 @@ import type { RestartPolicy } from '@nosana/types';
 
 import { ReturnedStatus } from './types.js';
 
+export type MountPropagation =
+  | 'private'
+  | 'rprivate'
+  | 'shared'
+  | 'rshared'
+  | 'slave'
+  | 'rslave';
+
 export type RunContainerArgs = {
   name?: string;
   networks?: { [key: string]: {} };
@@ -25,6 +33,7 @@ export type RunContainerArgs = {
     name: string;
     readonly?: boolean;
     type?: 'volume' | 'bind';
+    propagation?: MountPropagation;
   }>;
   labels?: Record<string, string>;
   env?: { [key: string]: string };

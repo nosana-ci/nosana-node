@@ -26,6 +26,13 @@ export interface JobRuntimeNodeSettings {
   frp: JobRuntimeFrp;
   /** The resource manager image the sidecar fetches resources with. */
   resourceManagerImage: string;
+  /** The rclone image and VFS cache limits for live S3 mounts. */
+  rclone?: {
+    containerImage: string;
+    cacheMaxSize?: string;
+    minFreeSpace?: string;
+    allowPrivateEndpoints?: boolean;
+  };
   /** The node's version. */
   nodeVersion: string;
 }
@@ -62,6 +69,7 @@ export function buildJobRuntimeEnv(
     FRP_SERVER_PORT: frp.serverPort.toString(),
     FRP_SERVER_IMAGE: frp.containerImage,
     RESOURCE_MANAGER_IMAGE: source.resourceManagerImage,
+    ...rcloneEnv(source.rclone, nodeEnv),
     NOSANA_NODE_VERSION: source.nodeVersion,
     JOB_RUNTIME_PORT: JOB_RUNTIME_PORT.toString(),
     // The entries carry their colours; the container has no terminal.
@@ -70,6 +78,25 @@ export function buildJobRuntimeEnv(
 }
 
 const EXTRA_ENV_PREFIX = 'JOB_RUNTIME_ENV_';
+
+function rcloneEnv(
+  config: JobRuntimeNodeSettings['rclone'],
+  nodeEnv: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const image = config?.containerImage ?? nodeEnv.RCLONE_IMAGE?.trim();
+  const cacheMaxSize = config?.cacheMaxSize ?? nodeEnv.RCLONE_CACHE_MAX_SIZE?.trim();
+  const minFreeSpace =
+    config?.minFreeSpace ?? nodeEnv.RCLONE_CACHE_MIN_FREE_SPACE?.trim();
+  const allowPrivate =
+    config?.allowPrivateEndpoints ??
+    nodeEnv.RCLONE_ALLOW_PRIVATE_ENDPOINTS?.trim().toLowerCase() === 'true';
+  return {
+    ...(image ? { RCLONE_IMAGE: image } : {}),
+    ...(cacheMaxSize ? { RCLONE_CACHE_MAX_SIZE: cacheMaxSize } : {}),
+    ...(minFreeSpace ? { RCLONE_CACHE_MIN_FREE_SPACE: minFreeSpace } : {}),
+    ...(allowPrivate ? { RCLONE_ALLOW_PRIVATE_ENDPOINTS: 'true' } : {}),
+  };
+}
 
 /** The operator's own settings for the sidecar: `JOB_RUNTIME_ENV_<NAME>` on the node is `<NAME>`. */
 function extraJobRuntimeEnv(nodeEnv: NodeJS.ProcessEnv): Record<string, string> {
