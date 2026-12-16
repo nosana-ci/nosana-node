@@ -4,6 +4,7 @@ import type { ResourceRecords } from '@nosana/job-runtime/resources';
 import type {
   ContainerResource,
   NodeDb,
+  NodeSpecs,
   ResourceHistory,
   VmRecord,
   VolumeResource,
@@ -91,6 +92,15 @@ export class NodeRepository implements ResourceRecords {
 
   public setFinishedJob(jobAddress: string): void {
     this.db.data.finishedJob = jobAddress;
+    this.persist();
+  }
+
+  public getNodeSpecs(): NodeSpecs | undefined {
+    return this.db.data.specs;
+  }
+
+  public setNodeSpecs(specs: NodeSpecs): void {
+    this.db.data.specs = specs;
     this.persist();
   }
 

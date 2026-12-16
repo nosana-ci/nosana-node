@@ -6,6 +6,8 @@ import { JSONFileSyncPreset } from 'lowdb/node';
 import type { ResourceHistory, VolumeResource } from '@nosana/job-runtime/resources';
 import type { VmRecord } from '@nosana/vm-orchestrator';
 
+export type NodeSpecs = Record<string, unknown>;
+
 export type NodeDb = {
   resources: Resources;
   /**
@@ -14,6 +16,12 @@ export type NodeDb = {
    * still holds (see RunHandler).
    */
   finishedJob?: string;
+  /**
+   * Latest public benchmark metrics tree from host-manager (`GET /nodes/:id/metrics`),
+   * served under `info` on `/node/info`. Stored separately from the legacy `info` key
+   * so pre-migration databases with local specs (including `network.ip`) are still stripped.
+   */
+  specs?: NodeSpecs;
 };
 
 export type Resources = {

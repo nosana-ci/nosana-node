@@ -1,6 +1,8 @@
+import type { LowSync } from 'lowdb';
 import { describe, expect, it, vi } from 'vitest';
 import type { VmRecord } from '@nosana/vm-orchestrator';
 
+import type { NodeDb } from '../../db/index.js';
 import { NodeRepository } from '../NodeRepository.js';
 
 vi.mock('../../monitoring/reportError.js', () => ({ reportError: vi.fn() }));
@@ -50,5 +52,27 @@ describe('NodeRepository VM records', () => {
     const { db, repository } = setup();
     repository.deleteVm('job-b');
     expect(db.write).not.toHaveBeenCalled();
+  });
+});
+
+describe('NodeRepository node specs', () => {
+  it('returns undefined until set, then stores and persists the specs tree', () => {
+    const db = {
+      data: { resources: { images: {}, volumes: {}, containers: {}, vms: {} } },
+      write: vi.fn(),
+    };
+    const repository = new NodeRepository(db as unknown as LowSync<NodeDb>);
+
+    expect(repository.getNodeSpecs()).toBeUndefined();
+
+    const specs = {
+      cpu: { cpu_model: 'AMD Ryzen 9 7950X' },
+      disk_gb: 500,
+      gpu: { devices: [{ name: 'NVIDIA GeForce RTX 4090', vram_total_mb: 24576 }] },
+    };
+    repository.setNodeSpecs(specs);
+
+    expect(repository.getNodeSpecs()).toEqual(specs);
+    expect(db.write).toHaveBeenCalledTimes(1);
   });
 });

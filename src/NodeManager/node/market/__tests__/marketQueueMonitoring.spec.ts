@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MarketHandler } from '../marketHandler.js';
+import type { NodeRepository } from '../../../repository/NodeRepository.js';
 import { randomAddress } from '../../__tests__/kitFakes.js';
 
 /**
@@ -10,7 +11,13 @@ import { randomAddress } from '../../__tests__/kitFakes.js';
  */
 function makeHandler() {
   const kit = { wallet: { address: randomAddress() } };
-  const handler = new MarketHandler(kit as any, {} as any, '/data');
+  const repository = { setNodeSpecs: vi.fn() };
+  const handler = new MarketHandler(
+    kit as any,
+    {} as any,
+    '/data',
+    repository as unknown as NodeRepository,
+  );
   const check = vi.spyOn(handler, 'checkQueuedInMarket').mockResolvedValue(undefined);
   return { handler, check };
 }

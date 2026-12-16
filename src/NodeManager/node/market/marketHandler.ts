@@ -7,6 +7,8 @@ import { NodeNotRegisteredError } from "../../errors/NodeNotRegisteredError.js";
 import { NodeBannedError } from "../../errors/NodeBannedError.js";
 import { NodeNotQualifiedError } from "../../errors/NodeNotQualifiedError.js";
 import type { JobRuntimeEnvironment } from "../job/JobRuntimeEnvironment.js";
+import type { NodeRepository } from "../../repository/NodeRepository.js";
+import type { NodeSpecs } from "../../db/index.js";
 import { MarketAccessHandler } from "./marketAccess.js";
 import { sleep } from "../../utils/utils.js";
 
@@ -28,6 +30,7 @@ export class MarketHandler {
     private environment: JobRuntimeEnvironment,
     /** The node's data directory, where a benchmark's directory is made. */
     private dataDir: string,
+    private repository: NodeRepository,
   ) {
     this.address = this.kit.wallet!.address;
     this.marketAccessHandler = new MarketAccessHandler(this.kit);
@@ -82,7 +85,7 @@ export class MarketHandler {
       await this.marketAccessHandler.submitAccessKey(result.market.accessKeyTx);
     }
 
-    await this.logLatestMeasurements();
+    await this.syncLatestMeasurements();
 
     if (result.feedbackReport) {
       this.logFeedbackReport(result.feedbackReport);
@@ -195,7 +198,7 @@ export class MarketHandler {
     }
   }
 
-  private async logLatestMeasurements(): Promise<void> {
+  private async syncLatestMeasurements(): Promise<void> {
     let response;
     try {
       response = await HostManager.getNodeMetrics(this.address);
@@ -204,27 +207,20 @@ export class MarketHandler {
       return;
     }
 
-    const rawMetrics = response?.metrics as Record<string, unknown> | undefined;
-    if (!rawMetrics) return;
+    const rawMetrics = response?.metrics as unknown;
+    if (!isNodeSpecs(rawMetrics)) return;
+
+    if (Object.keys(rawMetrics).length > 0) this.repository.setNodeSpecs(rawMetrics);
 
     const flat = flattenMetrics(rawMetrics);
     if (flat.length === 0) return;
 
     const nameWidth = Math.max(20, ...flat.map(([key]) => key.length));
-    const width = nameWidth + 30;
-
-    console.log();
-    console.log("  " + chalk.cyan("━".repeat(width)));
-    console.log("  " + chalk.bold.cyan("LATEST MEASUREMENTS"));
-    console.log("  " + chalk.cyan("━".repeat(width)));
-    console.log();
-
+    const divider = "  " + chalk.cyan("━".repeat(nameWidth + 30));
+    console.log(`\n${divider}\n  ${chalk.bold.cyan("LATEST MEASUREMENTS")}\n${divider}\n`);
     for (const [key, value] of flat) {
-      const name = chalk.bold(key.padEnd(nameWidth));
-      const details = chalk.cyan(value);
-      console.log(`  ${chalk.cyan("•")}  ${name}  ${details}`);
+      console.log(`  ${chalk.cyan("•")}  ${chalk.bold(key.padEnd(nameWidth))}  ${chalk.cyan(value)}`);
     }
-
     console.log();
   }
 
@@ -378,6 +374,10 @@ export class MarketHandler {
     this.stopMarketQueueMonitoring();
     this.clear();
   }
+}
+
+function isNodeSpecs(value: unknown): value is NodeSpecs {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseFutureDate(value?: string): Date | undefined {
