@@ -16,6 +16,9 @@ export interface JobRuntimeExit {
  * sidecar container beside the node, VmJobRuntime in a VM.
  */
 export interface JobRuntimeEnvironment {
+  /** `AGENT_META_*` host metadata probed at startup and passed into benchmark ops. */
+  readonly agentMeta?: Readonly<Record<string, string>>;
+
   /**
    * The cache records a job's runtime starts from: the node's, where the
    * runtime shares its image and volume cache; none where it has its own.

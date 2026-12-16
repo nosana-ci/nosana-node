@@ -72,8 +72,14 @@ describe('Benchmark', () => {
     logEmitter.off('log', onLog);
   });
 
-  const run = () =>
-    new Benchmark('bench-1', definition(), h.kit, {} as any, '/data').run();
+  const run = (agentMeta?: Record<string, string>) =>
+    new Benchmark(
+      'bench-1',
+      definition(),
+      h.kit,
+      (agentMeta ? { agentMeta } : {}) as any,
+      '/data',
+    ).run();
 
   it('runs the benchmark inline in a runtime, signed by the node, and submits its state', async () => {
     const state = { status: 'success', startTime: 1, endTime: 2, opStates: [] };
@@ -96,6 +102,31 @@ describe('Benchmark', () => {
     ]);
     expect(h.submit).toHaveBeenCalledWith('bench-1', state);
     expect(session.remove).toHaveBeenCalled();
+  });
+
+  it('passes agentMeta env vars into every container/run op without overriding authorization', async () => {
+    const state = { status: 'success', startTime: 1, endTime: 2, opStates: [] };
+    h.done = Promise.resolve(status(['success', 'success'], state));
+
+    await run({
+      AGENT_META_IN_CONTAINER: 'true',
+      AGENT_META_RUNTIME_MODE: 'docker',
+      authorization: 'should-not-win',
+    });
+
+    expect(h.sessions[0].options.inline.ops.map((op: any) => op.args.env)).toEqual([
+      {
+        AGENT_META_IN_CONTAINER: 'true',
+        AGENT_META_RUNTIME_MODE: 'docker',
+        authorization: 'node-signed',
+      },
+      {
+        A: '1',
+        AGENT_META_IN_CONTAINER: 'true',
+        AGENT_META_RUNTIME_MODE: 'docker',
+        authorization: 'node-signed',
+      },
+    ]);
   });
 
   it('shows the benchmark’s progress from what its runtime reports', async () => {

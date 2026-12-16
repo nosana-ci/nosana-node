@@ -29,6 +29,7 @@ import { pkg } from '../../../static/index.js';
 import type { ResourceManager } from '../resource/resourceManager.js';
 import { ContainerJobRuntime } from './ContainerJobRuntime.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
+import { buildNodeRuntimeMeta } from './nodeRuntimeMeta.js';
 import { VmJobRuntime } from './VmJobRuntime.js';
 
 /** The operator's choice of environment, and the VMs' limits. */
@@ -90,10 +91,17 @@ export function selectJobRuntimeEnvironment(
   deps: JobRuntimeEnvironmentDeps,
 ): JobRuntimeEnvironment {
   const { containerOrchestration, resourceManager } = deps;
+  const containerRuntime = containerOrchestration.name === 'podman' ? 'podman' : 'docker';
+  const agentMeta = buildNodeRuntimeMeta(
+    { vm: options.vm, cvm: options.cvm, containerRuntime },
+    deps.system?.exists ?? fs.existsSync,
+  );
   if (!options.vm) {
     // The container runtime selects GPUs by index.
     if (hasPciAddress(options.gpu)) throw new Error('PCI addresses in --gpu need --vm');
-    return new ContainerJobRuntime(containerOrchestration, resourceManager);
+    return Object.assign(new ContainerJobRuntime(containerOrchestration, resourceManager), {
+      agentMeta,
+    });
   }
 
   const system: VmHostSystem = {
@@ -122,7 +130,7 @@ export function selectJobRuntimeEnvironment(
   const workRoot = system.makeVmWorkRoot(deps.dataDir);
   assertCanBootVms(spec, workRoot, system);
   const host = { spec, workRoot, gpuPowerLimitWatts: options.gpuPowerLimit };
-  return createVmJobRuntime(host, settings, deps);
+  return Object.assign(createVmJobRuntime(host, settings, deps), { agentMeta });
 }
 
 function isOnPath(binary: string): boolean {

@@ -260,4 +260,37 @@ describe('selectJobRuntimeEnvironment', () => {
       expect(VmJobRuntime).not.toHaveBeenCalled();
     });
   });
+
+  it('attaches node runtime metadata to docker, podman, and VM environments', () => {
+    const dockerEnv = selectJobRuntimeEnvironment(
+      {},
+      { ...deps, system: { exists: (file) => file === '/.dockerenv' } },
+    );
+    expect(dockerEnv.agentMeta).toEqual({
+      AGENT_META_IN_CONTAINER: 'true',
+      AGENT_META_RUNTIME_MODE: 'docker',
+    });
+
+    const podmanEnv = selectJobRuntimeEnvironment(
+      {},
+      {
+        ...deps,
+        containerOrchestration: { name: 'podman' } as unknown as ContainerOrchestrationInterface,
+        system: { exists: (file) => file === '/run/.containerenv' },
+      },
+    );
+    expect(podmanEnv.agentMeta).toEqual({
+      AGENT_META_IN_CONTAINER: 'true',
+      AGENT_META_RUNTIME_MODE: 'podman',
+    });
+
+    const vmEnv = selectJobRuntimeEnvironment(
+      { vm: true },
+      { ...deps, system: { ...system, exists: (file) => file === '/dev/kvm' } },
+    );
+    expect(vmEnv.agentMeta).toEqual({
+      AGENT_META_IN_CONTAINER: 'false',
+      AGENT_META_RUNTIME_MODE: 'vm',
+    });
+  });
 });
