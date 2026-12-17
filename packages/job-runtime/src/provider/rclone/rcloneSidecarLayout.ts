@@ -63,6 +63,11 @@ export function mountTrackingKey(
   return source === 'api' ? `api:${volumeName}` : `def:${mountId}`;
 }
 
+/** Returns true when `key` belongs to an API hot-mounted volume. */
+export function isApiTrackingKey(key: string): boolean {
+  return key.startsWith('api:');
+}
+
 /** Generates per-mount random Basic Auth credentials for rclone's RC unix socket. */
 export function createRcAuth(): RcloneRcAuth {
   return {

@@ -21,6 +21,7 @@ import {
   resolveOrStartSidecar,
 } from './rcloneSidecarLauncher.js';
 import {
+  isApiTrackingKey,
   mountTrackingKey,
   toMountedVolumeView,
   toMountOutcome,
@@ -288,7 +289,7 @@ export class RcloneMountManager {
   private reserveHotVolumeSlot(key: string): void {
     const apiKeys = new Set<string>(this.reservedApiKeys);
     for (const [k, m] of this.active) if (m.source === 'api') apiKeys.add(k);
-    for (const k of this.pending.keys()) if (k.startsWith('api:')) apiKeys.add(k);
+    for (const k of this.pending.keys()) if (isApiTrackingKey(k)) apiKeys.add(k);
     if (!apiKeys.has(key) && apiKeys.size >= this.maxHotVolumes) {
       throw new RcloneVolumeLimitError(this.maxHotVolumes);
     }

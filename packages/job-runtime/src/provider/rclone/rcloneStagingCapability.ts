@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ContainerCreateOptions } from 'dockerode';
 import {
   isInsideContainer,
+  JOB_LABEL,
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
 
@@ -15,11 +16,13 @@ import { decodeContainerLogs } from './rcloneMountProbe.js';
 const MOUNTINFO_PATH = '/proc/self/mountinfo';
 const PROBE_TARGET = '/mnt/check';
 const PROBE_PIDS_LIMIT = 32;
+const PROBE_WAIT_TIMEOUT_MS = 15_000;
 const PROBE_MOUNTINFO_CMD = `awk '$5 == "${PROBE_TARGET}" { print }' /proc/self/mountinfo`;
+const DEFINITE_UNSHARED_PATTERN = /not a shared(?: or slave)? mount/i;
 
 export type StagingCapability =
   | { supported: true }
-  | { supported: false; reason: string };
+  | { supported: false; reason: string; transient?: boolean };
 
 export type ContainerRslaveProbeParams = {
   orchestration: ContainerOrchestrationInterface;
@@ -103,10 +106,10 @@ export async function probeContainerRslaveSupport(
     }
 
     const container = await orchestration.runContainer(
-      buildStagingProbeOptions(image, hostPath, containerName),
+      buildStagingProbeOptions(image, hostPath, containerName, jobId),
     );
     try {
-      await container.wait();
+      await waitWithTimeout(container.wait(), PROBE_WAIT_TIMEOUT_MS);
       const logs = decodeContainerLogs(
         await container.logs({ stdout: true, stderr: true }),
       );
@@ -125,6 +128,7 @@ export async function probeContainerRslaveSupport(
     return {
       supported: false,
       reason: `Host mount propagation probe failed: ${reason}`,
+      transient: !DEFINITE_UNSHARED_PATTERN.test(reason),
     };
   }
 }
@@ -134,12 +138,14 @@ export function buildStagingProbeOptions(
   image: string,
   hostPath: string,
   containerName: string,
+  jobId: string,
 ): ContainerCreateOptions {
   return {
     name: containerName,
     Image: image,
     Entrypoint: ['sh', '-c'],
     Cmd: [PROBE_MOUNTINFO_CMD],
+    Labels: { [JOB_LABEL]: jobId },
     HostConfig: {
       NetworkMode: 'none',
       ReadonlyRootfs: true,
@@ -193,7 +199,10 @@ export class StagingRootController {
 
   public getCapability(): Promise<StagingCapability> {
     const localRoot = path.join(this.hostDir, STAGING_VOLUMES_DIR);
-    return (this.capability ??= this.checkSupport(localRoot));
+    return (this.capability ??= this.checkSupport(localRoot).then((result) => {
+      if (!result.supported && result.transient) this.capability = undefined;
+      return result;
+    }));
   }
 
   public async assertSupported(): Promise<void> {
@@ -203,7 +212,10 @@ export class StagingRootController {
 
   public ensureRoot(opTeeRuntime?: string): Promise<string | undefined> {
     if (opTeeRuntime) return Promise.resolve(undefined);
-    return (this.hostRoot ??= this.prepareRoot().catch((error) => {
+    return (this.hostRoot ??= this.prepareRoot().then((root) => {
+      if (!root && !this.capability) this.hostRoot = undefined;
+      return root;
+    }).catch((error) => {
       this.hostRoot = undefined;
       throw error;
     }));
@@ -304,4 +316,18 @@ async function defaultReadMountInfo(): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Timed out waiting for staging probe after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+      timer.unref?.();
+    }),
+  ]);
 }

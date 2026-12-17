@@ -129,6 +129,34 @@ describe('probeContainerRslaveSupport and StagingRootController', () => {
       jobId: 'job-3',
     });
     expect(privateRes.supported).toBe(false);
+    expect('transient' in privateRes ? privateRes.transient : undefined).toBe(false);
+
+    const rateLimited = createProbeOrchestration(new Error('429 Too Many Requests'));
+    const transientRes = await probeContainerRslaveSupport(path.join(dir, 'v3'), {
+      ...rateLimited,
+      image: 'rclone/rclone:1.68.2',
+      jobId: 'job-4',
+    });
+    expect(transientRes).toMatchObject({ supported: false, transient: true });
+  });
+
+  it('does not cache transient probe failures so later operations can retry, while caching definite results', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-probe-'));
+    dirs.push(dir);
+    const checkSupport = vi
+      .fn()
+      .mockResolvedValueOnce({ supported: false as const, reason: 'pull failed', transient: true })
+      .mockResolvedValueOnce({ supported: true as const });
+    const controller = new StagingRootController(
+      { resolveHostPath: async (p) => p },
+      dir,
+      checkSupport,
+    );
+
+    expect(await controller.ensureRoot()).toBeUndefined();
+    expect(await controller.ensureRoot()).toBe(path.join(dir, 'volumes'));
+    expect(await controller.ensureRoot()).toBe(path.join(dir, 'volumes'));
+    expect(checkSupport).toHaveBeenCalledTimes(2);
   });
 
   it('skips staging root when an operation requests a TEE runtime', async () => {
