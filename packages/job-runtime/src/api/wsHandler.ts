@@ -116,7 +116,7 @@ function wssStatusRoute(deps: JobRuntimeDeps) {
  * The job API's WebSocket protocol, as a `wss.on('connection')` handler: the
  * client sends `{path, header, body}` where `body.jobAddress` names the job
  * and `header` carries the owner's signature, then the socket becomes the
- * subscribed stream. Paths outside the served route groups (default: both)
+ * subscribed stream. Paths outside the served route groups (default: all)
  * are refused like unknown ones.
  */
 export function createJobRuntimeWsConnectionHandler(

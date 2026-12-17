@@ -18,7 +18,7 @@ import {
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
 
-import { createRuntimeTerminal } from '../api/runtime/terminal.js';
+import { createRuntimeAdapters } from '../api/runtime/createRuntimeAdapters.js';
 import { createJobRuntimeChain, servesOneJob } from '../chain.js';
 import type { JobRuntimeServerConfig } from '../config.js';
 import {
@@ -271,7 +271,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         stateStream: new StateStream(store),
         serviceStatus: () => (serviceReady ? 'ONLINE' : 'OFFLINE'),
         ssh: sshAccess, volumes: volumeAccess,
-        terminal: createRuntimeTerminal(orchestration),
+        ...createRuntimeAdapters(orchestration),
         network: config.network,
         teeRuntime: config.teeRuntime,
         updateJobDefinition: (def) =>

@@ -23,7 +23,7 @@ const WS_MAX_PAYLOAD = 1024 * 1024;
  * The sidecar's HTTP + WS server for its one job: the whole job API, since the
  * job runs here. Legacy node-compatible paths (`engine`, `runtime`) are also
  * served under `/job/<jobAddress>` for the node's deprecated proxy; newer
- * Job-API-only routes (such as `/volumes`) are served flat at `/` only. A
+ * Job-API-only routes (such as `/volumes`, `/files*`) are served flat at `/` only. A
  * `/job/<other id>` request falls through to a 404. `GET /` answers the job
  * address, unauthenticated, as liveness (the node answers its own address).
  * The flat mount answers only the job API's paths, so any other path is a 404
@@ -42,7 +42,16 @@ export class JobRuntimeServer {
     private readonly deps: JobRuntimeDeps,
     private readonly jobAddress: string,
   ) {
-    this.app.use(cors());
+    this.app.use(
+      cors({
+        exposedHeaders: [
+          'Content-Disposition',
+          'Content-Length',
+          'X-File-Truncated',
+          'X-File-Total-Size',
+        ],
+      }),
+    );
 
     this.app.get('/', (_: Request, res: Response) => {
       res.json(this.jobAddress);

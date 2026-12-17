@@ -1,20 +1,13 @@
 import type { Duplex } from 'stream';
-import type { Container, Exec } from 'dockerode';
+import type { Exec } from 'dockerode';
 
 import type { JobTerminalPort, JobTerminalSession } from '../types.js';
 import {
-  type ContainerOrchestrationInterface,
-  JOB_LABEL,
-  OP_LABEL,
-  isSafeIdentifier,
-} from '@nosana/container-orchestrator';
+  type ContainerRuntime,
+  findJobContainer,
+} from './findJobContainer.js';
 
-/** What the terminal needs from the container runtime: the job's containers
- * by label, and a handle per container to exec into. */
-export type ContainerRuntime = Pick<
-  ContainerOrchestrationInterface,
-  'listContainersByLabels' | 'getContainer'
->;
+export type { ContainerRuntime };
 
 /**
  * Over the shared orchestrator interface, so it serves docker and podman
@@ -42,12 +35,12 @@ export async function createJobTerminalExec(
     rows?: number;
   } = {},
 ): Promise<JobTerminalSession> {
-  assertSafeSelector(jobId, 'job id');
-  if (options.op !== undefined) {
-    assertSafeSelector(options.op, 'operation selector');
-  }
-
-  const container = await findJobContainer(docker, jobId, options.op);
+  const container = await findJobContainer(
+    docker,
+    jobId,
+    options.op,
+    'terminal access',
+  );
 
   const exec = await container.exec({
     AttachStdin: true,
@@ -92,30 +85,6 @@ export async function createJobTerminalExec(
   };
 }
 
-async function findJobContainer(
-  docker: ContainerRuntime,
-  jobId: string,
-  op?: string,
-): Promise<Container> {
-  // Requiring the operation label keeps the job's SSH sidecars, which carry
-  // the job label too, out of the selection.
-  const containers = await docker.listContainersByLabels([
-    `${JOB_LABEL}=${jobId}`,
-    op ? `${OP_LABEL}=${op}` : OP_LABEL,
-  ]);
-
-  if (containers.length === 0) {
-    throw new Error(`No running container found for job ${jobId}`);
-  }
-  if (containers.length > 1) {
-    throw new Error(
-      `Multiple running containers found for job ${jobId}; specify an operation`,
-    );
-  }
-
-  return docker.getContainer(containers[0].Id);
-}
-
 async function inspectExitCode(exec: Exec): Promise<number | null> {
   try {
     const info = await exec.inspect();
@@ -132,10 +101,4 @@ function clampDimension(value: number | undefined, fallback: number): number {
   if (rounded < 1) return 1;
   if (rounded > MAX_TERMINAL_DIMENSION) return MAX_TERMINAL_DIMENSION;
   return rounded;
-}
-
-function assertSafeSelector(value: string, what: string): void {
-  if (!isSafeIdentifier(value)) {
-    throw new Error(`Invalid ${what} for terminal access: ${value}`);
-  }
 }
