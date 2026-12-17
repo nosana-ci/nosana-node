@@ -1,9 +1,11 @@
 import { describeError, OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
-import { abortError, sleep } from '../../utils/abort.js';
+import { abortable, abortError, sleep } from '../../utils/abort.js';
 import {
   parseRcloneSizeBytes,
+  RclonePermanentMountError,
+  RcloneShuttingDownError,
   RcloneVolumeConflictError,
   type RcloneMountConfig,
   type RcloneMountReporter,
@@ -54,11 +56,11 @@ export async function resolveOrStartSidecar(
     mountId: string;
     spec: S3RcloneSpec;
     source: VolumeMountSource;
-    trackedNames: ReadonlySet<string>;
+    trackedKeys: ReadonlySet<string>;
     knownSecrets: readonly string[];
   },
 ): Promise<ActiveRcloneMount> {
-  const { mountId, spec, source, trackedNames, knownSecrets } = params;
+  const { mountId, spec, source, trackedKeys, knownSecrets } = params;
   const layout = buildSidecarLayout({
     jobId: ctx.jobId,
     hostDir: ctx.hostDir,
@@ -74,17 +76,22 @@ export async function resolveOrStartSidecar(
     return adopted;
   }
 
-  const untracked = await discoverUntrackedSidecars(
-    ctx.orchestration,
-    ctx.jobId,
-    ctx.hostDir,
-    trackedNames,
-    knownSecrets,
-  );
-  const conflict = untracked.find(
-    (candidate) => candidate.volumeName === spec.volumeName && candidate.mountId !== mountId,
-  );
-  if (conflict) throw new RcloneVolumeConflictError(spec.volumeName);
+  if (source === 'api') {
+    const untracked = await discoverUntrackedSidecars(
+      ctx.orchestration,
+      ctx.jobId,
+      ctx.hostDir,
+      trackedKeys,
+      knownSecrets,
+    );
+    const conflict = untracked.find(
+      (candidate) =>
+        candidate.source === 'api' &&
+        candidate.volumeName === spec.volumeName &&
+        candidate.mountId !== mountId,
+    );
+    if (conflict) throw new RcloneVolumeConflictError(spec.volumeName);
+  }
 
   ctx.report?.('process', `Mounting cloud volume "${spec.volumeName}"`);
   const mount = await startSidecarWithRetries(ctx, mountId, spec, source);
@@ -117,11 +124,12 @@ export async function startSidecarWithRetries(
   throw lastError;
 }
 
-/** Reports sanitized raw mount diagnostics to the node and wraps a user-facing `OperationError`. */
+/** Reports sanitized raw mount diagnostics to the node and wraps a user-facing error. */
 export function wrapMountError(
   ctx: Pick<SidecarLaunchContext, 'report' | 'reportNodeError'>,
   spec: S3RcloneSpec,
   error: unknown,
+  source: VolumeMountSource = 'job-definition',
 ): unknown {
   const secrets = [spec.accessKeyId, spec.secretAccessKey];
   const rawMessage = sanitizeRcloneText(describeError(error), secrets);
@@ -134,9 +142,34 @@ export function wrapMountError(
       secrets,
     }),
   );
-  const wrapped = new Error(formatUserMountError(spec.volumeName, rawMessage));
-  ctx.report?.('error', wrapped.message);
-  return OperationError.wrap(wrapped, 'resource-error');
+  const userMessage = formatUserMountError(spec.volumeName, rawMessage);
+  if (source === 'api') {
+    if (classifyRcloneError(error) === 'permanent') {
+      return new RclonePermanentMountError(userMessage);
+    }
+    return new Error(userMessage);
+  }
+  ctx.report?.('error', userMessage);
+  return OperationError.wrap(new Error(userMessage), 'resource-error');
+}
+
+/** Awaits a sidecar mount promise with caller abort handling and sanitized error wrapping. */
+export async function awaitMountWithAbort(
+  ctx: Pick<SidecarLaunchContext, 'report' | 'reportNodeError'>,
+  promise: Promise<ActiveRcloneMount>,
+  spec: S3RcloneSpec,
+  source: VolumeMountSource,
+  controller?: AbortController,
+): Promise<ActiveRcloneMount> {
+  try {
+    return controller ? await abortable(promise, controller.signal) : await promise;
+  } catch (error) {
+    if (controller?.signal.aborted) throw abortError(controller.signal);
+    if (error instanceof RcloneVolumeConflictError || error instanceof RcloneShuttingDownError) {
+      throw error;
+    }
+    throw wrapMountError(ctx, spec, error, source);
+  }
 }
 
 async function prepareRetry(

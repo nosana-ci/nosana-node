@@ -218,6 +218,14 @@ describe('JobVolumes', () => {
         { name: 'custom', dest: `${CONTAINER_VOLUMES_ROOT}/` },
       ]),
     ).toBeUndefined();
+    expect(
+      await jobVolumes.resolveStagingMount([
+        { name: 'nested', dest: `${CONTAINER_VOLUMES_ROOT}/subpath` },
+      ]),
+    ).toBeUndefined();
     expect(rcloneMounts.ensureStagingRoot).toHaveBeenCalledTimes(1);
+
+    rcloneMounts.ensureStagingRoot.mockResolvedValueOnce(undefined as never);
+    expect(await jobVolumes.resolveStagingMount()).toBeUndefined();
   });
 });

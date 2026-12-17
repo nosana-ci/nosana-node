@@ -4,11 +4,16 @@ import {
   JobVolumeAccessError,
   JobVolumeAccessManager,
 } from '../JobVolumeAccessManager.js';
-import { CONTAINER_VOLUMES_ROOT } from '../rclone/rcloneConfig.js';
 import {
+  CONTAINER_VOLUMES_ROOT,
+  RclonePermanentMountError,
+  RcloneShuttingDownError,
+  RcloneStagingUnsupportedError,
+  RcloneVolumeBusyError,
   RcloneVolumeConflictError,
+  RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
-} from '../rclone/RcloneMountManager.js';
+} from '../rclone/rcloneConfig.js';
 
 const VALID_REQUEST = {
   name: 'datasets',
@@ -77,6 +82,7 @@ describe('JobVolumeAccessManager', () => {
     ['non-object body', 'invalid'],
     ['traversal name', { ...VALID_REQUEST, name: '../etc' }],
     ['bad chars in name', { ...VALID_REQUEST, name: 'bad/name' }],
+    ['overlong name (>63 chars)', { ...VALID_REQUEST, name: 'a'.repeat(64) }],
     ['unsupported type', { ...VALID_REQUEST, type: 'local' }],
     ['non-boolean readonly', { ...VALID_REQUEST, readonly: 'yes' }],
     ['private endpoint blocked', { ...VALID_REQUEST, url: 'http://169.254.169.254' }],
@@ -100,17 +106,29 @@ describe('JobVolumeAccessManager', () => {
     expect(result.volume.name).toBe('datasets');
   });
 
-  it('maps mount conflicts to 409 and unknown unmount targets to 404', async () => {
+  it('maps domain errors to HTTP statuses and forwards unmount force flag', async () => {
     const { rcloneMounts, manager } = createFixture();
-    rcloneMounts.mountVolume.mockRejectedValueOnce(new RcloneVolumeConflictError('datasets'));
-    rcloneMounts.unmountVolume.mockRejectedValueOnce(new RcloneVolumeNotFoundError('missing'));
+    rcloneMounts.mountVolume
+      .mockRejectedValueOnce(new RcloneVolumeConflictError('datasets'))
+      .mockRejectedValueOnce(new RcloneVolumeLimitError(10))
+      .mockRejectedValueOnce(new RclonePermanentMountError('access denied'))
+      .mockRejectedValueOnce(new RcloneStagingUnsupportedError('TEE unsupported'))
+      .mockRejectedValueOnce(new RcloneShuttingDownError());
+    rcloneMounts.unmountVolume
+      .mockRejectedValueOnce(new RcloneVolumeNotFoundError('missing'))
+      .mockRejectedValueOnce(new RcloneVolumeBusyError('datasets', 2));
 
-    await expect(manager.mount(VALID_REQUEST)).rejects.toEqual(
-      expect.objectContaining({ status: 409 }),
-    );
-    await expect(manager.unmount('missing')).rejects.toEqual(
-      expect.objectContaining({ status: 404 }),
-    );
+    await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 409 });
+    await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 429 });
+    await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 422 });
+    await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 501 });
+    await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 409 });
+
+    await expect(manager.unmount('missing')).rejects.toMatchObject({ status: 404 });
+    await expect(manager.unmount('datasets')).rejects.toMatchObject({ status: 409 });
     await expect(manager.unmount('../bad')).rejects.toBeInstanceOf(JobVolumeAccessError);
+
+    await manager.unmount('datasets', { force: true });
+    expect(rcloneMounts.unmountVolume).toHaveBeenLastCalledWith('datasets', { force: true });
   });
 });

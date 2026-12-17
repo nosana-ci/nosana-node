@@ -130,7 +130,7 @@ export interface JobVolumesPort {
   readonly volumesRoot: string;
   mount(request: unknown): Promise<MountVolumeResult>;
   list(): Promise<MountedVolumeView[]>;
-  unmount(name: string): Promise<UnmountVolumeResult>;
+  unmount(name: string, options?: { force?: boolean }): Promise<UnmountVolumeResult>;
 }
 
 /**

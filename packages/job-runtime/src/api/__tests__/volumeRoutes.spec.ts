@@ -150,7 +150,11 @@ describe('Volume routes', () => {
       name: 'datasets',
       flushed: true,
     });
-    expect(volumes.unmount).toHaveBeenCalledWith('datasets');
+    expect(volumes.unmount).toHaveBeenCalledWith('datasets', { force: false });
+
+    const forceDeleted = await send('DELETE', '/volumes/datasets?force=true');
+    expect(forceDeleted.status).toBe(200);
+    expect(volumes.unmount).toHaveBeenLastCalledWith('datasets', { force: true });
   });
 
   it('surfaces flushError when unmount finishes with a flush failure', async () => {

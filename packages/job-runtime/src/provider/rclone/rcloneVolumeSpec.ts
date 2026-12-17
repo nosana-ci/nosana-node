@@ -39,10 +39,16 @@ export type S3RcloneSpec = {
 
 /** Safe Docker/Podman and staging-directory volume identifier (matches `@nosana/types`). */
 export const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+/** Bounded length so volume names stay well below Linux NAME_MAX and container name limits. */
+export const MAX_VOLUME_NAME_LENGTH = 63;
 
 /** Returns true when `value` is a safe single-segment volume name. */
 export function isValidVolumeName(value: unknown): value is string {
-  return typeof value === 'string' && VOLUME_NAME_PATTERN.test(value);
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_VOLUME_NAME_LENGTH &&
+    VOLUME_NAME_PATTERN.test(value)
+  );
 }
 
 export type RcloneMountCmdOptions = {

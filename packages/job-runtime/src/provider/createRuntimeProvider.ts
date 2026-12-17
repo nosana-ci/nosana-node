@@ -27,7 +27,7 @@ export type CreateRuntimeProviderOptions = {
   resources: JobResources;
   config: Pick<
     JobRuntimeServerConfig,
-    'jobAddress' | 'hostDir' | 'frp' | 'rcloneMount'
+    'jobAddress' | 'hostDir' | 'frp' | 'rcloneMount' | 'teeRuntime'
   >;
   inline?: Pick<InlineJob, 'noSwap'>;
   reclaimSpace?: RcloneSpaceReclaimer;
@@ -65,6 +65,7 @@ export function createRuntimeProvider(
       jobId: config.jobAddress,
       hostDir: config.hostDir,
       config: rcloneConfig,
+      teeRuntime: config.teeRuntime,
       reclaimSpace,
       report,
       reportNodeError: options.reportNodeError,

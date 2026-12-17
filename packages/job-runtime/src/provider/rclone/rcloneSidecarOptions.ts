@@ -5,6 +5,7 @@ import { JOB_LABEL, SERVICE_LABEL } from '@nosana/container-orchestrator';
 import {
   RCLONE_MOUNT_ID_LABEL,
   RCLONE_MOUNT_SERVICE,
+  RCLONE_MOUNTED_AT_LABEL,
   RCLONE_VOLUME_NAME_LABEL,
   RCLONE_VOLUME_READONLY_LABEL,
   RCLONE_VOLUME_SOURCE_LABEL,
@@ -33,9 +34,11 @@ export type RcloneSidecarPaths = {
   cacheVolumeName: string;
   hostMntRoot: string;
   hostRcDir: string;
+  mountTargetName?: string;
   rcAuth?: RcloneRcAuth;
   containerRuntime?: string;
   source?: VolumeMountSource;
+  mountedAt?: string;
 };
 
 /** Builds Docker/Podman creation options for a hardened node-controlled rclone FUSE sidecar. */
@@ -44,7 +47,10 @@ export function buildRcloneSidecarOptions(
   config: RcloneMountConfig,
   paths: RcloneSidecarPaths,
 ): ContainerCreateOptions {
-  const mountTarget = path.posix.join(CONTAINER_MOUNT_ROOT, spec.volumeName);
+  const mountTarget = path.posix.join(
+    CONTAINER_MOUNT_ROOT,
+    paths.mountTargetName ?? 'data',
+  );
   return {
     name: paths.containerName,
     Image: config.image,
@@ -69,6 +75,7 @@ export function buildRcloneSidecarOptions(
       [RCLONE_MOUNT_ID_LABEL]: paths.mountId,
       [RCLONE_VOLUME_SOURCE_LABEL]: paths.source ?? 'job-definition',
       [RCLONE_VOLUME_READONLY_LABEL]: String(spec.readonly === true),
+      ...(paths.mountedAt ? { [RCLONE_MOUNTED_AT_LABEL]: paths.mountedAt } : {}),
     },
     ...(config.allowPrivateEndpoints
       ? { NetworkingConfig: { EndpointsConfig: { NOSANA_GATEWAY: {} } } }

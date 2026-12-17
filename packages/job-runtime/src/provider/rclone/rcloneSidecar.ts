@@ -112,15 +112,16 @@ export async function launchAndVerifySidecar(
   params: LaunchSidecarParams,
 ): Promise<ActiveRcloneMount> {
   const { orchestration, spec, config, layout, rcAuth, readyTimeoutMs, controller } = params;
+  const mountedAt = layout.mount.mountedAt ?? new Date().toISOString();
   const mountStub: ActiveRcloneMount = {
     ...layout.mount,
     hostDataDir: layout.localMntData,
     rcAuth,
-    mountedAt: layout.mount.mountedAt ?? new Date().toISOString(),
+    mountedAt,
   };
   let containerId: string | undefined;
   try {
-    const started = await startSidecarContainer(params);
+    const started = await startSidecarContainer(params, mountedAt);
     containerId = started.containerId;
     mountStub.hostDataDir = started.hostMntData;
     await verifySidecarMount({
@@ -148,6 +149,7 @@ export async function launchAndVerifySidecar(
 
 async function startSidecarContainer(
   params: LaunchSidecarParams,
+  mountedAt: string,
 ): Promise<{ containerId: string; hostMntData: string }> {
   const { orchestration, jobId, mountId, spec, config, layout, rcAuth, controller } = params;
   await prepareSidecarFilesystem(layout, rcAuth);
@@ -161,9 +163,11 @@ async function startSidecarContainer(
       cacheVolumeName: layout.cacheVolumeName,
       hostMntRoot,
       hostRcDir,
+      mountTargetName: layout.mountTargetName,
       rcAuth,
       containerRuntime: orchestration.name,
       source: params.source,
+      mountedAt,
     }),
   );
   return { containerId: container.id, hostMntData };

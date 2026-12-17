@@ -2,6 +2,8 @@ import {
   RCLONE_CACHE_VOLUME_PREFIX,
   type JobRuntimeErrorReport,
 } from '../../host/contract.js';
+import type { VerifyMountPropagationFn } from './rcloneMountProbe.js';
+import type { StagingCapability } from './rcloneStagingCapability.js';
 
 export { RCLONE_CACHE_VOLUME_PREFIX };
 
@@ -27,12 +29,15 @@ export const RCLONE_VOLUME_NAME_LABEL = 'nosana.rclone.volume';
 export const RCLONE_MOUNT_ID_LABEL = 'nosana.rclone.mount-id';
 export const RCLONE_VOLUME_SOURCE_LABEL = 'nosana.rclone.source';
 export const RCLONE_VOLUME_READONLY_LABEL = 'nosana.rclone.readonly';
+export const RCLONE_MOUNTED_AT_LABEL = 'nosana.rclone.mounted-at';
 export const RC_AUTH_FILE_NAME = 'rc-auth.json';
 
 /** Always-mounted `ro,rslave` directory inside every job container where hot volumes appear. */
 export const CONTAINER_VOLUMES_ROOT = '/mnt/nosana/volumes';
 /** Host subdirectory under `hostDir` bound into job containers at `CONTAINER_VOLUMES_ROOT`. */
 export const STAGING_VOLUMES_DIR = 'volumes';
+/** Default cap on concurrently mounted dynamic API volumes per job. */
+export const DEFAULT_MAX_HOT_VOLUMES = 10;
 
 export type VolumeMountSource = 'job-definition' | 'api';
 
@@ -76,6 +81,72 @@ export class RcloneVolumeNotFoundError extends Error {
   }
 }
 
+/** Raised when unmounting a volume that still has open file handles without `force`. */
+export class RcloneVolumeBusyError extends Error {
+  constructor(
+    volumeName: string,
+    public readonly openFiles: number,
+  ) {
+    super(
+      `Volume "${volumeName}" has ${openFiles} open file handle(s); close open files or pass force=true to unmount`,
+    );
+    this.name = 'RcloneVolumeBusyError';
+  }
+}
+
+/** Raised when a job reaches the per-job limit on dynamically mounted volumes. */
+export class RcloneVolumeLimitError extends Error {
+  constructor(maxVolumes: number) {
+    super(`Maximum of ${maxVolumes} dynamically mounted volumes per job reached`);
+    this.name = 'RcloneVolumeLimitError';
+  }
+}
+
+/** Raised when dynamic volumes are requested on a host/runtime without staging propagation. */
+export class RcloneStagingUnsupportedError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'RcloneStagingUnsupportedError';
+  }
+}
+
+/** Raised when a dynamic volume mount fails due to a permanent user/config/auth error. */
+export class RclonePermanentMountError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RclonePermanentMountError';
+  }
+}
+
+/** Raised when a volume operation arrives while the mount manager is shutting down. */
+export class RcloneShuttingDownError extends Error {
+  constructor() {
+    super('rclone mount manager is shutting down');
+    this.name = 'RcloneShuttingDownError';
+  }
+}
+
+/** Configuration options for `RcloneMountManager`. */
+export type RcloneMountManagerOptions = {
+  jobId: string;
+  hostDir: string;
+  config: RcloneMountConfig;
+  teeRuntime?: string;
+  maxHotVolumes?: number;
+  reclaimSpace?: RcloneSpaceReclaimer;
+  report?: RcloneMountReporter;
+  reportNodeError?: RcloneNodeErrorReporter;
+  getJobSecrets?: () => readonly string[];
+  outOfSpacePollIntervalMs?: number;
+  mountRetryAttempts?: number;
+  mountRetryBaseDelayMs?: number;
+  flushStallTimeoutMs?: number;
+  flushMaxWaitMs?: number;
+  verifyMountPropagation?: VerifyMountPropagationFn;
+  checkStagingSupport?: (localVolumesDir: string) => Promise<StagingCapability>;
+};
+
+/** Configuration for the rclone sidecar image and cache limits. */
 export type RcloneMountConfig = {
   image: string;
   cacheMaxSize: string;

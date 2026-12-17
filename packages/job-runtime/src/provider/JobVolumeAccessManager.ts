@@ -6,13 +6,16 @@ import type {
 } from '../api/types.js';
 import {
   CONTAINER_VOLUMES_ROOT,
+  RclonePermanentMountError,
+  RcloneShuttingDownError,
+  RcloneStagingUnsupportedError,
+  RcloneVolumeBusyError,
+  RcloneVolumeConflictError,
+  RcloneVolumeLimitError,
+  RcloneVolumeNotFoundError,
   type RcloneNodeErrorReporter,
 } from './rclone/rcloneConfig.js';
-import {
-  RcloneMountManager,
-  RcloneVolumeConflictError,
-  RcloneVolumeNotFoundError,
-} from './rclone/RcloneMountManager.js';
+import type { RcloneMountManager } from './rclone/RcloneMountManager.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   isValidVolumeName,
@@ -58,35 +61,29 @@ export class JobVolumeAccessManager implements JobVolumesPort {
       const outcome = await this.rcloneMounts.mountVolume(spec, { source: 'api' });
       return { volume: outcome.volume, alreadyMounted: outcome.alreadyMounted };
     } catch (error) {
-      if (error instanceof RcloneVolumeConflictError) {
-        throw new JobVolumeAccessError(error.message, 409);
-      }
-      if (error instanceof JobVolumeAccessError) throw error;
-      throw new JobVolumeAccessError(
-        error instanceof Error ? error.message : 'Failed to mount cloud volume',
-        502,
-      );
+      throw mapVolumeError(error, 'Failed to mount cloud volume');
     }
   }
 
   public async list(): Promise<MountedVolumeView[]> {
-    return this.rcloneMounts.listMounts();
+    try {
+      return await this.rcloneMounts.listMounts();
+    } catch (error) {
+      throw mapVolumeError(error, 'Failed to list mounted cloud volumes');
+    }
   }
 
-  public async unmount(name: string): Promise<UnmountVolumeResult> {
+  public async unmount(
+    name: string,
+    options?: { force?: boolean },
+  ): Promise<UnmountVolumeResult> {
     if (!isValidVolumeName(name)) {
       throw new JobVolumeAccessError('Invalid volume name', 400);
     }
     try {
-      return await this.rcloneMounts.unmountVolume(name);
+      return await this.rcloneMounts.unmountVolume(name, options);
     } catch (error) {
-      if (error instanceof RcloneVolumeNotFoundError) {
-        throw new JobVolumeAccessError(error.message, 404);
-      }
-      throw new JobVolumeAccessError(
-        error instanceof Error ? error.message : 'Failed to unmount cloud volume',
-        502,
-      );
+      throw mapVolumeError(error, 'Failed to unmount cloud volume');
     }
   }
 
@@ -97,7 +94,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
     const body = raw as Record<string, unknown>;
     if (!isValidVolumeName(body.name)) {
       throw new JobVolumeAccessError(
-        'Invalid volume name: must start with an alphanumeric character and contain only letters, digits, "_", ".", or "-"',
+        'Invalid volume name: must be 1-63 chars starting with an alphanumeric character and containing only letters, digits, "_", ".", or "-"',
         400,
       );
     }
@@ -127,4 +124,31 @@ export class JobVolumeAccessManager implements JobVolumesPort {
     }
     return body.readonly === true ? { ...spec, readonly: true } : spec;
   }
+}
+
+function mapVolumeError(error: unknown, fallbackMessage: string): JobVolumeAccessError {
+  if (error instanceof JobVolumeAccessError) return error;
+  if (error instanceof RcloneStagingUnsupportedError) {
+    return new JobVolumeAccessError(error.message, 501);
+  }
+  if (
+    error instanceof RcloneVolumeConflictError ||
+    error instanceof RcloneVolumeBusyError ||
+    error instanceof RcloneShuttingDownError
+  ) {
+    return new JobVolumeAccessError(error.message, 409);
+  }
+  if (error instanceof RcloneVolumeNotFoundError) {
+    return new JobVolumeAccessError(error.message, 404);
+  }
+  if (error instanceof RcloneVolumeLimitError) {
+    return new JobVolumeAccessError(error.message, 429);
+  }
+  if (error instanceof RclonePermanentMountError) {
+    return new JobVolumeAccessError(error.message, 422);
+  }
+  return new JobVolumeAccessError(
+    error instanceof Error ? error.message : fallbackMessage,
+    502,
+  );
 }

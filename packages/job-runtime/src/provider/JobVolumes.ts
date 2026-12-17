@@ -71,7 +71,7 @@ export class JobVolumes {
     for (const volume of volumes ?? []) {
       mounts.push(await this.resolveMount(jobId, volume, controller, definition));
     }
-    if (teeRuntime !== 'SEV-SNP') {
+    if (!teeRuntime) {
       const staging = await this.resolveStagingMount(mounts);
       if (staging) mounts.push(staging);
     }
@@ -81,18 +81,17 @@ export class JobVolumes {
   /**
    * Returns the always-on `ro,rslave` staging mount (`/mnt/nosana/volumes`)
    * so cloud volumes mounted later via the Job API propagate live into running
-   * containers. Returns `undefined` when no staging-capable cloud driver is
-   * configured or an explicit op volume already targets the staging root.
+   * containers. Returns `undefined` when staging is unsupported on this host,
+   * or when an explicit op volume targets `/mnt/nosana/volumes` or a subpath beneath it.
    */
   public async resolveStagingMount(
     existingMounts: readonly VolumeMount[] = [],
   ): Promise<VolumeMount | undefined> {
     if (!this.rcloneMounts?.ensureStagingRoot) return undefined;
-    const targetTaken = existingMounts.some(
-      (mount) => mount.dest.replace(/\/+$/, '') === CONTAINER_VOLUMES_ROOT,
-    );
+    const targetTaken = existingMounts.some((mount) => isStagingPathConflict(mount.dest));
     if (targetTaken) return undefined;
     const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot();
+    if (!hostStagingRoot) return undefined;
     return {
       type: 'bind',
       name: hostStagingRoot,
@@ -178,4 +177,12 @@ export class JobVolumes {
     }
     return volumeName;
   }
+}
+
+function isStagingPathConflict(dest: string): boolean {
+  const normalized = dest.replace(/\/+$/, '');
+  return (
+    normalized === CONTAINER_VOLUMES_ROOT ||
+    normalized.startsWith(`${CONTAINER_VOLUMES_ROOT}/`)
+  );
 }

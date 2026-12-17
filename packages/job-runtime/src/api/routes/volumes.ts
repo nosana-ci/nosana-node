@@ -81,7 +81,8 @@ export function deleteVolumeMountRoute(
   res: Response,
 ) {
   return handleVolumeRequest(req, res, async (volumes) => {
-    const outcome = await volumes.unmount(req.params.name);
+    const force = req.query?.force === 'true' || req.query?.force === '1';
+    const outcome = await volumes.unmount(req.params.name, { force });
     return {
       body: {
         unmounted: true,

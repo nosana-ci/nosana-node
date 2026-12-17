@@ -18,6 +18,7 @@ import { isValidVolumeName, rcloneVolumeId } from './rcloneVolumeSpec.js';
 export type ActiveRcloneMount = {
   mountId: string;
   volumeName: string;
+  mountTargetName: string;
   containerName: string;
   cacheVolumeName: string;
   hostDataDir: string;
@@ -34,6 +35,7 @@ export type ActiveRcloneMount = {
 export type SidecarLayout = {
   containerName: string;
   cacheVolumeName: string;
+  mountTargetName: string;
   localMntRoot: string;
   localMntData: string;
   localRcDir: string;
@@ -52,6 +54,15 @@ export type SidecarLayoutInput = {
   mountedAt?: string;
 };
 
+/** Internal tracking key separating job-definition mounts from API hot-mounted volumes. */
+export function mountTrackingKey(
+  source: VolumeMountSource,
+  volumeName: string,
+  mountId: string,
+): string {
+  return source === 'api' ? `api:${volumeName}` : `def:${mountId}`;
+}
+
 /** Generates per-mount random Basic Auth credentials for rclone's RC unix socket. */
 export function createRcAuth(): RcloneRcAuth {
   return {
@@ -61,45 +72,83 @@ export function createRcAuth(): RcloneRcAuth {
 }
 
 /**
- * Computes deterministic container, volume, and host directory paths for a mount.
- * FUSE mountpoints live under `<hostDir>/volumes/<volumeName>` (the shared staging
- * root mounted `ro,rslave` into every job container), while RC sockets and auth
- * stay isolated under `<hostDir>/rclone/<volumeId>/rc`.
+ * Computes deterministic container, volume, and host directory paths for a mount:
+ * - `job-definition` volumes mount into isolated per-mount directories
+ *   (`<hostDir>/rclone/<mountId>/mnt/data`) so per-op `readonly` and volume
+ *   scoping cannot be bypassed through `/mnt/nosana/volumes`.
+ * - `api` hot-mounted volumes mount into `<hostDir>/volumes/<volumeName>` (the
+ *   shared staging root mounted `ro,rslave` into job containers), while their RC
+ *   sockets stay isolated under `<hostDir>/rclone/api-<volumeId>/rc` and VFS
+ *   cache volumes remain keyed by `mountId` to prevent cross-bucket cache reuse.
  */
 export function buildSidecarLayout(input: SidecarLayoutInput): SidecarLayout {
   const { jobId, hostDir, mountId, volumeName, secrets } = input;
-  if (!isValidVolumeName(volumeName)) {
+  const source: VolumeMountSource = input.source ?? 'job-definition';
+  if (source === 'api' && !isValidVolumeName(volumeName)) {
     throw new Error(`Invalid volume name "${volumeName}"`);
   }
-  const volumeId = rcloneVolumeId(volumeName);
-  const containerName = `rclone-${jobId}-${volumeId}`;
-  const cacheVolumeName = `${RCLONE_CACHE_VOLUME_PREFIX}${jobId}-${volumeId}`;
-  const localBaseDir = path.join(hostDir, 'rclone', volumeId);
-  const localMntRoot = path.join(hostDir, STAGING_VOLUMES_DIR);
-  const localMntData = path.join(localMntRoot, volumeName);
-  const localRcDir = path.join(localBaseDir, 'rc');
-  const localRcSocket = path.join(localRcDir, RC_SOCKET_NAME);
-  const rcAuthPath = path.join(localRcDir, RC_AUTH_FILE_NAME);
+
+  const paths =
+    source === 'api'
+      ? buildApiPaths(jobId, hostDir, mountId, volumeName)
+      : buildDefinitionPaths(jobId, hostDir, mountId);
+
   return {
-    containerName,
-    cacheVolumeName,
-    localMntRoot,
-    localMntData,
-    localRcDir,
-    rcAuthPath,
+    ...paths,
     mount: {
       mountId,
       volumeName,
-      containerName,
-      cacheVolumeName,
-      localBaseDir,
-      localMntData,
-      localRcSocket,
+      mountTargetName: paths.mountTargetName,
+      containerName: paths.containerName,
+      cacheVolumeName: paths.cacheVolumeName,
+      localBaseDir: paths.localBaseDir,
+      localMntData: paths.localMntData,
+      localRcSocket: paths.localRcSocket,
       readonly: input.readonly === true,
-      source: input.source ?? 'job-definition',
+      source,
       mountedAt: input.mountedAt,
       secrets,
     },
+  };
+}
+
+function buildApiPaths(
+  jobId: string,
+  hostDir: string,
+  mountId: string,
+  volumeName: string,
+) {
+  const volumeId = rcloneVolumeId(volumeName);
+  const localBaseDir = path.join(hostDir, 'rclone', `api-${volumeId}`);
+  const localMntRoot = path.join(hostDir, STAGING_VOLUMES_DIR);
+  const localRcDir = path.join(localBaseDir, 'rc');
+  return {
+    containerName: `rclone-${jobId}-api-${volumeId}`,
+    cacheVolumeName: `${RCLONE_CACHE_VOLUME_PREFIX}${jobId}-${mountId}`,
+    mountTargetName: volumeName,
+    localBaseDir,
+    localMntRoot,
+    localMntData: path.join(localMntRoot, volumeName),
+    localRcDir,
+    localRcSocket: path.join(localRcDir, RC_SOCKET_NAME),
+    rcAuthPath: path.join(localRcDir, RC_AUTH_FILE_NAME),
+  };
+}
+
+function buildDefinitionPaths(jobId: string, hostDir: string, mountId: string) {
+  const localBaseDir = path.join(hostDir, 'rclone', mountId);
+  const localMntRoot = path.join(localBaseDir, 'mnt');
+  const localRcDir = path.join(localBaseDir, 'rc');
+  return {
+    containerName: `rclone-${jobId}-${mountId}`,
+    cacheVolumeName: `${RCLONE_CACHE_VOLUME_PREFIX}${jobId}-${mountId}`,
+    mountTargetName: 'data',
+    localBaseDir,
+    localMntRoot,
+    localMntData: path.join(localMntRoot, 'data'),
+    localRcDir,
+    localRcSocket: path.join(localRcDir, RC_SOCKET_NAME),
+    rcAuthPath: path.join(localRcDir, RC_AUTH_FILE_NAME),
   };
 }
 
