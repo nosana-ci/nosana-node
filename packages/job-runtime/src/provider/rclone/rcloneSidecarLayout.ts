@@ -124,7 +124,10 @@ function buildApiPaths(
   volumeName: string,
 ) {
   const volumeId = rcloneVolumeId(volumeName);
-  const localBaseDir = path.join(hostDir, 'rclone', `api-${volumeId}`);
+  // Prefix with `a` + 11 hex chars (12 chars total, matching `mountId`) so the
+  // unix RC socket path stays within the 103-byte sun_path limit.
+  const dirKey = `a${volumeId.slice(0, 11)}`;
+  const localBaseDir = path.join(hostDir, 'rclone', dirKey);
   const localMntRoot = path.join(hostDir, STAGING_VOLUMES_DIR);
   const localRcDir = path.join(localBaseDir, 'rc');
   return {

@@ -665,7 +665,7 @@ describe('RcloneMountManager', () => {
     });
 
     const apiVolId = rcloneVolumeId('recovered-api');
-    const rcDir = path.join(hostDir, 'rclone', `api-${apiVolId}`, 'rc');
+    const rcDir = path.join(hostDir, 'rclone', `a${apiVolId.slice(0, 11)}`, 'rc');
     await fs.mkdir(rcDir, { recursive: true });
     await startRcServerAt(path.join(rcDir, 'rclone.sock'), 99);
     vi.mocked(orchestration.listContainersByLabels).mockResolvedValueOnce([
