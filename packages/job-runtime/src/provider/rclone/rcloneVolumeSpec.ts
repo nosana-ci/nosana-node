@@ -23,7 +23,7 @@ import {
 import { validateS3EndpointUrl } from './rcloneEndpointGuard.js';
 
 export type S3RcloneSpec = {
-  /** Logical volume name from `JobDefinition.volumes` (used in logs and errors). */
+  /** Logical volume name from `JobDefinition.volumes` or Job API (used in staging path, logs, and errors). */
   volumeName: string;
   /** Bucket and optional key prefix as passed to `rclone mount remote:<remotePath>`. */
   remotePath: string;
@@ -33,7 +33,17 @@ export type S3RcloneSpec = {
   /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
   endpoint?: string;
   forcePathStyle: boolean;
+  /** Mount the FUSE filesystem itself read-only (`rclone mount --read-only`). */
+  readonly?: boolean;
 };
+
+/** Safe Docker/Podman and staging-directory volume identifier (matches `@nosana/types`). */
+export const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+/** Returns true when `value` is a safe single-segment volume name. */
+export function isValidVolumeName(value: unknown): value is string {
+  return typeof value === 'string' && VOLUME_NAME_PATTERN.test(value);
+}
 
 export type RcloneMountCmdOptions = {
   mountTarget: string;
@@ -137,6 +147,11 @@ export function getLocalDeclaredVolumeNames(definition: JobDefinition): string[]
     .map(([name]) => name);
 }
 
+/** Deterministic 12-char hex id for a logical volume name (safe for container names and unix sockets). */
+export function rcloneVolumeId(volumeName: string): string {
+  return crypto.createHash('sha256').update(volumeName).digest('hex').slice(0, 12);
+}
+
 /** Deterministic 12-char hex id for deduplicating identical cloud mounts in a job. */
 export function rcloneMountId(spec: S3RcloneSpec): string {
   const secretHash = crypto
@@ -144,17 +159,17 @@ export function rcloneMountId(spec: S3RcloneSpec): string {
     .update(spec.secretAccessKey)
     .digest('hex')
     .slice(0, 16);
+  const fields = [
+    spec.endpoint ?? '',
+    spec.remotePath,
+    spec.region,
+    spec.accessKeyId,
+    secretHash,
+    ...(spec.readonly ? ['ro'] : []),
+  ];
   return crypto
     .createHash('sha256')
-    .update(
-      JSON.stringify([
-        spec.endpoint ?? '',
-        spec.remotePath,
-        spec.region,
-        spec.accessKeyId,
-        secretHash,
-      ]),
-    )
+    .update(JSON.stringify(fields))
     .digest('hex')
     .slice(0, 12);
 }
@@ -190,6 +205,11 @@ export function buildRcloneEnv(spec: S3RcloneSpec, rcAuth?: RcloneRcAuth): strin
  * `0o700` RC directory lets the unprivileged job-runtime user connect to the RC
  * unix socket while preventing other host users from traversing into it; RC auth
  * is enforced via `RCLONE_RC_USER`/`RCLONE_RC_PASS` env vars.
+ *
+ * The signal trap forwards SIGTERM/SIGINT to rclone and falls back to lazy
+ * unmount (`fusermount3 -uz` / `umount -l`) from inside the privileged sidecar
+ * so live volume detach succeeds even if a running job container holds an open
+ * file handle in the mount.
  */
 export function buildRcloneMountCmd(
   spec: S3RcloneSpec,
@@ -197,9 +217,20 @@ export function buildRcloneMountCmd(
   hasRcAuth = true,
 ): string[] {
   const rcAuthFlags = hasRcAuth ? [] : ['--rc-no-auth'];
+  const readonlyFlags = spec.readonly ? ['--read-only'] : [];
+  const wrapper = [
+    'umask 000',
+    'TARGET="$1"',
+    'shift',
+    'rclone "$@" &',
+    'PID=$!',
+    'trap \'kill -TERM "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fusermount3 -u "$TARGET" 2>/dev/null || fusermount3 -uz "$TARGET" 2>/dev/null || umount -l "$TARGET" 2>/dev/null || true; exit 0\' TERM INT',
+    'wait "$PID"',
+  ].join('\n');
   return [
-    'umask 000 && exec rclone "$@"',
+    wrapper,
     '--',
+    options.mountTarget,
     'mount',
     `remote:${spec.remotePath}`,
     options.mountTarget,
@@ -208,6 +239,7 @@ export function buildRcloneMountCmd(
     '--allow-other',
     '--umask',
     '0000',
+    ...readonlyFlags,
     '--vfs-cache-mode',
     'full',
     '--vfs-cache-max-size',

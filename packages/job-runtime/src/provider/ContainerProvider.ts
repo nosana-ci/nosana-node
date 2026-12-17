@@ -266,6 +266,12 @@ export class ContainerProvider implements OrchestrationProvider {
           volumes.push(...resourceVolumes);
         }
 
+        // Host bind-propagation does not cross VM boundaries (SEV-SNP).
+        if (teeRuntime !== 'SEV-SNP') {
+          const stagingMount = await this.jobVolumes.resolveStagingMount(volumes);
+          if (stagingMount) volumes.push(stagingMount);
+        }
+
         const createContainerOptions: RunContainerArgs = {
           name,
           cmd,

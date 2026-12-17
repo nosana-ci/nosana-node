@@ -9,12 +9,9 @@ import {
 } from './rcloneConfig.js';
 import { formatFlushOutcomeError } from './rcloneErrors.js';
 import { formatFlushProgress, waitForVfsFlush } from './rcloneFlush.js';
-import {
-  isSidecarStopped,
-  readSanitizedSidecarLogs,
-  removeSidecarResources,
-  type ActiveRcloneMount,
-} from './rcloneSidecar.js';
+import { removeSidecarResources } from './rcloneSidecar.js';
+import type { ActiveRcloneMount } from './rcloneSidecarLayout.js';
+import { isSidecarStopped, readSanitizedSidecarLogs } from './rcloneSidecarRecovery.js';
 import { buildCloudVolumeNodeError, formatUserFlushError } from './rcloneUserErrors.js';
 
 const FLUSH_LOG_INTERVAL_MS = 5_000;

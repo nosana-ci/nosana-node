@@ -3,7 +3,10 @@ import { OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import type { CloudVolumeMounter, VolumeMount } from './ports.js';
-import type { RcloneNodeErrorReporter } from './rclone/rcloneConfig.js';
+import {
+  CONTAINER_VOLUMES_ROOT,
+  type RcloneNodeErrorReporter,
+} from './rclone/rcloneConfig.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   getCloudVolumeSpec,
@@ -69,6 +72,30 @@ export class JobVolumes {
       mounts.push(await this.resolveMount(jobId, volume, controller, definition));
     }
     return mounts;
+  }
+
+  /**
+   * Returns the always-on `ro,rslave` staging mount (`/mnt/nosana/volumes`)
+   * so cloud volumes mounted later via the Job API propagate live into running
+   * containers. Returns `undefined` when no staging-capable cloud driver is
+   * configured or an explicit op volume already targets the staging root.
+   */
+  public async resolveStagingMount(
+    existingMounts: readonly VolumeMount[] = [],
+  ): Promise<VolumeMount | undefined> {
+    if (!this.rcloneMounts?.ensureStagingRoot) return undefined;
+    const targetTaken = existingMounts.some(
+      (mount) => mount.dest.replace(/\/+$/, '') === CONTAINER_VOLUMES_ROOT,
+    );
+    if (targetTaken) return undefined;
+    const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot();
+    return {
+      type: 'bind',
+      name: hostStagingRoot,
+      dest: CONTAINER_VOLUMES_ROOT,
+      readonly: true,
+      propagation: 'rslave',
+    };
   }
 
   /** Re-adopts already-running S3 sidecars when a restarted sidecar resumes a container. */

@@ -1048,6 +1048,75 @@ describe('ContainerProvider', () => {
       });
     });
 
+    describe('default staging volume mount', () => {
+      it('mounts /mnt/nosana/volumes ro,rslave when rcloneMounts supports staging and skips it for SEV-SNP', async () => {
+        vi.mocked(isOpExposed).mockReturnValue(false);
+        vi.mocked(getExposePorts).mockReturnValue([]);
+        const rcloneMounts = {
+          ensureStagingRoot: vi.fn(async () => '/host/jobs/flow-123/volumes'),
+          ensureMount: vi.fn(async () => '/host/jobs/flow-123/volumes/workspace'),
+          unmountAll: vi.fn(async () => ({ errors: [] })),
+        };
+        const stagingProvider = new ContainerProvider(
+          mockContainerOrchestration,
+          mockFlows,
+          mockResources,
+          seedSshSidecar,
+          {
+            frp: {
+              serverAddr: TEST_SERVER_ADDRESS,
+              serverPort: TEST_SERVER_PORT,
+              containerImage: TEST_FRPC_IMAGE,
+            },
+            rcloneMounts,
+          },
+        );
+
+        await stagingProvider.taskManagerContainerRunOperation(
+          baseFlow,
+          baseOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        const workloadCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          ([image]: [string]) => image === TEST_OP_CONTAINER_IMAGE,
+        );
+        expect(workloadCall?.[1]?.volumes).toContainEqual({
+          type: 'bind',
+          name: '/host/jobs/flow-123/volumes',
+          dest: '/mnt/nosana/volumes',
+          readonly: true,
+          propagation: 'rslave',
+        });
+
+        mockContainerOrchestration.runFlowContainer.mockClear();
+        mockContainerOrchestration.teeRuntime = 'SEV-SNP';
+        const teeOp = {
+          ...baseOp,
+          args: { ...baseOp.args, trusted_execution_env: true },
+        } as Operation<'container/run'>;
+        const teeFlow = {
+          ...baseFlow,
+          jobDefinition: { ...baseFlow.jobDefinition, ops: [teeOp] },
+        } as Flow;
+
+        await stagingProvider.taskManagerContainerRunOperation(
+          teeFlow,
+          teeOp,
+          new AbortController(),
+          new EventEmitter(),
+        );
+
+        const teeCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
+          ([image]: [string]) => image === TEST_OP_CONTAINER_IMAGE,
+        );
+        expect(teeCall?.[1]?.volumes).not.toContainEqual(
+          expect.objectContaining({ dest: '/mnt/nosana/volumes' }),
+        );
+      });
+    });
+
     describe('taskManagerContainerStopRunOperation', () => {
       it('stops containers and network without deleting private Docker images', async () => {
         const privateOp = {

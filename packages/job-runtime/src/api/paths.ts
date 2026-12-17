@@ -35,6 +35,10 @@ export const JOB_RUNTIME_PATHS = {
   sshAuthorize: '/ssh/authorize',
   /** GET the job's SSH keys / DELETE one (body: sshPublicKey). */
   sshKeys: '/ssh/keys',
+  /** GET — list mounted volumes / POST — dynamically mount a volume. */
+  volumes: '/volumes',
+  /** DELETE — flush and unmount a mounted volume by name. */
+  volume: '/volumes/:name',
 } as const;
 
 /** WS message paths (the `{path, header, body}` subscribe protocol). */

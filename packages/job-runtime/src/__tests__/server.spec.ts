@@ -22,6 +22,12 @@ describe('JobRuntimeServer', () => {
     list: vi.fn(async () => [{ sshPublicKey: 'key' }]),
     revoke: vi.fn(),
   };
+  const volumes = {
+    volumesRoot: '/mnt/nosana/volumes',
+    mount: vi.fn(),
+    list: vi.fn(async () => []),
+    unmount: vi.fn(async (name: string) => ({ name, flushed: true })),
+  };
 
   beforeEach(async () => {
     task = {
@@ -49,6 +55,7 @@ describe('JobRuntimeServer', () => {
       },
       events: new EventEmitter(),
       ssh,
+      volumes,
       stateStream,
       updateJobDefinition,
     } as unknown as JobRuntimeDeps;
@@ -82,6 +89,14 @@ describe('JobRuntimeServer', () => {
       expect(await keys.json()).toMatchObject({
         job: JOB,
         keys: [{ sshPublicKey: 'key' }],
+      });
+
+      const vols = await get(`${base}/volumes`);
+      expect(vols.status).toBe(200);
+      expect(await vols.json()).toMatchObject({
+        job: JOB,
+        volumesRoot: '/mnt/nosana/volumes',
+        volumes: [],
       });
     }
   });

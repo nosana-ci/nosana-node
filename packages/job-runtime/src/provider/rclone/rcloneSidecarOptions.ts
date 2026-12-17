@@ -6,8 +6,11 @@ import {
   RCLONE_MOUNT_ID_LABEL,
   RCLONE_MOUNT_SERVICE,
   RCLONE_VOLUME_NAME_LABEL,
+  RCLONE_VOLUME_READONLY_LABEL,
+  RCLONE_VOLUME_SOURCE_LABEL,
   type RcloneMountConfig,
   type RcloneRcAuth,
+  type VolumeMountSource,
 } from './rcloneConfig.js';
 import {
   buildRcloneEnv,
@@ -16,7 +19,6 @@ import {
 } from './rcloneVolumeSpec.js';
 
 export const CONTAINER_MOUNT_ROOT = '/mnt/rclone';
-export const CONTAINER_MOUNT_DATA = '/mnt/rclone/data';
 export const CONTAINER_CACHE_DIR = '/cache';
 export const CONTAINER_RC_DIR = '/rc';
 export const RC_SOCKET_NAME = 'rclone.sock';
@@ -33,6 +35,7 @@ export type RcloneSidecarPaths = {
   hostRcDir: string;
   rcAuth?: RcloneRcAuth;
   containerRuntime?: string;
+  source?: VolumeMountSource;
 };
 
 /** Builds Docker/Podman creation options for a hardened node-controlled rclone FUSE sidecar. */
@@ -41,6 +44,7 @@ export function buildRcloneSidecarOptions(
   config: RcloneMountConfig,
   paths: RcloneSidecarPaths,
 ): ContainerCreateOptions {
+  const mountTarget = path.posix.join(CONTAINER_MOUNT_ROOT, spec.volumeName);
   return {
     name: paths.containerName,
     Image: config.image,
@@ -49,7 +53,7 @@ export function buildRcloneSidecarOptions(
     Cmd: buildRcloneMountCmd(
       spec,
       {
-        mountTarget: CONTAINER_MOUNT_DATA,
+        mountTarget,
         cacheDir: CONTAINER_CACHE_DIR,
         cacheMaxSize: config.cacheMaxSize,
         minFreeSpace: config.minFreeSpace,
@@ -63,6 +67,8 @@ export function buildRcloneSidecarOptions(
       [SERVICE_LABEL]: RCLONE_MOUNT_SERVICE,
       [RCLONE_VOLUME_NAME_LABEL]: spec.volumeName,
       [RCLONE_MOUNT_ID_LABEL]: paths.mountId,
+      [RCLONE_VOLUME_SOURCE_LABEL]: paths.source ?? 'job-definition',
+      [RCLONE_VOLUME_READONLY_LABEL]: String(spec.readonly === true),
     },
     ...(config.allowPrivateEndpoints
       ? { NetworkingConfig: { EndpointsConfig: { NOSANA_GATEWAY: {} } } }

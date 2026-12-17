@@ -10,6 +10,11 @@ import type {
   NosanaAuthorization,
 } from '@nosana/kit';
 
+import type {
+  MountedVolumeView,
+  UnmountVolumeResult,
+} from '../provider/rclone/rcloneConfig.js';
+
 /**
  * The job-facing API surface, extracted behind ports so the same routes,
  * middlewares and WebSocket protocol can be served by any composition host.
@@ -94,6 +99,40 @@ export interface SshKeyGrantView {
   expiresAt?: string;
 }
 
+export type { MountedVolumeView, UnmountVolumeResult };
+
+/** Request payload for dynamically mounting a volume via `POST /volumes`. */
+export type MountVolumeRequest = {
+  name: string;
+  type: 's3';
+  bucket?: string;
+  url?: string;
+  IAM: {
+    REGION: string;
+    ACCESS_KEY_ID: string;
+    SECRET_ACCESS_KEY: string;
+  };
+  readonly?: boolean;
+};
+
+/** Outcome of `POST /volumes`: includes `alreadyMounted` for idempotent retries. */
+export type MountVolumeResult = {
+  volume: MountedVolumeView;
+  alreadyMounted: boolean;
+};
+
+/**
+ * Dynamic volume management behind `/volumes` and `/volumes/:name`.
+ * Errors carrying a numeric `status` (e.g. 400 invalid spec, 404 not mounted,
+ * 409 conflict) are answered with that status; any other error is a 502.
+ */
+export interface JobVolumesPort {
+  readonly volumesRoot: string;
+  mount(request: unknown): Promise<MountVolumeResult>;
+  list(): Promise<MountedVolumeView[]>;
+  unmount(name: string): Promise<UnmountVolumeResult>;
+}
+
 /**
  * Key management for a job's SSH sidecars (the host's Provider). Errors
  * carrying a numeric `status` (e.g. 404 inactive job, 503 SSH not enabled)
@@ -143,6 +182,8 @@ export interface JobRuntimeDeps {
   serviceStatus?: (jobId: string) => string;
   /** SSH key management behind `/ssh/*`. Absent → 503. */
   ssh?: SshAccessPort;
+  /** Dynamic cloud volume management behind `/volumes*`. Absent → 503. */
+  volumes?: JobVolumesPort;
   /** Web terminal behind WS `/terminal`. Absent → refused. */
   terminal?: JobTerminalPort;
   /** The cluster a terminal grant must name ('mainnet' | 'devnet'). Absent →

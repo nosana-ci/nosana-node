@@ -38,6 +38,11 @@ import {
   getSshKeysRoute,
   deleteSshKeyRoute,
 } from './routes/ssh.js';
+import {
+  getVolumesRoute,
+  postVolumeMountRoute,
+  deleteVolumeMountRoute,
+} from './routes/volumes.js';
 
 export const ALL_JOB_RUNTIME_GROUPS: JobRuntimeGroup[] = ['engine', 'runtime'];
 
@@ -67,6 +72,9 @@ function registerRuntimeRoutes(router: Router) {
   router.post(JOB_RUNTIME_PATHS.sshAuthorize, postSshAuthorizeRoute);
   router.get(JOB_RUNTIME_PATHS.sshKeys, getSshKeysRoute);
   router.delete(JOB_RUNTIME_PATHS.sshKeys, deleteSshKeyRoute);
+  router.get(JOB_RUNTIME_PATHS.volumes, getVolumesRoute);
+  router.post(JOB_RUNTIME_PATHS.volumes, postVolumeMountRoute);
+  router.delete(JOB_RUNTIME_PATHS.volume, deleteVolumeMountRoute);
 }
 
 /**

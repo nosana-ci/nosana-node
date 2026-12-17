@@ -25,7 +25,56 @@ export const DEFAULT_VFS_CACHE_POLL_INTERVAL = '30s';
 export const RCLONE_MOUNT_SERVICE = 'rclone-mount';
 export const RCLONE_VOLUME_NAME_LABEL = 'nosana.rclone.volume';
 export const RCLONE_MOUNT_ID_LABEL = 'nosana.rclone.mount-id';
+export const RCLONE_VOLUME_SOURCE_LABEL = 'nosana.rclone.source';
+export const RCLONE_VOLUME_READONLY_LABEL = 'nosana.rclone.readonly';
 export const RC_AUTH_FILE_NAME = 'rc-auth.json';
+
+/** Always-mounted `ro,rslave` directory inside every job container where hot volumes appear. */
+export const CONTAINER_VOLUMES_ROOT = '/mnt/nosana/volumes';
+/** Host subdirectory under `hostDir` bound into job containers at `CONTAINER_VOLUMES_ROOT`. */
+export const STAGING_VOLUMES_DIR = 'volumes';
+
+export type VolumeMountSource = 'job-definition' | 'api';
+
+/** Public view of an active mounted cloud volume (never contains credentials). */
+export type MountedVolumeView = {
+  name: string;
+  type: 's3';
+  path: string;
+  readonly: boolean;
+  source: VolumeMountSource;
+  mountedAt?: string;
+};
+
+/** Outcome of unmounting a single volume via `unmountVolume`. */
+export type UnmountVolumeResult = {
+  name: string;
+  flushed: boolean;
+  flushError?: string;
+};
+
+/** Outcome of mounting a single volume via `mountVolume`. */
+export type MountVolumeOutcome = {
+  volume: MountedVolumeView;
+  hostDataDir: string;
+  alreadyMounted: boolean;
+};
+
+/** Raised when mounting a volume name already active with a different configuration. */
+export class RcloneVolumeConflictError extends Error {
+  constructor(volumeName: string) {
+    super(`Volume "${volumeName}" is already mounted with a different configuration`);
+    this.name = 'RcloneVolumeConflictError';
+  }
+}
+
+/** Raised when unmounting a volume name that is not currently mounted. */
+export class RcloneVolumeNotFoundError extends Error {
+  constructor(volumeName: string) {
+    super(`Volume "${volumeName}" is not mounted`);
+    this.name = 'RcloneVolumeNotFoundError';
+  }
+}
 
 export type RcloneMountConfig = {
   image: string;

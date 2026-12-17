@@ -1,40 +1,50 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
-import { describeError, OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import { safeRemoveMountTree } from '../../host/safeRemoveMountTree.js';
-import { abortable, abortError, sleep } from '../../utils/abort.js';
+import { abortable, abortError } from '../../utils/abort.js';
 import {
-  parseRcloneSizeBytes,
+  RcloneVolumeConflictError,
+  RcloneVolumeNotFoundError,
+  STAGING_VOLUMES_DIR,
+  type MountedVolumeView,
+  type MountVolumeOutcome,
   type RcloneMountConfig,
   type RcloneMountReporter,
   type RcloneNodeErrorReporter,
   type RcloneSpaceReclaimer,
   type RcloneUnmountReport,
+  type UnmountVolumeResult,
+  type VolumeMountSource,
 } from './rcloneConfig.js';
-import { classifyRcloneError, sanitizeRcloneText } from './rcloneErrors.js';
+export { RcloneVolumeConflictError, RcloneVolumeNotFoundError, type MountVolumeOutcome };
 import type { VerifyMountPropagationFn } from './rcloneMountProbe.js';
+import { removeSidecarResources } from './rcloneSidecar.js';
+import {
+  resolveOrStartSidecar,
+  wrapMountError,
+  type SidecarLaunchContext,
+} from './rcloneSidecarLauncher.js';
 import {
   buildSidecarLayout,
-  createRcAuth,
+  toMountedVolumeView,
+  type ActiveRcloneMount,
+} from './rcloneSidecarLayout.js';
+import {
   discoverUntrackedSidecars,
   isSidecarHealthy,
-  launchAndVerifySidecar,
-  removeSidecarResources,
   sweepOrphanedSidecars,
   tryAdoptRunningSidecar,
-  type ActiveRcloneMount,
-} from './rcloneSidecar.js';
+} from './rcloneSidecarRecovery.js';
 import { RcloneSpaceWatcher } from './rcloneSpaceWatcher.js';
-import { collectTeardownErrors, teardownRcloneMount } from './rcloneTeardown.js';
 import {
-  buildCloudVolumeNodeError,
-  formatUserMountError,
-  formatUserMountRetryReason,
-} from './rcloneUserErrors.js';
-import { rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
+  collectTeardownErrors,
+  teardownRcloneMount,
+  type TeardownMountContext,
+} from './rcloneTeardown.js';
+import { isValidVolumeName, rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
 
-const READY_TIMEOUT_MS = 30_000;
 const MOUNT_RETRY_ATTEMPTS = 3;
 const MOUNT_RETRY_BASE_DELAY_MS = 1_000;
 const FLUSH_STALL_TIMEOUT_MS = 60_000;
@@ -60,19 +70,26 @@ export type RcloneMountManagerOptions = {
 
 /**
  * Manages hardened node-controlled `rclone/rclone` sidecar containers for
- * cloud-backed job volumes. Each sidecar mounts its remote with `rshared`
- * propagation and hands back the host mount path for `JobVolumes` to bind into
- * unprivileged job containers via `rslave`.
+ * cloud-backed job volumes. Every sidecar mounts its remote into
+ * `<hostDir>/volumes/<volumeName>` with `rshared` propagation, which propagates
+ * live into every job container's default `/mnt/nosana/volumes` (`ro,rslave`)
+ * staging mount as well as any explicit per-op bind mount.
  */
 export class RcloneMountManager {
   private readonly active = new Map<string, ActiveRcloneMount>();
-  private readonly pending = new Map<string, Promise<ActiveRcloneMount>>();
+  private readonly pending = new Map<
+    string,
+    { mountId: string; promise: Promise<ActiveRcloneMount> }
+  >();
+  private readonly unmounting = new Map<string, Promise<UnmountVolumeResult>>();
+  private readonly recordedSecrets = new Set<string>();
   private readonly managerAbort = new AbortController();
   private readonly spaceWatcher?: RcloneSpaceWatcher;
   private readonly mountRetryAttempts: number;
   private readonly mountRetryBaseDelayMs: number;
   private readonly flushStallTimeoutMs: number;
   private readonly flushMaxWaitMs: number;
+  private hostStagingRoot?: Promise<string>;
   private closed = false;
 
   constructor(
@@ -98,43 +115,111 @@ export class RcloneMountManager {
     }
   }
 
+  /** Ensures `<hostDir>/volumes` exists and returns its resolved host path for `ro,rslave` staging. */
+  public ensureStagingRoot(): Promise<string> {
+    return (this.hostStagingRoot ??= this.prepareStagingRoot().catch((error) => {
+      this.hostStagingRoot = undefined;
+      throw error;
+    }));
+  }
+
   /** Ensures a live, verified rclone mount exists for `spec` and returns its host path. */
   public async ensureMount(
     spec: S3RcloneSpec,
     controller?: AbortController,
   ): Promise<string> {
+    const outcome = await this.mountVolume(spec, { controller, source: 'job-definition' });
+    return outcome.hostDataDir;
+  }
+
+  /**
+   * Unified mount path used by both preloaded job-definition volumes and live
+   * Job API volume requests. Reuses an identical healthy mount idempotently and
+   * rejects conflicting specs under the same `volumeName`.
+   */
+  public async mountVolume(
+    spec: S3RcloneSpec,
+    options: { controller?: AbortController; source?: VolumeMountSource } = {},
+  ): Promise<MountVolumeOutcome> {
+    const { controller, source = 'job-definition' } = options;
     if (controller?.signal.aborted) throw abortError(controller.signal);
     if (this.closed) throw new Error('rclone mount manager is shutting down');
+    if (!isValidVolumeName(spec.volumeName)) {
+      throw new Error(`Invalid volume name "${spec.volumeName}"`);
+    }
+
+    this.recordedSecrets.add(spec.accessKeyId);
+    this.recordedSecrets.add(spec.secretAccessKey);
 
     const mountId = rcloneMountId(spec);
+    const pendingUnmount = this.unmounting.get(spec.volumeName);
+    if (pendingUnmount) await pendingUnmount.catch(() => undefined);
+
+    const reused = await this.checkExistingMount(spec.volumeName, mountId);
+    if (reused) {
+      return {
+        volume: toMountedVolumeView(reused),
+        hostDataDir: reused.hostDataDir,
+        alreadyMounted: true,
+      };
+    }
+
     try {
-      const promise = this.ensureSidecar(mountId, spec);
+      const promise = this.ensureSidecar(mountId, spec, source);
       const activeMount = controller
         ? await abortable(promise, controller.signal)
         : await promise;
-      return activeMount.hostDataDir;
+      return {
+        volume: toMountedVolumeView(activeMount),
+        hostDataDir: activeMount.hostDataDir,
+        alreadyMounted: false,
+      };
     } catch (error) {
       if (controller?.signal.aborted) throw abortError(controller.signal);
-      throw this.wrapMountError(spec, error);
+      if (error instanceof RcloneVolumeConflictError) throw error;
+      throw wrapMountError(this.options, spec, error);
     }
+  }
+
+  /** Flushes VFS writes and unmounts a single active volume by logical `volumeName`. */
+  public async unmountVolume(volumeName: string): Promise<UnmountVolumeResult> {
+    if (this.closed) throw new Error('rclone mount manager is shutting down');
+    const inFlightUnmount = this.unmounting.get(volumeName);
+    if (inFlightUnmount) return inFlightUnmount;
+
+    const promise = this.performSingleUnmount(volumeName).finally(() => {
+      this.unmounting.delete(volumeName);
+    });
+    this.unmounting.set(volumeName, promise);
+    return promise;
+  }
+
+  /** Lists all active mounted volumes (including any running sidecars surviving a restart). */
+  public async listMounts(): Promise<MountedVolumeView[]> {
+    const recovered = await this.discoverUntracked();
+    return [...this.active.values(), ...recovered]
+      .map(toMountedVolumeView)
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** Re-adopts already-running sidecars for resumed operations so space watching and redaction stay active. */
   public async adoptMounts(specs: readonly S3RcloneSpec[]): Promise<void> {
     if (this.closed) return;
     for (const spec of specs) {
-      const mountId = rcloneMountId(spec);
-      if (this.active.has(mountId) || this.pending.has(mountId)) continue;
-      const layout = buildSidecarLayout(
-        this.options.jobId,
-        this.options.hostDir,
-        mountId,
-        spec.volumeName,
-        [spec.accessKeyId, spec.secretAccessKey],
-      );
+      if (this.active.has(spec.volumeName) || this.pending.has(spec.volumeName)) continue;
+      this.recordedSecrets.add(spec.accessKeyId);
+      this.recordedSecrets.add(spec.secretAccessKey);
+      const layout = buildSidecarLayout({
+        jobId: this.options.jobId,
+        hostDir: this.options.hostDir,
+        mountId: rcloneMountId(spec),
+        volumeName: spec.volumeName,
+        secrets: [spec.accessKeyId, spec.secretAccessKey],
+        readonly: spec.readonly,
+      });
       const adopted = await tryAdoptRunningSidecar(this.orchestration, layout);
       if (adopted) {
-        this.active.set(mountId, adopted);
+        this.active.set(spec.volumeName, adopted);
         this.spaceWatcher?.start();
       }
     }
@@ -151,23 +236,128 @@ export class RcloneMountManager {
     this.spaceWatcher?.stop();
 
     if (this.pending.size > 0) {
-      await Promise.allSettled([...this.pending.values()]);
+      await Promise.allSettled([...this.pending.values()].map((entry) => entry.promise));
     }
+    if (this.unmounting.size > 0) await Promise.allSettled([...this.unmounting.values()]);
 
     const mounts = [...this.active.values()];
     this.active.clear();
 
-    const knownSecrets = this.options.getJobSecrets?.() ?? [];
-    const trackedIds = new Set(mounts.map((mount) => mount.mountId));
-    const recovered = await discoverUntrackedSidecars(
-      this.orchestration,
-      this.options.jobId,
-      this.options.hostDir,
-      trackedIds,
-      knownSecrets,
-    );
+    const knownSecrets = this.collectAllSecrets();
+    const trackedNames = new Set(mounts.map((mount) => mount.volumeName));
+    const recovered = await this.discoverUntracked(trackedNames, knownSecrets);
 
-    const teardownCtx = {
+    const teardownCtx = this.teardownContext();
+    const settled = await Promise.allSettled(
+      [...mounts, ...recovered].map((mount) => teardownRcloneMount(mount, teardownCtx)),
+    );
+    const errors = collectTeardownErrors(settled, knownSecrets, this.options.reportNodeError);
+
+    await sweepOrphanedSidecars(this.orchestration, this.options.jobId);
+    await safeRemoveMountTree(path.join(this.options.hostDir, STAGING_VOLUMES_DIR), {
+      allowLazyUnmount: true,
+    });
+    await safeRemoveMountTree(path.join(this.options.hostDir, 'rclone'), {
+      allowLazyUnmount: true,
+    });
+    return { errors };
+  }
+
+  private async prepareStagingRoot(): Promise<string> {
+    const localRoot = path.join(this.options.hostDir, STAGING_VOLUMES_DIR);
+    await fs.mkdir(localRoot, { recursive: true });
+    return this.orchestration.resolveHostPath(localRoot);
+  }
+
+  private async checkExistingMount(
+    volumeName: string,
+    mountId: string,
+  ): Promise<ActiveRcloneMount | undefined> {
+    const existing = this.active.get(volumeName);
+    if (!existing) return undefined;
+    if (!(await isSidecarHealthy(this.orchestration, existing))) {
+      this.active.delete(volumeName);
+      this.options.report?.('info', `Cloud volume "${volumeName}" disconnected; reconnecting`);
+      await removeSidecarResources(this.orchestration, existing);
+      return undefined;
+    }
+    if (existing.mountId !== mountId) {
+      throw new RcloneVolumeConflictError(volumeName);
+    }
+    return existing;
+  }
+
+  private async performSingleUnmount(volumeName: string): Promise<UnmountVolumeResult> {
+    const inFlightMount = this.pending.get(volumeName);
+    if (inFlightMount) await inFlightMount.promise.catch(() => undefined);
+
+    let mount = this.active.get(volumeName);
+    if (!mount) {
+      const recovered = await this.discoverUntracked();
+      mount = recovered.find((candidate) => candidate.volumeName === volumeName);
+    }
+    if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
+
+    this.active.delete(volumeName);
+    if (this.active.size === 0) this.spaceWatcher?.stop();
+
+    const flushError = await teardownRcloneMount(mount, this.teardownContext());
+    return {
+      name: volumeName,
+      flushed: !flushError,
+      ...(flushError ? { flushError } : {}),
+    };
+  }
+
+  private ensureSidecar(
+    mountId: string,
+    spec: S3RcloneSpec,
+    source: VolumeMountSource,
+  ): Promise<ActiveRcloneMount> {
+    const inFlight = this.pending.get(spec.volumeName);
+    if (inFlight) {
+      if (inFlight.mountId !== mountId) {
+        return Promise.reject(new RcloneVolumeConflictError(spec.volumeName));
+      }
+      return inFlight.promise;
+    }
+
+    const promise = resolveOrStartSidecar(this.launchContext(), {
+      mountId,
+      spec,
+      source,
+      trackedNames: new Set(this.active.keys()),
+      knownSecrets: this.collectAllSecrets(),
+    })
+      .then((mount) => {
+        if (this.closed) {
+          void removeSidecarResources(this.orchestration, mount);
+          throw new Error('rclone mount manager is shutting down');
+        }
+        this.active.set(spec.volumeName, mount);
+        this.spaceWatcher?.start();
+        return mount;
+      })
+      .finally(() => {
+        this.pending.delete(spec.volumeName);
+      });
+    this.pending.set(spec.volumeName, { mountId, promise });
+    return promise;
+  }
+
+  private launchContext(): SidecarLaunchContext {
+    return {
+      ...this.options,
+      orchestration: this.orchestration,
+      pullImage: this.pullImage,
+      managerAbort: this.managerAbort,
+      mountRetryAttempts: this.mountRetryAttempts,
+      mountRetryBaseDelayMs: this.mountRetryBaseDelayMs,
+    };
+  }
+
+  private teardownContext(): TeardownMountContext {
+    return {
       orchestration: this.orchestration,
       config: this.options.config,
       stallTimeoutMs: this.flushStallTimeoutMs,
@@ -176,190 +366,26 @@ export class RcloneMountManager {
       report: this.options.report,
       reportNodeError: this.options.reportNodeError,
     };
-    const settled = await Promise.allSettled(
-      [...mounts, ...recovered].map((mount) => teardownRcloneMount(mount, teardownCtx)),
-    );
-    const errors = collectTeardownErrors(settled, knownSecrets, this.options.reportNodeError);
-
-    await sweepOrphanedSidecars(this.orchestration, this.options.jobId);
-    await safeRemoveMountTree(path.join(this.options.hostDir, 'rclone'), {
-      allowLazyUnmount: true,
-    });
-    return { errors };
   }
 
-  private ensureSidecar(mountId: string, spec: S3RcloneSpec): Promise<ActiveRcloneMount> {
-    const inFlight = this.pending.get(mountId);
-    if (inFlight) return inFlight;
-
-    const promise = this.resolveOrStartSidecar(mountId, spec)
-      .then((mount) => {
-        if (this.closed) {
-          void removeSidecarResources(this.orchestration, mount);
-          throw new Error('rclone mount manager is shutting down');
-        }
-        this.active.set(mountId, mount);
-        this.spaceWatcher?.start();
-        return mount;
-      })
-      .finally(() => {
-        this.pending.delete(mountId);
-      });
-    this.pending.set(mountId, promise);
-    return promise;
-  }
-
-  private async resolveOrStartSidecar(
-    mountId: string,
-    spec: S3RcloneSpec,
-  ): Promise<ActiveRcloneMount> {
-    const existing = this.active.get(mountId);
-    if (existing) {
-      if (await isSidecarHealthy(this.orchestration, existing)) return existing;
-      this.active.delete(mountId);
-      this.options.report?.('info', `Cloud volume "${spec.volumeName}" disconnected; reconnecting`);
-      await removeSidecarResources(this.orchestration, existing);
-    }
-
-    const layout = buildSidecarLayout(
+  private discoverUntracked(
+    trackedNames: ReadonlySet<string> = new Set(this.active.keys()),
+    knownSecrets: readonly string[] = this.collectAllSecrets(),
+  ): Promise<ActiveRcloneMount[]> {
+    return discoverUntrackedSidecars(
+      this.orchestration,
       this.options.jobId,
       this.options.hostDir,
-      mountId,
-      spec.volumeName,
-      [spec.accessKeyId, spec.secretAccessKey],
+      trackedNames,
+      knownSecrets,
     );
-    const adopted = await tryAdoptRunningSidecar(this.orchestration, layout);
-    if (adopted) {
-      this.options.report?.('info', `Reconnected to cloud volume "${spec.volumeName}"`);
-      return adopted;
+  }
+
+  private collectAllSecrets(): string[] {
+    const combined = new Set<string>(this.recordedSecrets);
+    for (const secret of this.options.getJobSecrets?.() ?? []) {
+      combined.add(secret);
     }
-
-    this.options.report?.('process', `Mounting cloud volume "${spec.volumeName}"`);
-    const mount = await this.startSidecarWithRetries(mountId, spec);
-    this.options.report?.('success', `Mounted cloud volume "${spec.volumeName}"`);
-    return mount;
-  }
-
-  private async startSidecarWithRetries(
-    mountId: string,
-    spec: S3RcloneSpec,
-  ): Promise<ActiveRcloneMount> {
-    const secrets = [spec.accessKeyId, spec.secretAccessKey];
-    let lastError: unknown;
-
-    for (let attempt = 1; attempt <= this.mountRetryAttempts; attempt++) {
-      try {
-        return await this.startSidecarAttempt(mountId, spec);
-      } catch (error) {
-        lastError = error;
-        if (this.managerAbort.signal.aborted) throw error;
-
-        const kind = classifyRcloneError(error);
-        if (kind === 'permanent' || attempt >= this.mountRetryAttempts) {
-          throw error;
-        }
-        await this.prepareRetry({
-          volumeName: spec.volumeName,
-          kind,
-          attempt,
-          error,
-          secrets,
-        });
-      }
-    }
-
-    throw lastError;
-  }
-
-  private async prepareRetry(context: {
-    volumeName: string;
-    kind: 'out_of_space' | 'transient';
-    attempt: number;
-    error: unknown;
-    secrets: readonly string[];
-  }): Promise<void> {
-    const { volumeName, kind, attempt, error, secrets } = context;
-    const rawReason = sanitizeRcloneText(describeError(error), secrets);
-    void this.options.reportNodeError?.(
-      buildCloudVolumeNodeError({
-        errorType: 'cloudVolumeMount',
-        errorName: 'CloudVolumeMountRetry',
-        message: `Mount attempt ${attempt}/${this.mountRetryAttempts} failed for cloud volume "${volumeName}"`,
-        error,
-        secrets,
-      }),
-    );
-    const userReason = formatUserMountRetryReason(rawReason);
-    this.options.report?.(
-      'info',
-      `Mount attempt ${attempt}/${this.mountRetryAttempts} for cloud volume "${volumeName}" failed (${userReason}); retrying`,
-    );
-    if (kind === 'out_of_space' && this.options.reclaimSpace) {
-      await this.options.reclaimSpace({ forceEvictOne: true }).catch(() => undefined);
-    }
-    const delayMs = this.mountRetryBaseDelayMs * 2 ** (attempt - 1);
-    if (delayMs > 0) await sleep(delayMs, this.managerAbort.signal);
-  }
-
-  private async startSidecarAttempt(
-    mountId: string,
-    spec: S3RcloneSpec,
-  ): Promise<ActiveRcloneMount> {
-    if (this.managerAbort.signal.aborted) throw abortError(this.managerAbort.signal);
-
-    await this.reclaimBeforeMount();
-    await this.pullImage(this.options.config.image, { controller: this.managerAbort });
-    if (this.options.config.allowPrivateEndpoints) {
-      await this.orchestration.createNetwork('NOSANA_GATEWAY', this.managerAbort);
-    }
-
-    const rcAuth = createRcAuth();
-    const secrets = [spec.accessKeyId, spec.secretAccessKey, rcAuth.pass];
-    const layout = buildSidecarLayout(
-      this.options.jobId,
-      this.options.hostDir,
-      mountId,
-      spec.volumeName,
-      secrets,
-    );
-    return launchAndVerifySidecar({
-      orchestration: this.orchestration,
-      jobId: this.options.jobId,
-      mountId,
-      spec,
-      config: this.options.config,
-      layout,
-      rcAuth,
-      readyTimeoutMs: READY_TIMEOUT_MS,
-      controller: this.managerAbort,
-      verifyMountPropagation: this.options.verifyMountPropagation,
-    });
-  }
-
-  private async reclaimBeforeMount(): Promise<void> {
-    if (!this.options.reclaimSpace) return;
-    const neededBytes = parseRcloneSizeBytes(this.options.config.cacheMaxSize);
-    await this.options.reclaimSpace({ neededBytes }).catch((error) => {
-      console.warn(
-        `Proactive disk reclamation before rclone mount failed: ${describeError(error)}`,
-      );
-    });
-  }
-
-  private wrapMountError(spec: S3RcloneSpec, error: unknown): unknown {
-    const secrets = [spec.accessKeyId, spec.secretAccessKey];
-    const rawMessage = sanitizeRcloneText(describeError(error), secrets);
-    void this.options.reportNodeError?.(
-      buildCloudVolumeNodeError({
-        errorType: 'cloudVolumeMount',
-        errorName: error instanceof Error ? error.name : 'CloudVolumeMountError',
-        message: `Failed to mount cloud volume "${spec.volumeName}"`,
-        error,
-        secrets,
-      }),
-    );
-    const wrapped = new Error(formatUserMountError(spec.volumeName, rawMessage));
-    this.options.report?.('error', wrapped.message);
-    return OperationError.wrap(wrapped, 'resource-error');
+    return [...combined];
   }
 }

@@ -5,6 +5,7 @@ import type { InlineJob } from '../host/contract.js';
 import type { FlowStore } from '../store/FlowStore.js';
 import { ContainerProvider } from './ContainerProvider.js';
 import { createGpuSampler } from './gpu/gpuSampler.js';
+import { JobVolumeAccessManager } from './JobVolumeAccessManager.js';
 import type { JobResources } from './ports.js';
 import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
@@ -37,11 +38,12 @@ export type CreateRuntimeProviderOptions = {
   seedMinDiskSpaceGb?: number;
 };
 
-/** Wires a job's `SshAccessManager`, `RcloneMountManager`, and `ContainerProvider`. */
+/** Wires a job's `SshAccessManager`, `RcloneMountManager`, `JobVolumeAccessManager`, and `ContainerProvider`. */
 export function createRuntimeProvider(
   options: CreateRuntimeProviderOptions,
 ): {
   sshAccess: SshAccessManager;
+  volumeAccess: JobVolumeAccessManager;
   provider: ContainerProvider;
   closeVolumes: () => Promise<RcloneUnmountReport>;
 } {
@@ -69,6 +71,10 @@ export function createRuntimeProvider(
       getJobSecrets: () => collectJobS3Secrets(store.getJobDefinitions(config.jobAddress)),
     },
   );
+  const volumeAccess = new JobVolumeAccessManager(rcloneMounts, {
+    allowPrivateEndpoints: rcloneConfig.allowPrivateEndpoints === true,
+    reportNodeError: options.reportNodeError,
+  });
   const provider = new ContainerProvider(
     orchestration,
     store,
@@ -85,6 +91,7 @@ export function createRuntimeProvider(
   );
   return {
     sshAccess,
+    volumeAccess,
     provider,
     closeVolumes: () => rcloneMounts.unmountAll(),
   };

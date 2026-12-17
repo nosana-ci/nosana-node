@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 
 import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
@@ -7,8 +8,10 @@ import {
   buildRcloneMountCmd,
   getLocalDeclaredVolumeNames,
   isCloudVolume,
+  isValidVolumeName,
   parseS3VolumeSpec,
   rcloneMountId,
+  rcloneVolumeId,
 } from '../rcloneVolumeSpec.js';
 
 const IAM = {
@@ -185,6 +188,12 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, volumeName: 'alias' }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
+    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, readonly: true }));
+    expect(rcloneVolumeId('workspace')).toMatch(/^[a-f0-9]{12}$/);
+    expect(rcloneVolumeId('workspace')).not.toBe(rcloneVolumeId('datasets'));
+    expect(isValidVolumeName('workspace-1.0_a')).toBe(true);
+    expect(isValidVolumeName('../escape')).toBe(false);
+    expect(isValidVolumeName('bad/name')).toBe(false);
   });
 
   it('builds custom S3 env vars, AI-scale chunk/read tuning, retry flags, JSON logging, and 10s dir-cache TTL', () => {
@@ -231,6 +240,22 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(cmd).toContain('--use-server-modtime');
     expect(cmd).toContain('--vfs-fast-fingerprint');
     expect(cmd).toContain('unix:///rc/rclone.sock');
+    expect(cmd[0]).toContain('fusermount3 -uz');
+    expect(cmd).not.toContain('--read-only');
+    // Verify the generated shell wrapper parses cleanly under POSIX sh.
+    expect(() => execFileSync('sh', ['-n'], { input: cmd[0] })).not.toThrow();
+
+    const roCmd = buildRcloneMountCmd(
+      { ...spec, readonly: true },
+      {
+        mountTarget: '/mnt/rclone/workspace',
+        cacheDir: '/cache',
+        cacheMaxSize: '10G',
+        minFreeSpace: '25G',
+        rcSocketPath: '/rc/rclone.sock',
+      },
+    );
+    expect(roCmd).toContain('--read-only');
   });
 
   it('parses rclone size strings into bytes', () => {

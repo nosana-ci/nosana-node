@@ -190,7 +190,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       : undefined;
   const events = new EventEmitter();
 
-  const { sshAccess, provider, closeVolumes } = createRuntimeProvider({
+  const { sshAccess, volumeAccess, provider, closeVolumes } = createRuntimeProvider({
     orchestration, store, resources, config, inline, reclaimSpace, runtimeLog, reportNodeError: (r) => host.reportError(r),
   });
 
@@ -271,6 +271,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         stateStream: new StateStream(store),
         serviceStatus: () => (serviceReady ? 'ONLINE' : 'OFFLINE'),
         ssh: sshAccess,
+        volumes: volumeAccess,
         terminal: createRuntimeTerminal(orchestration),
         network: config.network,
         teeRuntime: config.teeRuntime,
