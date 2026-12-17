@@ -10,6 +10,7 @@ import {
   probeContainerRslaveSupport,
   StagingRootController,
 } from '../rcloneStagingCapability.js';
+import { opStagingDirKey } from '../rcloneOpTargets.js';
 
 const SAMPLE_MOUNTINFO = [
   '25 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw',
@@ -164,9 +165,10 @@ describe('probeContainerRslaveSupport and StagingRootController', () => {
       checkSupport,
     );
 
-    expect(await controller.ensureRoot()).toBeUndefined();
-    expect(await controller.ensureRoot()).toBe(path.join(dir, 'volumes'));
-    expect(await controller.ensureRoot()).toBe(path.join(dir, 'volumes'));
+    const opDir = path.join(dir, 'volumes', opStagingDirKey('trainer'));
+    expect(await controller.ensureOpRoot('trainer')).toBeUndefined();
+    expect(await controller.ensureOpRoot('trainer')).toBe(opDir);
+    expect(await controller.ensureOpRoot('trainer')).toBe(opDir);
     expect(checkSupport).toHaveBeenCalledTimes(2);
   });
 
@@ -180,9 +182,10 @@ describe('probeContainerRslaveSupport and StagingRootController', () => {
       checkSupport,
     );
 
-    expect(await controller.ensureRoot('SEV-SNP')).toBeUndefined();
+    const opDir = path.join(dir, 'volumes', opStagingDirKey('trainer'));
+    expect(await controller.ensureOpRoot('trainer', 'SEV-SNP')).toBeUndefined();
     expect(checkSupport).not.toHaveBeenCalled();
-    expect(await controller.ensureRoot('SEV-GUEST')).toBe(path.join(dir, 'volumes'));
-    expect(await controller.ensureRoot(undefined)).toBe(path.join(dir, 'volumes'));
+    expect(await controller.ensureOpRoot('trainer', 'SEV-GUEST')).toBe(opDir);
+    expect(await controller.ensureOpRoot('trainer', undefined)).toBe(opDir);
   });
 });

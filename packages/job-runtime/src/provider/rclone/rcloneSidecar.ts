@@ -13,7 +13,10 @@ import {
 } from './rcloneMountProbe.js';
 import { pruneEmptyTargetParents } from './rcloneOpTargets.js';
 import type { ActiveRcloneMount, SidecarLayout } from './rcloneSidecarLayout.js';
-import { buildRcloneSidecarOptions } from './rcloneSidecarOptions.js';
+import {
+  buildRcloneSidecarOptions,
+  type SidecarHostOpRoot,
+} from './rcloneSidecarOptions.js';
 import {
   enrichSidecarTimeoutError,
   isSidecarStopped,
@@ -52,25 +55,28 @@ export async function prepareSidecarFilesystem(
   await fs.writeFile(layout.rcAuthPath, JSON.stringify(rcAuth), { mode: 0o600 });
 }
 
-/** Resolves container-local mount and RC directories into host paths for Docker/Podman bind mounts. */
+/** Resolves container-local mount, per-op staging, and RC directories into host paths. */
 export async function resolveSidecarHostPaths(
   orchestration: ContainerOrchestrationInterface,
   layout: SidecarLayout,
 ): Promise<{
   hostMntRoot: string;
   hostMntData: string;
-  hostVolumesRoot?: string;
+  hostOpRoots: SidecarHostOpRoot[];
   hostRcDir: string;
 }> {
-  const [hostMntRoot, hostMntData, hostRcDir, hostVolumesRoot] = await Promise.all([
+  const [hostMntRoot, hostMntData, hostRcDir, hostOpRoots] = await Promise.all([
     orchestration.resolveHostPath(layout.localMntRoot),
     orchestration.resolveHostPath(layout.localMntData),
     orchestration.resolveHostPath(layout.localRcDir),
-    layout.localVolumesRoot
-      ? orchestration.resolveHostPath(layout.localVolumesRoot)
-      : Promise.resolve(undefined),
+    Promise.all(
+      layout.mount.localOpTargets.map(async ({ opDirKey, localOpRoot }) => ({
+        opDirKey,
+        hostOpRoot: await orchestration.resolveHostPath(localOpRoot),
+      })),
+    ),
   ]);
-  return { hostMntRoot, hostMntData, hostVolumesRoot, hostRcDir };
+  return { hostMntRoot, hostMntData, hostOpRoots, hostRcDir };
 }
 
 /** Removes any stopped container with the same name and ensures the cache volume exists. */
@@ -181,7 +187,7 @@ async function startSidecarContainer(
   const { orchestration, jobId, mountId, spec, config, layout, rcAuth, controller } = params;
   await prepareSidecarFilesystem(layout, rcAuth);
   await prepareSidecarContainerAndVolume(orchestration, layout, controller);
-  const { hostMntRoot, hostMntData, hostVolumesRoot, hostRcDir } = await resolveSidecarHostPaths(
+  const { hostMntRoot, hostMntData, hostOpRoots, hostRcDir } = await resolveSidecarHostPaths(
     orchestration,
     layout,
   );
@@ -192,7 +198,7 @@ async function startSidecarContainer(
       containerName: layout.containerName,
       cacheVolumeName: layout.cacheVolumeName,
       hostMntRoot,
-      hostVolumesRoot,
+      hostOpRoots,
       hostRcDir,
       mountTargetName: layout.mountTargetName,
       rcAuth,

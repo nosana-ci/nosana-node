@@ -15,6 +15,7 @@ import {
 } from './rcloneConfig.js';
 import {
   assertHotVolumeReservation,
+  collectHotVolumeEntries,
   type RcloneOpMountTarget,
 } from './rcloneOpTargets.js';
 import { removeSidecarResources } from './rcloneSidecar.js';
@@ -65,7 +66,7 @@ export class RcloneMountManager {
     string,
     { mountId: string; ops: readonly RcloneOpMountTarget[]; promise: Promise<ActiveRcloneMount> }
   >();
-  private readonly unmounting = new Set<string>();
+  private readonly unmounting = new Map<string, readonly RcloneOpMountTarget[]>();
   private readonly reservedApiOps = new Map<string, readonly RcloneOpMountTarget[]>();
   private readonly keyLock = new KeyedAsyncLock();
   private readonly staging: StagingRootController;
@@ -109,11 +110,9 @@ export class RcloneMountManager {
     return this.staging.getCapability();
   }
 
-  /** Ensures `<hostDir>/volumes[/<opDirKey>]` exists and returns its host path, or `undefined` when unsupported. */
-  public ensureStagingRoot(opId?: string, opTeeRuntime?: string): Promise<string | undefined> {
-    return opId
-      ? this.staging.ensureOpRoot(opId, opTeeRuntime)
-      : this.staging.ensureRoot(opTeeRuntime);
+  /** Ensures `<hostDir>/volumes/<opDirKey>` exists and returns its host path, or `undefined` when unsupported. */
+  public ensureStagingRoot(opId: string, opTeeRuntime?: string): Promise<string | undefined> {
+    return this.staging.ensureOpRoot(opId, opTeeRuntime);
   }
 
   /** Ensures a live, verified job-definition rclone mount exists for `spec` and returns its host path. */
@@ -166,7 +165,7 @@ export class RcloneMountManager {
       await this.adoptRecoveredApiSidecars();
       const mount = this.active.get(key);
       if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
-      this.unmounting.add(key);
+      this.unmounting.set(key, mount.ops);
       this.active.delete(key);
       if (this.active.size === 0) this.spaceWatcher?.stop();
       try {
@@ -296,11 +295,13 @@ export class RcloneMountManager {
       volumeName,
       incomingOps,
       maxHotVolumes: this.maxHotVolumes,
-      existingEntries: [
-        ...[...this.reservedApiOps].map(([k, ops]) => ({ key: k, ops })),
-        ...[...this.active].filter(([, m]) => m.source === 'api').map(([k, m]) => ({ key: k, ops: m.ops })),
-        ...[...this.pending].filter(([k]) => isApiTrackingKey(k)).map(([k, e]) => ({ key: k, ops: e.ops })),
-      ],
+      existingEntries: collectHotVolumeEntries({
+        reserved: this.reservedApiOps,
+        unmounting: this.unmounting,
+        active: this.active,
+        pending: this.pending,
+        isApiKey: isApiTrackingKey,
+      }),
     });
     this.reservedApiOps.set(key, incomingOps);
   }
@@ -379,7 +380,7 @@ export class RcloneMountManager {
   }
 
   private allTrackedKeys(): Set<string> {
-    return new Set([...this.active.keys(), ...this.pending.keys(), ...this.unmounting]);
+    return new Set([...this.active.keys(), ...this.pending.keys(), ...this.unmounting.keys()]);
   }
 
   private recordSecrets(secrets: readonly string[]): void {

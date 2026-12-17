@@ -7,6 +7,7 @@ import {
   CONTAINER_VOLUMES_ROOT,
   type RcloneNodeErrorReporter,
 } from './rclone/rcloneConfig.js';
+import { isStagingPathConflict } from './rclone/rcloneOpTargets.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   getCloudVolumeSpec,
@@ -86,7 +87,7 @@ export class JobVolumes {
     existingMounts: readonly VolumeMount[] = [],
     options: { opId?: string; teeRuntime?: string } = {},
   ): Promise<VolumeMount | undefined> {
-    if (!this.rcloneMounts?.ensureStagingRoot) return undefined;
+    if (!this.rcloneMounts?.ensureStagingRoot || !options.opId) return undefined;
     const conflicting = existingMounts.find((mount) => isStagingPathConflict(mount.dest));
     if (conflicting) {
       console.warn(
@@ -184,12 +185,4 @@ export class JobVolumes {
     }
     return volumeName;
   }
-}
-
-function isStagingPathConflict(dest: string): boolean {
-  const normalized = dest.replace(/\/+$/, '');
-  return (
-    normalized === CONTAINER_VOLUMES_ROOT ||
-    normalized.startsWith(`${CONTAINER_VOLUMES_ROOT}/`)
-  );
 }

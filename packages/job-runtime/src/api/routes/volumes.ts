@@ -1,7 +1,12 @@
 import type { Response } from 'express';
 import type { JobDefinition } from '@nosana/kit';
 
-import type { JobRuntimeRequest, JobVolumesPort } from '../types.js';
+import { isStagingPathConflict } from '../../provider/rclone/rcloneOpTargets.js';
+import type {
+  JobRuntimeRequest,
+  JobVolumesPort,
+  MountVolumeOpContext,
+} from '../types.js';
 
 class VolumeRouteError extends Error {
   constructor(
@@ -19,15 +24,22 @@ function errorStatus(error: unknown): number | undefined {
     : undefined;
 }
 
-function collectContainerOpIds(definition?: JobDefinition): Set<string> | undefined {
-  if (!Array.isArray(definition?.ops)) return undefined;
-  const ids = new Set<string>();
+function collectOpContext(definition?: JobDefinition): MountVolumeOpContext | undefined {
+  if (!definition || !Array.isArray(definition.ops)) return undefined;
+  const validOpIds = new Set<string>();
+  const stagingSkippedOpIds = new Set<string>();
   for (const op of definition.ops) {
-    if (op.type === 'container/run' && typeof op.id === 'string' && op.id.length > 0) {
-      ids.add(op.id);
+    if (op.type !== 'container/run' || typeof op.id !== 'string' || op.id.length === 0) {
+      continue;
     }
+    const opVolumes = (op.args as { volumes?: Array<{ dest?: string }> } | undefined)?.volumes;
+    const conflictsStaging = opVolumes?.some(
+      (vol) => typeof vol.dest === 'string' && isStagingPathConflict(vol.dest),
+    );
+    if (conflictsStaging) stagingSkippedOpIds.add(op.id);
+    else validOpIds.add(op.id);
   }
-  return ids;
+  return { validOpIds, stagingSkippedOpIds };
 }
 
 /**
@@ -39,7 +51,7 @@ async function handleVolumeRequest(
   res: Response,
   action: (
     volumes: JobVolumesPort,
-    validOpIds?: ReadonlySet<string>,
+    opContext?: MountVolumeOpContext,
   ) => Promise<{ status?: number; body: Record<string, unknown> }>,
 ) {
   if (!req.jobRuntime) {
@@ -55,7 +67,7 @@ async function handleVolumeRequest(
     if (!deps.volumes) {
       throw new VolumeRouteError('Dynamic volume provider is not available', 503);
     }
-    const result = await action(deps.volumes, collectContainerOpIds(flow.jobDefinition));
+    const result = await action(deps.volumes, collectOpContext(flow.jobDefinition));
     res.status(result.status ?? 200).json(result.body);
   } catch (error) {
     const status = errorStatus(error);
@@ -78,8 +90,11 @@ export function postVolumeMountRoute(
   req: JobRuntimeRequest<Record<string, string>, Record<string, unknown>>,
   res: Response,
 ) {
-  return handleVolumeRequest(req, res, async (volumes, validOpIds) => {
-    const { volume, alreadyMounted } = await volumes.mount(req.body, validOpIds);
+  return handleVolumeRequest(req, res, async (volumes, opContext) => {
+    if (!opContext) {
+      throw new VolumeRouteError('Job definition has not been set yet', 409);
+    }
+    const { volume, alreadyMounted } = await volumes.mount(req.body, opContext);
     return {
       status: alreadyMounted ? 200 : 201,
       body: { volume },

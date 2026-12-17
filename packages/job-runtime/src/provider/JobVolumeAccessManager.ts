@@ -1,5 +1,6 @@
 import type {
   JobVolumesPort,
+  MountVolumeOpContext,
   MountVolumeResult,
   MountedVolumeView,
   UnmountVolumeResult,
@@ -60,9 +61,9 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 
   public async mount(
     rawRequest: unknown,
-    validOpIds?: ReadonlySet<string>,
+    opContext?: MountVolumeOpContext,
   ): Promise<MountVolumeResult> {
-    const spec = this.parseMountRequest(rawRequest, validOpIds);
+    const spec = this.parseMountRequest(rawRequest, opContext);
     try {
       const outcome = await this.rcloneMounts.mountVolume(spec, { source: 'api' });
       return { volume: outcome.volume, alreadyMounted: outcome.alreadyMounted };
@@ -92,7 +93,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 
   private parseMountRequest(
     raw: unknown,
-    validOpIds?: ReadonlySet<string>,
+    opContext?: MountVolumeOpContext,
   ): S3RcloneSpec {
     if (!isPlainObject(raw)) {
       throw new JobVolumeAccessError('Volume request body must be a JSON object', 400);
@@ -104,7 +105,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
       );
     }
     const spec = this.parseVolumeDefinition(raw.name, raw.volume);
-    const ops = parseOpTargets(raw.ops, raw.name, validOpIds);
+    const ops = parseOpTargets(raw.ops, raw.name, opContext);
     const allReadonly = ops.every((op) => op.readonly);
     return {
       ...spec,
@@ -144,7 +145,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 function parseOpTargets(
   rawOps: unknown,
   defaultTarget: string,
-  validOpIds?: ReadonlySet<string>,
+  opContext?: MountVolumeOpContext,
 ): RcloneOpMountTarget[] {
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
     throw new JobVolumeAccessError('ops must be a non-empty array of op mount targets', 400);
@@ -152,7 +153,7 @@ function parseOpTargets(
   const seen = new Set<string>();
   const parsed: RcloneOpMountTarget[] = [];
   for (const entry of rawOps) {
-    const target = parseSingleOpTarget(entry, defaultTarget, validOpIds);
+    const target = parseSingleOpTarget(entry, defaultTarget, opContext);
     if (seen.has(target.id)) {
       throw new JobVolumeAccessError(`Duplicate operation "${target.id}" in ops`, 400);
     }
@@ -165,7 +166,7 @@ function parseOpTargets(
 function parseSingleOpTarget(
   entry: unknown,
   defaultTarget: string,
-  validOpIds?: ReadonlySet<string>,
+  opContext?: MountVolumeOpContext,
 ): RcloneOpMountTarget {
   if (!isPlainObject(entry)) {
     throw new JobVolumeAccessError('Each entry in ops must be a JSON object', 400);
@@ -173,9 +174,7 @@ function parseSingleOpTarget(
   if (typeof entry.id !== 'string' || entry.id.trim().length === 0) {
     throw new JobVolumeAccessError('Each op entry must specify a non-empty string id', 400);
   }
-  if (validOpIds && !validOpIds.has(entry.id)) {
-    throw new JobVolumeAccessError(`Unknown operation "${entry.id}"`, 400);
-  }
+  assertOpEligible(entry.id, opContext);
   if (entry.readonly !== undefined && typeof entry.readonly !== 'boolean') {
     throw new JobVolumeAccessError(`Invalid readonly flag for operation "${entry.id}"`, 400);
   }
@@ -192,6 +191,19 @@ function parseSingleOpTarget(
     opDirKey: opStagingDirKey(entry.id),
     readonly: entry.readonly === true,
   };
+}
+
+function assertOpEligible(opId: string, opContext?: MountVolumeOpContext): void {
+  if (!opContext) return;
+  if (opContext.stagingSkippedOpIds?.has(opId)) {
+    throw new JobVolumeAccessError(
+      `Operation "${opId}" explicitly mounts "${CONTAINER_VOLUMES_ROOT}" and cannot receive dynamic volumes`,
+      400,
+    );
+  }
+  if (!opContext.validOpIds.has(opId)) {
+    throw new JobVolumeAccessError(`Unknown operation "${opId}"`, 400);
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

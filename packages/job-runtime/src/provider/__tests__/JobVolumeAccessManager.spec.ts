@@ -67,7 +67,9 @@ describe('JobVolumeAccessManager', () => {
   it('validates and mounts an S3 volume with per-op targets and mixed rw/ro permissions', async () => {
     const { rcloneMounts, manager } = createFixture();
 
-    const result = await manager.mount(VALID_REQUEST, new Set(['trainer', 'evaluator']));
+    const result = await manager.mount(VALID_REQUEST, {
+      validOpIds: new Set(['trainer', 'evaluator']),
+    });
 
     expect(result.alreadyMounted).toBe(false);
     expect(result.volume).toMatchObject({
@@ -168,12 +170,21 @@ describe('JobVolumeAccessManager', () => {
     expect(rcloneMounts.mountVolume).not.toHaveBeenCalled();
   });
 
-  it('rejects unknown operation IDs against the active job definition', async () => {
+  it('rejects unknown operation IDs and ops whose staging mount was skipped', async () => {
     const { rcloneMounts, manager } = createFixture();
 
     await expect(
-      manager.mount(VALID_REQUEST, new Set(['trainer'])),
+      manager.mount(VALID_REQUEST, { validOpIds: new Set(['trainer']) }),
     ).rejects.toMatchObject({ status: 400, message: 'Unknown operation "evaluator"' });
+    await expect(
+      manager.mount(VALID_REQUEST, {
+        validOpIds: new Set(['trainer']),
+        stagingSkippedOpIds: new Set(['evaluator']),
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('explicitly mounts "/mnt/nosana/volumes"'),
+    });
     expect(rcloneMounts.mountVolume).not.toHaveBeenCalled();
   });
 

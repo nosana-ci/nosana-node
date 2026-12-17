@@ -507,19 +507,21 @@ describe('RcloneMountManager', () => {
     expect(nodeErrors[0]?.error_message).toContain('not a shared mount');
   });
 
-  it('creates and caches the staging root and per-op staging directories', async () => {
+  it('creates and caches per-op staging directories', async () => {
     const { hostDir, manager, orchestration } = await createHarness();
 
-    const first = await manager.ensureStagingRoot();
-    const second = await manager.ensureStagingRoot();
-    const trainerDir = await manager.ensureStagingRoot('trainer');
+    const first = await manager.ensureStagingRoot('trainer');
+    const second = await manager.ensureStagingRoot('trainer');
+    const evalDir = await manager.ensureStagingRoot('evaluator');
 
-    expect(first).toBe(path.join(hostDir, 'volumes'));
-    expect(second).toBe(first);
-    expect(trainerDir).toBe(path.join(hostDir, 'volumes', opStagingDirKey('trainer')));
-    expect(orchestration.resolveHostPath).toHaveBeenCalledTimes(2);
-    await expect(fs.stat(first!)).resolves.toBeDefined();
-    await expect(fs.stat(trainerDir!)).resolves.toBeDefined();
+    const expectedTrainer = path.join(hostDir, 'volumes', opStagingDirKey('trainer'));
+    const expectedEval = path.join(hostDir, 'volumes', opStagingDirKey('evaluator'));
+    expect(first).toBe(expectedTrainer);
+    expect(second).toBe(expectedTrainer);
+    expect(evalDir).toBe(expectedEval);
+    expect(orchestration.resolveHostPath).toHaveBeenCalled();
+    await expect(fs.stat(expectedTrainer)).resolves.toBeDefined();
+    await expect(fs.stat(expectedEval)).resolves.toBeDefined();
   });
 
   it('keeps job-definition mounts isolated from API staging, supports per-op live mount/list/unmount, rejects target overlaps, and keys cache volumes by mountId', async () => {
@@ -549,6 +551,16 @@ describe('RcloneMountManager', () => {
     const firstMount = await manager.mountVolume(apiSpec, { source: 'api' });
     expect(firstMount.alreadyMounted).toBe(false);
     expect(firstMount.hostDataDir).toMatch(/\/rclone\/a[a-f0-9]{11}\/mnt\/data$/);
+    // H1: API sidecar binds only the selected ops' staging directories, never the full volumes root.
+    const apiSidecarMounts = runContainer.mock.calls[1]?.[0]?.HostConfig?.Mounts ?? [];
+    const volumeBinds = apiSidecarMounts.filter(
+      (m: { Target?: string }) => m.Target?.startsWith('/volumes/'),
+    );
+    expect(volumeBinds.map((m: { Target?: string }) => m.Target)).toEqual([
+      `/volumes/${opStagingDirKey('evaluator')}`,
+      `/volumes/${opStagingDirKey('trainer')}`,
+    ]);
+    expect(apiSidecarMounts.some((m: { Target?: string }) => m.Target === '/volumes')).toBe(false);
     expect(firstMount.volume).toMatchObject({
       name: 'datasets',
       type: 's3',
@@ -653,10 +665,17 @@ describe('RcloneMountManager', () => {
     await manager.unmountAll();
   });
 
-  it('does not re-add a volume being unmounted when listMounts runs concurrently during flush', async () => {
+  it('does not re-add a volume being unmounted and rejects overlapping POST or cap overflow while DELETE is flushing', async () => {
     let releaseTeardown!: () => void;
-    const { manager, orchestration } = await createHarness();
-    await manager.mountVolume(SPEC, { source: 'api' });
+    const { manager, orchestration } = await createHarness({ maxHotVolumes: 1 });
+    const trainerOp = {
+      id: 'trainer',
+      target: 'datasets',
+      opDirKey: opStagingDirKey('trainer'),
+      readonly: false,
+    };
+    const specA: S3RcloneSpec = { ...SPEC, volumeName: 'vol-a', ops: [trainerOp] };
+    await manager.mountVolume(specA, { source: 'api' });
 
     vi.mocked(orchestration.stopAndDeleteContainer).mockImplementationOnce(
       () =>
@@ -668,24 +687,63 @@ describe('RcloneMountManager', () => {
       {
         Id: 'sidecar-1',
         Labels: {
-          [RCLONE_MOUNT_ID_LABEL]: rcloneMountId(SPEC),
-          [RCLONE_VOLUME_NAME_LABEL]: SPEC.volumeName,
+          [RCLONE_MOUNT_ID_LABEL]: rcloneMountId(specA),
+          [RCLONE_VOLUME_NAME_LABEL]: specA.volumeName,
           [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
           [RCLONE_VOLUME_READONLY_LABEL]: 'false',
+          [RCLONE_VOLUME_OPS_LABEL]: serializeOpTargetsLabel([trainerOp]),
         },
       } as never,
     ]);
 
-    const unmountPromise = manager.unmountVolume(SPEC.volumeName);
+    const unmountPromise = manager.unmountVolume(specA.volumeName);
     await vi.waitFor(() => expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
 
     // Concurrent GET /volumes while teardown is in progress must NOT re-adopt it.
     expect(await manager.listMounts()).toEqual([]);
 
+    // Concurrent POST of another volume while DELETE is still flushing counts toward cap (429)...
+    await expect(
+      manager.mountVolume(
+        {
+          ...SPEC,
+          volumeName: 'vol-b',
+          remotePath: 'other/b',
+          ops: [{ id: 'evaluator', target: 'other', opDirKey: opStagingDirKey('evaluator'), readonly: false }],
+        },
+        { source: 'api' },
+      ),
+    ).rejects.toBeInstanceOf(RcloneVolumeLimitError);
+
     releaseTeardown();
-    expect(await unmountPromise).toEqual({ name: SPEC.volumeName, flushed: true });
+    expect(await unmountPromise).toEqual({ name: specA.volumeName, flushed: true });
     vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([]);
     expect(await manager.listMounts()).toEqual([]);
+
+    // Now test overlap conflict (409) specifically with headroom in maxHotVolumes.
+    const { manager: mgr2, orchestration: orch2 } = await createHarness({ maxHotVolumes: 5 });
+    let releaseSecond!: () => void;
+    await mgr2.mountVolume(specA, { source: 'api' });
+    vi.mocked(orch2.stopAndDeleteContainer).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    const delA = mgr2.unmountVolume(specA.volumeName);
+    await vi.waitFor(() => expect(orch2.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
+
+    const specB: S3RcloneSpec = { ...SPEC, volumeName: 'vol-b', remotePath: 'other/b', ops: [trainerOp] };
+    await expect(mgr2.mountVolume(specB, { source: 'api' })).rejects.toBeInstanceOf(
+      RcloneVolumeConflictError,
+    );
+
+    releaseSecond();
+    await delA;
+    // Once DELETE A finishes, mounting B at the same target succeeds.
+    const mountedB = await mgr2.mountVolume(specB, { source: 'api' });
+    expect(mountedB.volume.name).toBe('vol-b');
+    await mgr2.unmountAll();
   });
 
   it('enforces maxHotVolumes atomically across concurrent POST mounts and gates unsupported hosts', async () => {
@@ -709,7 +767,7 @@ describe('RcloneMountManager', () => {
     const { manager: unsupported } = await createHarness({
       checkStagingSupport: async () => ({ supported: false, reason: 'TEE unsupported' }),
     });
-    expect(await unsupported.ensureStagingRoot()).toBeUndefined();
+    expect(await unsupported.ensureStagingRoot('trainer')).toBeUndefined();
     await expect(unsupported.mountVolume(SPEC, { source: 'api' })).rejects.toBeInstanceOf(
       RcloneStagingUnsupportedError,
     );

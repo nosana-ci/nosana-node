@@ -33,13 +33,18 @@ const SIDECAR_PIDS_LIMIT = 128;
 const SIDECAR_STOP_TIMEOUT_SECONDS = 30;
 const SIDECAR_TMPFS_OPTIONS = 'rw,nosuid,nodev,size=4m';
 
+export type SidecarHostOpRoot = {
+  opDirKey: string;
+  hostOpRoot: string;
+};
+
 export type RcloneSidecarPaths = {
   jobId: string;
   mountId: string;
   containerName: string;
   cacheVolumeName: string;
   hostMntRoot: string;
-  hostVolumesRoot?: string;
+  hostOpRoots?: readonly SidecarHostOpRoot[];
   hostRcDir: string;
   mountTargetName?: string;
   rcAuth?: RcloneRcAuth;
@@ -61,7 +66,7 @@ export function buildRcloneSidecarOptions(
   );
   const ops = paths.ops ?? [];
   const bindTargets =
-    ops.length > 0 && paths.hostVolumesRoot
+    ops.length > 0 && paths.hostOpRoots?.length
       ? buildSidecarBindTargets(ops, CONTAINER_VOLUMES_BIND_ROOT)
       : undefined;
   return {
@@ -112,6 +117,15 @@ function buildSidecarHostConfig(
     paths.containerRuntime === 'podman'
       ? ['label=disable', 'apparmor=unconfined']
       : ['apparmor:unconfined'];
+  const opMounts =
+    hasOpBindings && paths.hostOpRoots?.length
+      ? paths.hostOpRoots.map(({ opDirKey, hostOpRoot }) => ({
+          Type: 'bind' as const,
+          Source: hostOpRoot,
+          Target: path.posix.join(CONTAINER_VOLUMES_BIND_ROOT, opDirKey),
+          BindOptions: { Propagation: 'rshared' as const },
+        }))
+      : [];
   const mounts: NonNullable<NonNullable<ContainerCreateOptions['HostConfig']>['Mounts']> = [
     {
       Type: 'bind',
@@ -119,16 +133,7 @@ function buildSidecarHostConfig(
       Target: CONTAINER_MOUNT_ROOT,
       BindOptions: { Propagation: 'rshared' },
     },
-    ...(hasOpBindings && paths.hostVolumesRoot
-      ? [
-          {
-            Type: 'bind' as const,
-            Source: paths.hostVolumesRoot,
-            Target: CONTAINER_VOLUMES_BIND_ROOT,
-            BindOptions: { Propagation: 'rshared' as const },
-          },
-        ]
-      : []),
+    ...opMounts,
     {
       Type: 'volume',
       Source: paths.cacheVolumeName,

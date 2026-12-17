@@ -11,7 +11,7 @@ import type { S3RcloneSpec } from './rclone/rcloneVolumeSpec.js';
 
 /** Cloud-backed mount driver plugged into `JobVolumes` (e.g. `RcloneMountManager`). */
 export interface CloudVolumeMounter {
-  ensureStagingRoot?(opId?: string, opTeeRuntime?: string): Promise<string | undefined>;
+  ensureStagingRoot?(opId: string, opTeeRuntime?: string): Promise<string | undefined>;
   ensureMount(spec: S3RcloneSpec, controller?: AbortController): Promise<string>;
   adoptMounts?(specs: readonly S3RcloneSpec[]): Promise<void>;
   unmountAll(): Promise<RcloneUnmountReport>;

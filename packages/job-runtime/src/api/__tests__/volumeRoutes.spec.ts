@@ -32,7 +32,9 @@ describe('Volume routes', () => {
     | {
         id: string;
         state: { status: string };
-        jobDefinition?: { ops: Array<{ id: string; type: string }> };
+        jobDefinition?: {
+          ops: Array<{ id: string; type: string; args?: { volumes?: Array<{ dest?: string }> } }>;
+        };
       }
     | undefined;
   let volumes: {
@@ -60,6 +62,11 @@ describe('Volume routes', () => {
         ops: [
           { id: 'trainer', type: 'container/run' },
           { id: 'evaluator', type: 'container/run' },
+          {
+            id: 'custom-staging',
+            type: 'container/run',
+            args: { volumes: [{ dest: `${VOLUMES_ROOT}/custom` }] },
+          },
         ],
       },
     };
@@ -144,7 +151,10 @@ describe('Volume routes', () => {
         ],
       },
     });
-    expect(volumes.mount).toHaveBeenCalledWith(MOUNT_BODY, new Set(['trainer', 'evaluator']));
+    expect(volumes.mount).toHaveBeenCalledWith(MOUNT_BODY, {
+      validOpIds: new Set(['trainer', 'evaluator']),
+      stagingSkippedOpIds: new Set(['custom-staging']),
+    });
 
     volumes.mount.mockResolvedValueOnce({
       alreadyMounted: true,
@@ -219,6 +229,13 @@ describe('Volume routes', () => {
       expect(volumes.mount).not.toHaveBeenCalled();
     },
   );
+
+  it('returns 409 on POST /volumes when jobDefinition has not been set yet', async () => {
+    flow = { id: JOB, state: { status: 'waiting-for-job-definition' } };
+    const response = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
+    expect(response.status).toBe(409);
+    expect(volumes.mount).not.toHaveBeenCalled();
+  });
 
   it('answers 503 on every volume route when no volume provider is wired', async () => {
     delete deps.volumes;

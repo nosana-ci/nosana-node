@@ -223,17 +223,6 @@ export class StagingRootController {
     if (!cap.supported) throw new RcloneStagingUnsupportedError(cap.reason);
   }
 
-  public ensureRoot(opTeeRuntime?: string): Promise<string | undefined> {
-    if (isVmIsolatedContainerRuntime(opTeeRuntime)) return Promise.resolve(undefined);
-    return (this.hostRoot ??= this.prepareRoot().then((root) => {
-      if (!root && !this.capability) this.hostRoot = undefined;
-      return root;
-    }).catch((error) => {
-      this.hostRoot = undefined;
-      throw error;
-    }));
-  }
-
   /** Ensures `<hostDir>/volumes/<opDirKey>` exists and returns its host path, or `undefined` when unsupported. */
   public async ensureOpRoot(
     opId: string,
@@ -244,6 +233,17 @@ export class StagingRootController {
     const localOpDir = path.join(this.hostDir, STAGING_VOLUMES_DIR, opStagingDirKey(opId));
     await fs.mkdir(localOpDir, { recursive: true });
     return this.orchestration.resolveHostPath(localOpDir);
+  }
+
+  private ensureRoot(opTeeRuntime?: string): Promise<string | undefined> {
+    if (isVmIsolatedContainerRuntime(opTeeRuntime)) return Promise.resolve(undefined);
+    return (this.hostRoot ??= this.prepareRoot().then((root) => {
+      if (!root && !this.capability) this.hostRoot = undefined;
+      return root;
+    }).catch((error) => {
+      this.hostRoot = undefined;
+      throw error;
+    }));
   }
 
   private async prepareRoot(): Promise<string | undefined> {

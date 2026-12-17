@@ -29,6 +29,15 @@ export type SidecarBindTarget = {
   readonly: boolean;
 };
 
+/** Returns true when an op's explicit volume `dest` occupies or nests under `/mnt/nosana/volumes`. */
+export function isStagingPathConflict(dest: string): boolean {
+  const normalized = dest.replace(/\/+$/, '');
+  return (
+    normalized === CONTAINER_VOLUMES_ROOT ||
+    normalized.startsWith(`${CONTAINER_VOLUMES_ROOT}/`)
+  );
+}
+
 /** Deterministic, traversal-proof directory name for an op's staging root. */
 export function opStagingDirKey(opId: string): string {
   const hash = crypto.createHash('sha256').update(opId).digest('hex').slice(0, 12);
@@ -91,19 +100,24 @@ export function serializeOpTargetsLabel(ops: readonly RcloneOpMountTarget[]): st
   );
 }
 
-/** Restores op targets from a container label, dropping malformed entries. */
+/** Restores op targets from a container label, warning and dropping malformed entries. */
 export function parseOpTargetsLabel(raw: string | undefined): RcloneOpMountTarget[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      console.warn('Ignoring malformed rclone ops container label (expected JSON array)');
+      return [];
+    }
     const result: RcloneOpMountTarget[] = [];
     for (const entry of parsed) {
       const target = parseLabelOpEntry(entry);
       if (target) result.push(target);
+      else console.warn('Ignoring malformed entry in rclone ops container label');
     }
     return canonicalizeOpTargets(result);
   } catch {
+    console.warn('Ignoring unparseable rclone ops container label');
     return [];
   }
 }
@@ -137,6 +151,26 @@ export function buildSidecarBindTargets(
     path: path.posix.join(volumesRootInSidecar, opDirKey, target),
     readonly,
   }));
+}
+
+/** Collects active/pending/reserved/unmounting API op entries for cap and overlap checks. */
+export function collectHotVolumeEntries(sources: {
+  reserved: ReadonlyMap<string, readonly RcloneOpMountTarget[]>;
+  unmounting: ReadonlyMap<string, readonly RcloneOpMountTarget[]>;
+  active: ReadonlyMap<string, { source: string; ops: readonly RcloneOpMountTarget[] }>;
+  pending: ReadonlyMap<string, { ops: readonly RcloneOpMountTarget[] }>;
+  isApiKey: (key: string) => boolean;
+}): Array<{ key: string; ops: readonly RcloneOpMountTarget[] }> {
+  const entries: Array<{ key: string; ops: readonly RcloneOpMountTarget[] }> = [];
+  for (const [key, ops] of sources.reserved) entries.push({ key, ops });
+  for (const [key, ops] of sources.unmounting) entries.push({ key, ops });
+  for (const [key, mount] of sources.active) {
+    if (mount.source === 'api') entries.push({ key, ops: mount.ops });
+  }
+  for (const [key, entry] of sources.pending) {
+    if (sources.isApiKey(key)) entries.push({ key, ops: entry.ops });
+  }
+  return entries;
 }
 
 /** Validates per-job hot-volume count cap and checks for `(opId, target)` overlaps. */

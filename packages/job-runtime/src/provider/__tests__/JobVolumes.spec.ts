@@ -205,7 +205,7 @@ describe('JobVolumes', () => {
     };
     const jobVolumes = new JobVolumes(orchestration, rcloneMounts);
 
-    expect(await jobVolumes.resolveStagingMount()).toEqual({
+    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toEqual({
       type: 'bind',
       name: '/host/jobs/job-1/volumes',
       dest: CONTAINER_VOLUMES_ROOT,
@@ -214,18 +214,21 @@ describe('JobVolumes', () => {
     });
 
     expect(
-      await jobVolumes.resolveStagingMount([
-        { name: 'custom', dest: `${CONTAINER_VOLUMES_ROOT}/` },
-      ]),
+      await jobVolumes.resolveStagingMount(
+        [{ name: 'custom', dest: `${CONTAINER_VOLUMES_ROOT}/` }],
+        { opId: 'trainer' },
+      ),
     ).toBeUndefined();
     expect(
-      await jobVolumes.resolveStagingMount([
-        { name: 'nested', dest: `${CONTAINER_VOLUMES_ROOT}/subpath` },
-      ]),
+      await jobVolumes.resolveStagingMount(
+        [{ name: 'nested', dest: `${CONTAINER_VOLUMES_ROOT}/subpath` }],
+        { opId: 'trainer' },
+      ),
     ).toBeUndefined();
+    expect(await jobVolumes.resolveStagingMount()).toBeUndefined();
     expect(rcloneMounts.ensureStagingRoot).toHaveBeenCalledTimes(1);
 
     rcloneMounts.ensureStagingRoot.mockResolvedValueOnce(undefined as never);
-    expect(await jobVolumes.resolveStagingMount()).toBeUndefined();
+    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toBeUndefined();
   });
 });

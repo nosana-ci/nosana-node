@@ -128,13 +128,21 @@ export type MountVolumeResult = {
   alreadyMounted: boolean;
 };
 
+/** Operation eligibility context derived from the active job definition. */
+export type MountVolumeOpContext = {
+  /** Eligible `container/run` operation IDs that receive `/mnt/nosana/volumes`. */
+  validOpIds: ReadonlySet<string>;
+  /** `container/run` ops whose explicit volume `dest` occupies `/mnt/nosana/volumes`. */
+  stagingSkippedOpIds?: ReadonlySet<string>;
+};
+
 /**
  * Dynamic volume management behind `/volumes` and `/volumes/:name`.
  * Errors carrying a numeric `status` (e.g. 400 invalid spec, 404 not mounted,
  * 409 conflict) are answered with that status; any other error is a 502.
  */
 export interface JobVolumesPort {
-  mount(request: unknown, validOpIds?: ReadonlySet<string>): Promise<MountVolumeResult>;
+  mount(request: unknown, opContext?: MountVolumeOpContext): Promise<MountVolumeResult>;
   list(): Promise<MountedVolumeView[]>;
   unmount(name: string): Promise<UnmountVolumeResult>;
 }

@@ -21,6 +21,7 @@ import { RC_SOCKET_NAME } from './rcloneSidecarOptions.js';
 import { isValidVolumeName, rcloneVolumeId } from './rcloneVolumeSpec.js';
 
 export type LocalOpTargetPath = {
+  opDirKey: string;
   localOpRoot: string;
   localTargetPath: string;
 };
@@ -50,7 +51,6 @@ export type SidecarLayout = {
   mountTargetName: string;
   localMntRoot: string;
   localMntData: string;
-  localVolumesRoot?: string;
   localRcDir: string;
   rcAuthPath: string;
   localBindingsReadyPath?: string;
@@ -151,7 +151,7 @@ function buildApiPaths(
   const localRcDir = path.join(localBaseDir, 'rc');
   const localOpTargets: LocalOpTargetPath[] = ops.map(({ opDirKey, target }) => {
     const localOpRoot = path.join(localVolumesRoot, opDirKey);
-    return { localOpRoot, localTargetPath: path.join(localOpRoot, target) };
+    return { opDirKey, localOpRoot, localTargetPath: path.join(localOpRoot, target) };
   });
   return {
     containerName: `rclone-${jobId}-api-${volumeId}`,
@@ -160,7 +160,6 @@ function buildApiPaths(
     localBaseDir,
     localMntRoot,
     localMntData: path.join(localMntRoot, 'data'),
-    localVolumesRoot,
     localRcDir,
     localRcSocket: path.join(localRcDir, RC_SOCKET_NAME),
     rcAuthPath: path.join(localRcDir, RC_AUTH_FILE_NAME),
