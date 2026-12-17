@@ -61,21 +61,26 @@ export async function checkStagingCapability(
   const platform = deps.platform ?? process.platform;
   if (platform !== 'linux') return { supported: true };
 
-  const containerized = (deps.isContainerized ?? isInsideContainer)();
-  if (containerized) {
-    if (!deps.containerProbe) return { supported: true };
-    return probeContainerRslaveSupport(localVolumesDir, deps.containerProbe);
+  if ((deps.isContainerized ?? isInsideContainer)()) {
+    return deps.containerProbe
+      ? probeContainerRslaveSupport(localVolumesDir, deps.containerProbe)
+      : { supported: true };
   }
+  return checkNativeLinuxMountInfo(localVolumesDir, deps.readMountInfo);
+}
 
-  const mountInfo = await (deps.readMountInfo ?? defaultReadMountInfo)();
-  if (!mountInfo) return { supported: true };
-  if (!isPathOnPropagatingMount(mountInfo, localVolumesDir)) {
-    return {
-      supported: false,
-      reason: `Host mount for "${localVolumesDir}" is not a shared or slave mount`,
-    };
+async function checkNativeLinuxMountInfo(
+  localVolumesDir: string,
+  readMountInfo: () => Promise<string | undefined> = defaultReadMountInfo,
+): Promise<StagingCapability> {
+  const mountInfo = await readMountInfo();
+  if (!mountInfo || isPathOnPropagatingMount(mountInfo, localVolumesDir)) {
+    return { supported: true };
   }
-  return { supported: true };
+  return {
+    supported: false,
+    reason: `Host mount for "${localVolumesDir}" is not a shared or slave mount`,
+  };
 }
 
 /**
