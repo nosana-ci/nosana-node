@@ -91,6 +91,7 @@ export async function resolveOrStartSidecar(
     secrets: [spec.accessKeyId, spec.secretAccessKey],
     readonly: spec.readonly,
     source,
+    ops: spec.ops,
   });
   const adopted = await tryAdoptRunningSidecar(ctx.orchestration, layout);
   if (adopted) {
@@ -251,6 +252,7 @@ async function startSidecarAttempt(
     secrets,
     readonly: spec.readonly,
     source,
+    ops: spec.ops,
   });
   return launchAndVerifySidecar({
     orchestration: ctx.orchestration,

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
-  CONTAINER_VOLUMES_ROOT,
+  BINDINGS_READY_FILE_NAME,
   RC_AUTH_FILE_NAME,
   RCLONE_CACHE_VOLUME_PREFIX,
   STAGING_VOLUMES_DIR,
@@ -12,8 +12,18 @@ import {
   type RcloneRcAuth,
   type VolumeMountSource,
 } from './rcloneConfig.js';
+import {
+  canonicalizeOpTargets,
+  toMountedVolumeOpViews,
+  type RcloneOpMountTarget,
+} from './rcloneOpTargets.js';
 import { RC_SOCKET_NAME } from './rcloneSidecarOptions.js';
 import { isValidVolumeName, rcloneVolumeId } from './rcloneVolumeSpec.js';
+
+export type LocalOpTargetPath = {
+  localOpRoot: string;
+  localTargetPath: string;
+};
 
 export type ActiveRcloneMount = {
   mountId: string;
@@ -27,6 +37,8 @@ export type ActiveRcloneMount = {
   localRcSocket: string;
   readonly: boolean;
   source: VolumeMountSource;
+  ops: readonly RcloneOpMountTarget[];
+  localOpTargets: readonly LocalOpTargetPath[];
   mountedAt?: string;
   rcAuth?: RcloneRcAuth;
   secrets: readonly string[];
@@ -38,8 +50,10 @@ export type SidecarLayout = {
   mountTargetName: string;
   localMntRoot: string;
   localMntData: string;
+  localVolumesRoot?: string;
   localRcDir: string;
   rcAuthPath: string;
+  localBindingsReadyPath?: string;
   mount: Omit<ActiveRcloneMount, 'hostDataDir'>;
 };
 
@@ -51,6 +65,7 @@ export type SidecarLayoutInput = {
   secrets: readonly string[];
   readonly?: boolean;
   source?: VolumeMountSource;
+  ops?: readonly RcloneOpMountTarget[];
   mountedAt?: string;
 };
 
@@ -78,13 +93,12 @@ export function createRcAuth(): RcloneRcAuth {
 
 /**
  * Computes deterministic container, volume, and host directory paths for a mount:
- * - `job-definition` volumes mount into isolated per-mount directories
- *   (`<hostDir>/rclone/<mountId>/mnt/data`) so per-op `readonly` and volume
- *   scoping cannot be bypassed through `/mnt/nosana/volumes`.
- * - `api` hot-mounted volumes mount into `<hostDir>/volumes/<volumeName>` (the
- *   shared staging root mounted `ro,rslave` into job containers), while their RC
- *   sockets stay isolated under `<hostDir>/rclone/api-<volumeId>/rc` and VFS
- *   cache volumes remain keyed by `mountId` to prevent cross-bucket cache reuse.
+ * - Both `job-definition` and `api` mounts run rclone FUSE inside an isolated
+ *   `<hostDir>/rclone/<dirKey>/mnt/data` directory so per-op `readonly` and op
+ *   scoping can be enforced cleanly.
+ * - `api` mounts additionally bind `<hostDir>/volumes` into the sidecar so the
+ *   sidecar projects its single FUSE mount into each selected op's staging tree
+ *   (`<hostDir>/volumes/<opDirKey>/<target>`), with per-op `ro`/`rw` bindings.
  */
 export function buildSidecarLayout(input: SidecarLayoutInput): SidecarLayout {
   const { jobId, hostDir, mountId, volumeName, secrets } = input;
@@ -93,9 +107,10 @@ export function buildSidecarLayout(input: SidecarLayoutInput): SidecarLayout {
     throw new Error(`Invalid volume name "${volumeName}"`);
   }
 
+  const ops = source === 'api' ? canonicalizeOpTargets(input.ops ?? []) : [];
   const paths =
     source === 'api'
-      ? buildApiPaths(jobId, hostDir, mountId, volumeName)
+      ? buildApiPaths(jobId, hostDir, mountId, volumeName, ops)
       : buildDefinitionPaths(jobId, hostDir, mountId);
 
   return {
@@ -111,6 +126,8 @@ export function buildSidecarLayout(input: SidecarLayoutInput): SidecarLayout {
       localRcSocket: paths.localRcSocket,
       readonly: input.readonly === true,
       source,
+      ops,
+      localOpTargets: paths.localOpTargets,
       mountedAt: input.mountedAt,
       secrets,
     },
@@ -122,24 +139,33 @@ function buildApiPaths(
   hostDir: string,
   mountId: string,
   volumeName: string,
+  ops: readonly RcloneOpMountTarget[],
 ) {
   const volumeId = rcloneVolumeId(volumeName);
   // Prefix with `a` + 11 hex chars (12 chars total, matching `mountId`) so the
   // unix RC socket path stays within the 103-byte sun_path limit.
   const dirKey = `a${volumeId.slice(0, 11)}`;
   const localBaseDir = path.join(hostDir, 'rclone', dirKey);
-  const localMntRoot = path.join(hostDir, STAGING_VOLUMES_DIR);
+  const localMntRoot = path.join(localBaseDir, 'mnt');
+  const localVolumesRoot = path.join(hostDir, STAGING_VOLUMES_DIR);
   const localRcDir = path.join(localBaseDir, 'rc');
+  const localOpTargets: LocalOpTargetPath[] = ops.map(({ opDirKey, target }) => {
+    const localOpRoot = path.join(localVolumesRoot, opDirKey);
+    return { localOpRoot, localTargetPath: path.join(localOpRoot, target) };
+  });
   return {
     containerName: `rclone-${jobId}-api-${volumeId}`,
     cacheVolumeName: `${RCLONE_CACHE_VOLUME_PREFIX}${jobId}-${mountId}`,
-    mountTargetName: volumeName,
+    mountTargetName: 'data',
     localBaseDir,
     localMntRoot,
-    localMntData: path.join(localMntRoot, volumeName),
+    localMntData: path.join(localMntRoot, 'data'),
+    localVolumesRoot,
     localRcDir,
     localRcSocket: path.join(localRcDir, RC_SOCKET_NAME),
     rcAuthPath: path.join(localRcDir, RC_AUTH_FILE_NAME),
+    localBindingsReadyPath: path.join(localRcDir, BINDINGS_READY_FILE_NAME),
+    localOpTargets,
   };
 }
 
@@ -157,6 +183,7 @@ function buildDefinitionPaths(jobId: string, hostDir: string, mountId: string) {
     localRcDir,
     localRcSocket: path.join(localRcDir, RC_SOCKET_NAME),
     rcAuthPath: path.join(localRcDir, RC_AUTH_FILE_NAME),
+    localOpTargets: [] as LocalOpTargetPath[],
   };
 }
 
@@ -179,10 +206,8 @@ export function toMountedVolumeView(mount: ActiveRcloneMount): MountedVolumeView
   return {
     name: mount.volumeName,
     type: 's3',
-    path: path.posix.join(CONTAINER_VOLUMES_ROOT, mount.volumeName),
-    readonly: mount.readonly,
-    source: mount.source,
     ...(mount.mountedAt ? { mountedAt: mount.mountedAt } : {}),
+    ops: toMountedVolumeOpViews(mount.ops),
   };
 }
 

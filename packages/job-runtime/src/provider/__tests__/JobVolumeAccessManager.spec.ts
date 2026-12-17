@@ -13,9 +13,9 @@ import {
   RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
 } from '../rclone/rcloneConfig.js';
+import { opStagingDirKey } from '../rclone/rcloneOpTargets.js';
 
-const VALID_REQUEST = {
-  name: 'datasets',
+const VALID_VOLUME = {
   type: 's3',
   bucket: 'my-bucket/datasets',
   url: 'https://r2.example.com',
@@ -26,18 +26,30 @@ const VALID_REQUEST = {
   },
 };
 
+const VALID_REQUEST = {
+  name: 'datasets',
+  volume: VALID_VOLUME,
+  ops: [
+    { id: 'trainer', target: 'datasets', readonly: false },
+    { id: 'evaluator', target: 'models/eval', readonly: true },
+  ],
+};
+
 function createFixture(options: { allowPrivateEndpoints?: boolean } = {}) {
   const rcloneMounts = {
     mountVolume: vi.fn(async (spec) => ({
       volume: {
         name: spec.volumeName,
         type: 's3' as const,
-        path: `${CONTAINER_VOLUMES_ROOT}/${spec.volumeName}`,
-        readonly: spec.readonly === true,
-        source: 'api' as const,
         mountedAt: '2026-12-17T10:00:00.000Z',
+        ops: (spec.ops ?? []).map((op: { id: string; target: string; readonly: boolean }) => ({
+          id: op.id,
+          target: op.target,
+          path: `${CONTAINER_VOLUMES_ROOT}/${op.target}`,
+          readonly: op.readonly,
+        })),
       },
-      hostDataDir: `/host/volumes/${spec.volumeName}`,
+      hostDataDir: `/host/rclone/a12345678901/mnt/data`,
       alreadyMounted: false,
     })),
     listMounts: vi.fn(async () => []),
@@ -52,25 +64,75 @@ function createFixture(options: { allowPrivateEndpoints?: boolean } = {}) {
 }
 
 describe('JobVolumeAccessManager', () => {
-  it('validates and mounts an S3 volume with source="api" and optional readonly', async () => {
+  it('validates and mounts an S3 volume with per-op targets and mixed rw/ro permissions', async () => {
     const { rcloneMounts, manager } = createFixture();
 
-    const result = await manager.mount({ ...VALID_REQUEST, readonly: true });
+    const result = await manager.mount(VALID_REQUEST, new Set(['trainer', 'evaluator']));
 
     expect(result.alreadyMounted).toBe(false);
     expect(result.volume).toMatchObject({
       name: 'datasets',
       type: 's3',
-      path: '/mnt/nosana/volumes/datasets',
-      readonly: true,
-      source: 'api',
+      ops: [
+        {
+          id: 'evaluator',
+          target: 'models/eval',
+          path: '/mnt/nosana/volumes/models/eval',
+          readonly: true,
+        },
+        {
+          id: 'trainer',
+          target: 'datasets',
+          path: '/mnt/nosana/volumes/datasets',
+          readonly: false,
+        },
+      ],
     });
     expect(rcloneMounts.mountVolume).toHaveBeenCalledWith(
       expect.objectContaining({
         volumeName: 'datasets',
         remotePath: 'my-bucket/datasets',
         endpoint: 'https://r2.example.com',
+        ops: [
+          {
+            id: 'evaluator',
+            target: 'models/eval',
+            opDirKey: opStagingDirKey('evaluator'),
+            readonly: true,
+          },
+          {
+            id: 'trainer',
+            target: 'datasets',
+            opDirKey: opStagingDirKey('trainer'),
+            readonly: false,
+          },
+        ],
+      }),
+      { source: 'api' },
+    );
+    expect(rcloneMounts.mountVolume.mock.calls[0]?.[0]?.readonly).toBeUndefined();
+  });
+
+  it('defaults target to volume name and sets rclone readonly when every op is readonly', async () => {
+    const { rcloneMounts, manager } = createFixture();
+
+    await manager.mount({
+      name: 'datasets',
+      volume: VALID_VOLUME,
+      ops: [{ id: 'evaluator', readonly: true }],
+    });
+
+    expect(rcloneMounts.mountVolume).toHaveBeenCalledWith(
+      expect.objectContaining({
         readonly: true,
+        ops: [
+          {
+            id: 'evaluator',
+            target: 'datasets',
+            opDirKey: opStagingDirKey('evaluator'),
+            readonly: true,
+          },
+        ],
       }),
       { source: 'api' },
     );
@@ -81,9 +143,22 @@ describe('JobVolumeAccessManager', () => {
     ['traversal name', { ...VALID_REQUEST, name: '../etc' }],
     ['bad chars in name', { ...VALID_REQUEST, name: 'bad/name' }],
     ['overlong name (>63 chars)', { ...VALID_REQUEST, name: 'a'.repeat(64) }],
-    ['unsupported type', { ...VALID_REQUEST, type: 'local' }],
-    ['non-boolean readonly', { ...VALID_REQUEST, readonly: 'yes' }],
-    ['private endpoint blocked', { ...VALID_REQUEST, url: 'http://169.254.169.254' }],
+    ['missing volume object', { name: 'datasets', ops: VALID_REQUEST.ops }],
+    ['unsupported volume type', { ...VALID_REQUEST, volume: { type: 'local' } }],
+    [
+      'private endpoint blocked',
+      { ...VALID_REQUEST, volume: { ...VALID_VOLUME, url: 'http://169.254.169.254' } },
+    ],
+    ['missing ops', { name: 'datasets', volume: VALID_VOLUME }],
+    ['empty ops', { ...VALID_REQUEST, ops: [] }],
+    ['duplicate op id', { ...VALID_REQUEST, ops: [{ id: 'trainer' }, { id: 'trainer' }] }],
+    ['empty op id', { ...VALID_REQUEST, ops: [{ id: '' }] }],
+    ['absolute target path', { ...VALID_REQUEST, ops: [{ id: 'trainer', target: '/data' }] }],
+    ['traversal target path', { ...VALID_REQUEST, ops: [{ id: 'trainer', target: 'a/../b' }] }],
+    [
+      'non-boolean op readonly',
+      { ...VALID_REQUEST, ops: [{ id: 'trainer', readonly: 'yes' }] },
+    ],
   ])('rejects %s with 400', async (_label, body) => {
     const { rcloneMounts, manager } = createFixture();
 
@@ -93,12 +168,21 @@ describe('JobVolumeAccessManager', () => {
     expect(rcloneMounts.mountVolume).not.toHaveBeenCalled();
   });
 
+  it('rejects unknown operation IDs against the active job definition', async () => {
+    const { rcloneMounts, manager } = createFixture();
+
+    await expect(
+      manager.mount(VALID_REQUEST, new Set(['trainer'])),
+    ).rejects.toMatchObject({ status: 400, message: 'Unknown operation "evaluator"' });
+    expect(rcloneMounts.mountVolume).not.toHaveBeenCalled();
+  });
+
   it('allows private endpoints when configured', async () => {
     const { manager } = createFixture({ allowPrivateEndpoints: true });
 
     const result = await manager.mount({
       ...VALID_REQUEST,
-      url: 'http://local-s3:9000',
+      volume: { ...VALID_VOLUME, url: 'http://local-s3:9000' },
     });
 
     expect(result.volume.name).toBe('datasets');

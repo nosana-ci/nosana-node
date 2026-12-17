@@ -1053,10 +1053,10 @@ describe('ContainerProvider', () => {
         vi.mocked(isOpExposed).mockReturnValue(false);
         vi.mocked(getExposePorts).mockReturnValue([]);
         const rcloneMounts = {
-          ensureStagingRoot: vi.fn(async (opTeeRuntime?: string) =>
-            opTeeRuntime ? undefined : '/host/jobs/flow-123/volumes',
+          ensureStagingRoot: vi.fn(async (opId?: string, opTeeRuntime?: string) =>
+            opTeeRuntime ? undefined : `/host/jobs/flow-123/volumes/${opId ?? 'default'}`,
           ),
-          ensureMount: vi.fn(async () => '/host/jobs/flow-123/volumes/workspace'),
+          ensureMount: vi.fn(async () => '/host/jobs/flow-123/rclone/abc/mnt/data'),
           unmountAll: vi.fn(async () => ({ errors: [] })),
         };
         const stagingProvider = new ContainerProvider(
@@ -1086,7 +1086,7 @@ describe('ContainerProvider', () => {
         );
         expect(workloadCall?.[1]?.volumes).toContainEqual({
           type: 'bind',
-          name: '/host/jobs/flow-123/volumes',
+          name: `/host/jobs/flow-123/volumes/${baseOp.id}`,
           dest: '/mnt/nosana/volumes',
           readonly: true,
           propagation: 'rslave',

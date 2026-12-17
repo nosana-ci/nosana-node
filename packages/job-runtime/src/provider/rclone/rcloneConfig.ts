@@ -30,7 +30,9 @@ export const RCLONE_MOUNT_ID_LABEL = 'nosana.rclone.mount-id';
 export const RCLONE_VOLUME_SOURCE_LABEL = 'nosana.rclone.source';
 export const RCLONE_VOLUME_READONLY_LABEL = 'nosana.rclone.readonly';
 export const RCLONE_MOUNTED_AT_LABEL = 'nosana.rclone.mounted-at';
+export const RCLONE_VOLUME_OPS_LABEL = 'nosana.rclone.ops';
 export const RC_AUTH_FILE_NAME = 'rc-auth.json';
+export const BINDINGS_READY_FILE_NAME = 'bindings-ready';
 
 /** Always-mounted `ro,rslave` directory inside every job container where hot volumes appear. */
 export const CONTAINER_VOLUMES_ROOT = '/mnt/nosana/volumes';
@@ -41,14 +43,20 @@ export const DEFAULT_MAX_HOT_VOLUMES = 10;
 
 export type VolumeMountSource = 'job-definition' | 'api';
 
+/** Public view of a single op attachment on an active hot-mounted volume. */
+export type MountedVolumeOpView = {
+  id: string;
+  target: string;
+  path: string;
+  readonly: boolean;
+};
+
 /** Public view of an active mounted cloud volume (never contains credentials). */
 export type MountedVolumeView = {
   name: string;
   type: 's3';
-  path: string;
-  readonly: boolean;
-  source: VolumeMountSource;
   mountedAt?: string;
+  ops: MountedVolumeOpView[];
 };
 
 /** Outcome of unmounting a single volume via `unmountVolume`. */
@@ -65,10 +73,13 @@ export type MountVolumeOutcome = {
   alreadyMounted: boolean;
 };
 
-/** Raised when mounting a volume name already active with a different configuration. */
+/** Raised when mounting a volume conflicts with an existing volume or op target. */
 export class RcloneVolumeConflictError extends Error {
-  constructor(volumeName: string) {
-    super(`Volume "${volumeName}" is already mounted with a different configuration`);
+  constructor(volumeName: string, detail?: string) {
+    super(
+      detail ??
+        `Volume "${volumeName}" is already mounted with a different configuration`,
+    );
     this.name = 'RcloneVolumeConflictError';
   }
 }

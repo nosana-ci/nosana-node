@@ -65,26 +65,26 @@ export class JobVolumes {
     volumes?: Volume[],
     controller?: AbortController,
     definition?: JobDefinition,
-    teeRuntime?: string,
+    options?: { opId?: string; teeRuntime?: string },
   ): Promise<VolumeMount[]> {
     const mounts: VolumeMount[] = [];
     for (const volume of volumes ?? []) {
       mounts.push(await this.resolveMount(jobId, volume, controller, definition));
     }
-    const staging = await this.resolveStagingMount(mounts, teeRuntime);
+    const staging = await this.resolveStagingMount(mounts, options);
     if (staging) mounts.push(staging);
     return mounts;
   }
 
   /**
-   * Returns the always-on `ro,rslave` staging mount (`/mnt/nosana/volumes`)
-   * so cloud volumes mounted later via the Job API propagate live into running
+   * Returns the always-on `ro,rslave` per-op staging mount (`/mnt/nosana/volumes`)
+   * so cloud volumes mounted later via the Job API propagate live into selected
    * containers. Returns `undefined` when staging is unsupported on this host/TEE,
    * or when an explicit op volume targets `/mnt/nosana/volumes` or a subpath beneath it.
    */
   public async resolveStagingMount(
     existingMounts: readonly VolumeMount[] = [],
-    teeRuntime?: string,
+    options: { opId?: string; teeRuntime?: string } = {},
   ): Promise<VolumeMount | undefined> {
     if (!this.rcloneMounts?.ensureStagingRoot) return undefined;
     const conflicting = existingMounts.find((mount) => isStagingPathConflict(mount.dest));
@@ -94,7 +94,10 @@ export class JobVolumes {
       );
       return undefined;
     }
-    const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot(teeRuntime);
+    const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot(
+      options.opId,
+      options.teeRuntime,
+    );
     if (!hostStagingRoot) return undefined;
     return {
       type: 'bind',

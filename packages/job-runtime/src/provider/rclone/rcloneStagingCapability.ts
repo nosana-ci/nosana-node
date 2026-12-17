@@ -11,6 +11,7 @@ import {
   RcloneStagingUnsupportedError,
   STAGING_VOLUMES_DIR,
 } from './rcloneConfig.js';
+import { opStagingDirKey } from './rcloneOpTargets.js';
 import { decodeContainerLogs } from './rcloneMountProbe.js';
 
 const MOUNTINFO_PATH = '/proc/self/mountinfo';
@@ -231,6 +232,18 @@ export class StagingRootController {
       this.hostRoot = undefined;
       throw error;
     }));
+  }
+
+  /** Ensures `<hostDir>/volumes/<opDirKey>` exists and returns its host path, or `undefined` when unsupported. */
+  public async ensureOpRoot(
+    opId: string,
+    opTeeRuntime?: string,
+  ): Promise<string | undefined> {
+    const root = await this.ensureRoot(opTeeRuntime);
+    if (!root) return undefined;
+    const localOpDir = path.join(this.hostDir, STAGING_VOLUMES_DIR, opStagingDirKey(opId));
+    await fs.mkdir(localOpDir, { recursive: true });
+    return this.orchestration.resolveHostPath(localOpDir);
   }
 
   private async prepareRoot(): Promise<string | undefined> {

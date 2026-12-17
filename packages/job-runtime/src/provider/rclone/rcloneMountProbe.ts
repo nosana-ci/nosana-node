@@ -1,14 +1,17 @@
+import fs from 'node:fs/promises';
 import type { ContainerCreateOptions } from 'dockerode';
 import {
   parseLogFrames,
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
 
+import { abortError, sleep } from '../../utils/abort.js';
 import type { RcloneRcAuth } from './rcloneConfig.js';
 import { probeRcloneRemote, waitForRcloneReady } from './rcloneRcClient.js';
 
 const PROBE_TARGET = '/mnt/check';
 const PROBE_PIDS_LIMIT = 32;
+const BINDINGS_POLL_INTERVAL_MS = 100;
 
 /**
  * Extracts the filesystem type (the field immediately following `-`) for the
@@ -109,6 +112,7 @@ export type VerifySidecarMountParams = {
   controller: AbortController;
   assertAlive: () => Promise<void>;
   verifyMountPropagation?: VerifyMountPropagationFn;
+  bindingsReadyPath?: string;
 };
 
 /** Waits for rclone RC readiness, probes remote S3 access, and confirms host FUSE propagation. */
@@ -124,6 +128,13 @@ export async function verifySidecarMount(params: VerifySidecarMountParams): Prom
     auth: params.rcAuth,
     signal: params.controller.signal,
   });
+  if (params.bindingsReadyPath) {
+    await waitForBindingsReady(params.bindingsReadyPath, {
+      timeoutMs: params.readyTimeoutMs,
+      signal: params.controller.signal,
+      assertAlive: params.assertAlive,
+    });
+  }
   await verifyPropagation({
     orchestration: params.orchestration,
     image: params.image,
@@ -131,6 +142,21 @@ export async function verifySidecarMount(params: VerifySidecarMountParams): Prom
     containerName: params.probeContainerName,
     controller: params.controller,
   });
+}
+
+async function waitForBindingsReady(
+  readyPath: string,
+  options: { timeoutMs: number; signal: AbortSignal; assertAlive: () => Promise<void> },
+): Promise<void> {
+  const deadline = Date.now() + options.timeoutMs;
+  while (Date.now() < deadline) {
+    if (options.signal.aborted) throw abortError(options.signal);
+    const exists = await fs.access(readyPath).then(() => true, () => false);
+    if (exists) return;
+    await options.assertAlive();
+    await sleep(BINDINGS_POLL_INTERVAL_MS, options.signal);
+  }
+  throw new Error('Timed out waiting for rclone mount per-op bind mounts to become ready');
 }
 
 /** Decodes Docker/Podman multiplexed log frames into plain UTF-8 text. */

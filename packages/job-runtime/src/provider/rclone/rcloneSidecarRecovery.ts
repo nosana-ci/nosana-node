@@ -10,12 +10,14 @@ import {
   RCLONE_MOUNT_SERVICE,
   RCLONE_MOUNTED_AT_LABEL,
   RCLONE_VOLUME_NAME_LABEL,
+  RCLONE_VOLUME_OPS_LABEL,
   RCLONE_VOLUME_READONLY_LABEL,
   RCLONE_VOLUME_SOURCE_LABEL,
   type VolumeMountSource,
 } from './rcloneConfig.js';
 import { extractRcloneLogErrors } from './rcloneErrors.js';
 import { decodeContainerLogs } from './rcloneMountProbe.js';
+import { parseOpTargetsLabel } from './rcloneOpTargets.js';
 import { postRcloneRc, type VfsStatsResponse } from './rcloneRcClient.js';
 import {
   buildSidecarLayout,
@@ -91,6 +93,8 @@ export async function tryAdoptRunningSidecar(
       ? labels[RCLONE_VOLUME_READONLY_LABEL] === 'true'
       : layout.mount.readonly;
   const mountedAt = labels?.[RCLONE_MOUNTED_AT_LABEL] ?? layout.mount.mountedAt;
+  const labelOps = parseOpTargetsLabel(labels?.[RCLONE_VOLUME_OPS_LABEL]);
+  const ops = labelOps.length > 0 ? labelOps : layout.mount.ops;
   const candidate: ActiveRcloneMount = {
     ...layout.mount,
     hostDataDir,
@@ -98,6 +102,7 @@ export async function tryAdoptRunningSidecar(
     secrets,
     source,
     readonly,
+    ops,
     mountedAt,
   };
   return (await isSidecarHealthy(orchestration, candidate)) ? candidate : undefined;
@@ -179,6 +184,7 @@ async function recoverSingleSidecar(
   const key = mountTrackingKey(source, volumeName, mountId);
   if (ctx.trackedKeys.has(key)) return undefined;
 
+  const ops = source === 'api' ? parseOpTargetsLabel(labels?.[RCLONE_VOLUME_OPS_LABEL]) : [];
   const layout = buildSidecarLayout({
     jobId: ctx.jobId,
     hostDir: ctx.hostDir,
@@ -186,6 +192,7 @@ async function recoverSingleSidecar(
     volumeName,
     secrets: ctx.knownSecrets,
     source,
+    ops,
     readonly: labels?.[RCLONE_VOLUME_READONLY_LABEL] === 'true',
     mountedAt: labels?.[RCLONE_MOUNTED_AT_LABEL],
   });

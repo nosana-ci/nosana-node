@@ -13,6 +13,7 @@ import {
   RCLONE_MOUNT_ID_LABEL,
   RCLONE_MOUNTED_AT_LABEL,
   RCLONE_VOLUME_NAME_LABEL,
+  RCLONE_VOLUME_OPS_LABEL,
   RCLONE_VOLUME_READONLY_LABEL,
   RCLONE_VOLUME_SOURCE_LABEL,
   RclonePermanentMountError,
@@ -23,6 +24,7 @@ import {
   type RcloneLogLevel,
 } from '../rcloneConfig.js';
 import { RcloneMountManager } from '../RcloneMountManager.js';
+import { opStagingDirKey, serializeOpTargetsLabel } from '../rcloneOpTargets.js';
 import type { StagingCapability } from '../rcloneStagingCapability.js';
 import { rcloneMountId, rcloneVolumeId, type S3RcloneSpec } from '../rcloneVolumeSpec.js';
 
@@ -505,25 +507,40 @@ describe('RcloneMountManager', () => {
     expect(nodeErrors[0]?.error_message).toContain('not a shared mount');
   });
 
-  it('creates and caches the shared staging root directory', async () => {
+  it('creates and caches the staging root and per-op staging directories', async () => {
     const { hostDir, manager, orchestration } = await createHarness();
 
     const first = await manager.ensureStagingRoot();
     const second = await manager.ensureStagingRoot();
+    const trainerDir = await manager.ensureStagingRoot('trainer');
 
     expect(first).toBe(path.join(hostDir, 'volumes'));
     expect(second).toBe(first);
-    expect(orchestration.resolveHostPath).toHaveBeenCalledTimes(1);
-    await expect(fs.stat(first)).resolves.toBeDefined();
+    expect(trainerDir).toBe(path.join(hostDir, 'volumes', opStagingDirKey('trainer')));
+    expect(orchestration.resolveHostPath).toHaveBeenCalledTimes(2);
+    await expect(fs.stat(first!)).resolves.toBeDefined();
+    await expect(fs.stat(trainerDir!)).resolves.toBeDefined();
   });
 
-  it('keeps job-definition mounts isolated from API staging, supports live mount/list/unmount, and keys cache volumes by mountId', async () => {
+  it('keeps job-definition mounts isolated from API staging, supports per-op live mount/list/unmount, rejects target overlaps, and keys cache volumes by mountId', async () => {
     const { manager, orchestration, runContainer } = await createHarness();
+    const trainerOp = {
+      id: 'trainer',
+      target: 'datasets',
+      opDirKey: opStagingDirKey('trainer'),
+      readonly: false,
+    };
+    const evalOp = {
+      id: 'evaluator',
+      target: 'eval-data',
+      opDirKey: opStagingDirKey('evaluator'),
+      readonly: true,
+    };
     const apiSpec: S3RcloneSpec = {
       ...SPEC,
       volumeName: 'datasets',
       remotePath: 'other-bucket/datasets',
-      readonly: true,
+      ops: [trainerOp, evalOp],
     };
 
     const defPath = await manager.ensureMount(SPEC);
@@ -531,21 +548,53 @@ describe('RcloneMountManager', () => {
 
     const firstMount = await manager.mountVolume(apiSpec, { source: 'api' });
     expect(firstMount.alreadyMounted).toBe(false);
-    expect(firstMount.hostDataDir).toMatch(/\/volumes\/datasets$/);
+    expect(firstMount.hostDataDir).toMatch(/\/rclone\/a[a-f0-9]{11}\/mnt\/data$/);
     expect(firstMount.volume).toMatchObject({
       name: 'datasets',
       type: 's3',
-      path: `${CONTAINER_VOLUMES_ROOT}/datasets`,
-      readonly: true,
-      source: 'api',
+      ops: [
+        {
+          id: 'evaluator',
+          target: 'eval-data',
+          path: `${CONTAINER_VOLUMES_ROOT}/eval-data`,
+          readonly: true,
+        },
+        {
+          id: 'trainer',
+          target: 'datasets',
+          path: `${CONTAINER_VOLUMES_ROOT}/datasets`,
+          readonly: false,
+        },
+      ],
     });
 
+    // Idempotent retry with identical spec + ops returns alreadyMounted=true.
     const retryMount = await manager.mountVolume(apiSpec, { source: 'api' });
     expect(retryMount.alreadyMounted).toBe(true);
     expect(runContainer).toHaveBeenCalledTimes(2);
 
+    // Different bucket or different op permissions under the same name -> 409 conflict.
     await expect(
       manager.mountVolume({ ...apiSpec, remotePath: 'different-bucket/other' }, { source: 'api' }),
+    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
+    await expect(
+      manager.mountVolume(
+        { ...apiSpec, ops: [{ ...trainerOp, readonly: true }] },
+        { source: 'api' },
+      ),
+    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
+
+    // Different volume name targeting an overlapping path on the same op -> 409 conflict.
+    await expect(
+      manager.mountVolume(
+        {
+          ...SPEC,
+          volumeName: 'overlapping',
+          remotePath: 'third-bucket/other',
+          ops: [{ ...trainerOp, target: 'datasets/sub' }],
+        },
+        { source: 'api' },
+      ),
     ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
 
     // Job-definition volumes cannot be unmounted through the API path.
@@ -553,6 +602,12 @@ describe('RcloneMountManager', () => {
       RcloneVolumeNotFoundError,
     );
 
+    const recoveredOp = {
+      id: 'trainer',
+      target: 'recovered',
+      opDirKey: opStagingDirKey('trainer'),
+      readonly: false,
+    };
     vi.mocked(orchestration.listContainersByLabels).mockResolvedValueOnce([
       {
         Id: 'recovered-api',
@@ -561,14 +616,26 @@ describe('RcloneMountManager', () => {
           [RCLONE_VOLUME_NAME_LABEL]: 'recovered',
           [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
           [RCLONE_VOLUME_READONLY_LABEL]: 'false',
+          [RCLONE_VOLUME_OPS_LABEL]: serializeOpTargetsLabel([recoveredOp]),
           [RCLONE_MOUNTED_AT_LABEL]: '2026-12-17T09:00:00.000Z',
         },
       } as never,
     ]);
     const listed = await manager.listMounts();
-    expect(listed.map((v) => ({ name: v.name, path: v.path, source: v.source, readonly: v.readonly }))).toEqual([
-      { name: 'datasets', path: `${CONTAINER_VOLUMES_ROOT}/datasets`, source: 'api', readonly: true },
-      { name: 'recovered', path: `${CONTAINER_VOLUMES_ROOT}/recovered`, source: 'api', readonly: false },
+    expect(listed.map((v) => ({ name: v.name, ops: v.ops }))).toEqual([
+      {
+        name: 'datasets',
+        ops: [
+          { id: 'evaluator', target: 'eval-data', path: `${CONTAINER_VOLUMES_ROOT}/eval-data`, readonly: true },
+          { id: 'trainer', target: 'datasets', path: `${CONTAINER_VOLUMES_ROOT}/datasets`, readonly: false },
+        ],
+      },
+      {
+        name: 'recovered',
+        ops: [
+          { id: 'trainer', target: 'recovered', path: `${CONTAINER_VOLUMES_ROOT}/recovered`, readonly: false },
+        ],
+      },
     ]);
     expect(listed[1]?.mountedAt).toBe('2026-12-17T09:00:00.000Z');
 

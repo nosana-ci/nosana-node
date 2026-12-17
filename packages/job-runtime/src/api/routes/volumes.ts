@@ -1,4 +1,5 @@
 import type { Response } from 'express';
+import type { JobDefinition } from '@nosana/kit';
 
 import type { JobRuntimeRequest, JobVolumesPort } from '../types.js';
 
@@ -18,6 +19,17 @@ function errorStatus(error: unknown): number | undefined {
     : undefined;
 }
 
+function collectContainerOpIds(definition?: JobDefinition): Set<string> | undefined {
+  if (!Array.isArray(definition?.ops)) return undefined;
+  const ids = new Set<string>();
+  for (const op of definition.ops) {
+    if (op.type === 'container/run' && typeof op.id === 'string' && op.id.length > 0) {
+      ids.add(op.id);
+    }
+  }
+  return ids;
+}
+
 /**
  * The job owner's signature has already been checked by the router's middleware;
  * this maps volume requests onto an active flow and onto HTTP status codes.
@@ -27,6 +39,7 @@ async function handleVolumeRequest(
   res: Response,
   action: (
     volumes: JobVolumesPort,
+    validOpIds?: ReadonlySet<string>,
   ) => Promise<{ status?: number; body: Record<string, unknown> }>,
 ) {
   if (!req.jobRuntime) {
@@ -42,7 +55,7 @@ async function handleVolumeRequest(
     if (!deps.volumes) {
       throw new VolumeRouteError('Dynamic volume provider is not available', 503);
     }
-    const result = await action(deps.volumes);
+    const result = await action(deps.volumes, collectContainerOpIds(flow.jobDefinition));
     res.status(result.status ?? 200).json(result.body);
   } catch (error) {
     const status = errorStatus(error);
@@ -65,8 +78,8 @@ export function postVolumeMountRoute(
   req: JobRuntimeRequest<Record<string, string>, Record<string, unknown>>,
   res: Response,
 ) {
-  return handleVolumeRequest(req, res, async (volumes) => {
-    const { volume, alreadyMounted } = await volumes.mount(req.body);
+  return handleVolumeRequest(req, res, async (volumes, validOpIds) => {
+    const { volume, alreadyMounted } = await volumes.mount(req.body, validOpIds);
     return {
       status: alreadyMounted ? 200 : 201,
       body: { volume },

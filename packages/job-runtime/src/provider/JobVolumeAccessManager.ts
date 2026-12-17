@@ -5,6 +5,7 @@ import type {
   UnmountVolumeResult,
 } from '../api/types.js';
 import {
+  CONTAINER_VOLUMES_ROOT,
   RclonePermanentMountError,
   RcloneShuttingDownError,
   RcloneStagingUnsupportedError,
@@ -14,6 +15,12 @@ import {
   type RcloneNodeErrorReporter,
 } from './rclone/rcloneConfig.js';
 import type { RcloneMountManager } from './rclone/RcloneMountManager.js';
+import {
+  canonicalizeOpTargets,
+  isValidVolumeTarget,
+  opStagingDirKey,
+  type RcloneOpMountTarget,
+} from './rclone/rcloneOpTargets.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   isValidVolumeName,
@@ -51,8 +58,11 @@ export class JobVolumeAccessManager implements JobVolumesPort {
     private readonly options: JobVolumeAccessOptions = {},
   ) {}
 
-  public async mount(rawRequest: unknown): Promise<MountVolumeResult> {
-    const spec = this.parseMountRequest(rawRequest);
+  public async mount(
+    rawRequest: unknown,
+    validOpIds?: ReadonlySet<string>,
+  ): Promise<MountVolumeResult> {
+    const spec = this.parseMountRequest(rawRequest, validOpIds);
     try {
       const outcome = await this.rcloneMounts.mountVolume(spec, { source: 'api' });
       return { volume: outcome.volume, alreadyMounted: outcome.alreadyMounted };
@@ -80,43 +90,112 @@ export class JobVolumeAccessManager implements JobVolumesPort {
     }
   }
 
-  private parseMountRequest(raw: unknown): S3RcloneSpec {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  private parseMountRequest(
+    raw: unknown,
+    validOpIds?: ReadonlySet<string>,
+  ): S3RcloneSpec {
+    if (!isPlainObject(raw)) {
       throw new JobVolumeAccessError('Volume request body must be a JSON object', 400);
     }
-    const body = raw as Record<string, unknown>;
-    if (!isValidVolumeName(body.name)) {
+    if (!isValidVolumeName(raw.name)) {
       throw new JobVolumeAccessError(
         'Invalid volume name: must be 1-63 chars starting with an alphanumeric character and containing only letters, digits, "_", ".", or "-"',
         400,
       );
     }
-    if (body.readonly !== undefined && typeof body.readonly !== 'boolean') {
-      throw new JobVolumeAccessError('Volume readonly flag must be a boolean', 400);
+    const spec = this.parseVolumeDefinition(raw.name, raw.volume);
+    const ops = parseOpTargets(raw.ops, raw.name, validOpIds);
+    const allReadonly = ops.every((op) => op.readonly);
+    return {
+      ...spec,
+      ...(allReadonly ? { readonly: true } : {}),
+      ops,
+    };
+  }
+
+  private parseVolumeDefinition(name: string, rawVolume: unknown): S3RcloneSpec {
+    if (!isPlainObject(rawVolume)) {
+      throw new JobVolumeAccessError('Volume definition must be a JSON object', 400);
     }
-    if (body.type !== 's3') {
+    if (rawVolume.type !== 's3') {
       throw new JobVolumeAccessError(
         'Unsupported volume type: dynamic mounting currently supports type "s3"',
         400,
       );
     }
-
-    const spec = parseS3VolumeSpec(body.name, body, this.options);
+    const spec = parseS3VolumeSpec(name, rawVolume, this.options);
     if (!spec) {
       void this.options.reportNodeError?.(
         buildCloudVolumeNodeError({
           errorType: 'cloudVolumeConfig',
           errorName: 'InvalidCloudVolumeConfig',
-          message: `API cloud volume "${body.name}" rejected by S3 config/endpoint validation (allowPrivateEndpoints=${this.options.allowPrivateEndpoints === true})`,
+          message: `API cloud volume "${name}" rejected by S3 config/endpoint validation (allowPrivateEndpoints=${this.options.allowPrivateEndpoints === true})`,
         }),
       );
       throw new JobVolumeAccessError(
-        `Cloud volume "${body.name}" has an invalid or disallowed S3 configuration`,
+        `Cloud volume "${name}" has an invalid or disallowed S3 configuration`,
         400,
       );
     }
-    return body.readonly === true ? { ...spec, readonly: true } : spec;
+    return spec;
   }
+}
+
+function parseOpTargets(
+  rawOps: unknown,
+  defaultTarget: string,
+  validOpIds?: ReadonlySet<string>,
+): RcloneOpMountTarget[] {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    throw new JobVolumeAccessError('ops must be a non-empty array of op mount targets', 400);
+  }
+  const seen = new Set<string>();
+  const parsed: RcloneOpMountTarget[] = [];
+  for (const entry of rawOps) {
+    const target = parseSingleOpTarget(entry, defaultTarget, validOpIds);
+    if (seen.has(target.id)) {
+      throw new JobVolumeAccessError(`Duplicate operation "${target.id}" in ops`, 400);
+    }
+    seen.add(target.id);
+    parsed.push(target);
+  }
+  return canonicalizeOpTargets(parsed);
+}
+
+function parseSingleOpTarget(
+  entry: unknown,
+  defaultTarget: string,
+  validOpIds?: ReadonlySet<string>,
+): RcloneOpMountTarget {
+  if (!isPlainObject(entry)) {
+    throw new JobVolumeAccessError('Each entry in ops must be a JSON object', 400);
+  }
+  if (typeof entry.id !== 'string' || entry.id.trim().length === 0) {
+    throw new JobVolumeAccessError('Each op entry must specify a non-empty string id', 400);
+  }
+  if (validOpIds && !validOpIds.has(entry.id)) {
+    throw new JobVolumeAccessError(`Unknown operation "${entry.id}"`, 400);
+  }
+  if (entry.readonly !== undefined && typeof entry.readonly !== 'boolean') {
+    throw new JobVolumeAccessError(`Invalid readonly flag for operation "${entry.id}"`, 400);
+  }
+  const target = entry.target ?? defaultTarget;
+  if (!isValidVolumeTarget(target)) {
+    throw new JobVolumeAccessError(
+      `Invalid target for operation "${entry.id}": must be a relative path under ${CONTAINER_VOLUMES_ROOT} (e.g. "${defaultTarget}")`,
+      400,
+    );
+  }
+  return {
+    id: entry.id,
+    target,
+    opDirKey: opStagingDirKey(entry.id),
+    readonly: entry.readonly === true,
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function mapVolumeError(error: unknown, fallbackMessage: string): JobVolumeAccessError {

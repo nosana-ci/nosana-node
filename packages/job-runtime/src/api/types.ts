@@ -8,9 +8,11 @@ import type {
   FlowState,
   JobDefinition,
   NosanaAuthorization,
+  S3VolumeDefinition,
 } from '@nosana/kit';
 
 import type {
+  MountedVolumeOpView,
   MountedVolumeView,
   UnmountVolumeResult,
 } from '../provider/rclone/rcloneConfig.js';
@@ -99,20 +101,25 @@ export interface SshKeyGrantView {
   expiresAt?: string;
 }
 
-export type { MountedVolumeView, UnmountVolumeResult };
+export type { MountedVolumeOpView, MountedVolumeView, UnmountVolumeResult };
 
-/** Request payload for dynamically mounting a volume via `POST /volumes`. */
+/** Op attachment entry for `POST /volumes`. */
+export type MountVolumeOpRequest = {
+  id: string;
+  /** Relative subpath under `/mnt/nosana/volumes` (defaults to volume `name`). */
+  target?: string;
+  /** Mount read-only inside this op when `true` (defaults to `false`). */
+  readonly?: boolean;
+};
+
+/**
+ * Request payload for dynamically mounting a volume via `POST /volumes`.
+ * `volume` matches an entry in top-level `jobDefinition.volumes`.
+ */
 export type MountVolumeRequest = {
   name: string;
-  type: 's3';
-  bucket?: string;
-  url?: string;
-  IAM: {
-    REGION: string;
-    ACCESS_KEY_ID: string;
-    SECRET_ACCESS_KEY: string;
-  };
-  readonly?: boolean;
+  volume: S3VolumeDefinition;
+  ops: MountVolumeOpRequest[];
 };
 
 /** Outcome of `POST /volumes`: includes `alreadyMounted` for idempotent retries. */
@@ -127,7 +134,7 @@ export type MountVolumeResult = {
  * 409 conflict) are answered with that status; any other error is a 502.
  */
 export interface JobVolumesPort {
-  mount(request: unknown): Promise<MountVolumeResult>;
+  mount(request: unknown, validOpIds?: ReadonlySet<string>): Promise<MountVolumeResult>;
   list(): Promise<MountedVolumeView[]>;
   unmount(name: string): Promise<UnmountVolumeResult>;
 }

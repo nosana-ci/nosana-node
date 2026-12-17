@@ -5,7 +5,6 @@ import {
   DEFAULT_MAX_HOT_VOLUMES,
   RcloneShuttingDownError,
   RcloneVolumeConflictError,
-  RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
   type MountedVolumeView,
   type MountVolumeOutcome,
@@ -14,6 +13,10 @@ import {
   type UnmountVolumeResult,
   type VolumeMountSource,
 } from './rcloneConfig.js';
+import {
+  assertHotVolumeReservation,
+  type RcloneOpMountTarget,
+} from './rcloneOpTargets.js';
 import { removeSidecarResources } from './rcloneSidecar.js';
 import {
   awaitMountWithAbort,
@@ -60,10 +63,10 @@ export class RcloneMountManager {
   private readonly active = new Map<string, ActiveRcloneMount>();
   private readonly pending = new Map<
     string,
-    { mountId: string; promise: Promise<ActiveRcloneMount> }
+    { mountId: string; ops: readonly RcloneOpMountTarget[]; promise: Promise<ActiveRcloneMount> }
   >();
   private readonly unmounting = new Set<string>();
-  private readonly reservedApiKeys = new Set<string>();
+  private readonly reservedApiOps = new Map<string, readonly RcloneOpMountTarget[]>();
   private readonly keyLock = new KeyedAsyncLock();
   private readonly staging: StagingRootController;
   private readonly recordedSecrets = new Set<string>();
@@ -106,9 +109,11 @@ export class RcloneMountManager {
     return this.staging.getCapability();
   }
 
-  /** Ensures `<hostDir>/volumes` exists and returns its host path, or `undefined` when unsupported. */
-  public ensureStagingRoot(opTeeRuntime?: string): Promise<string | undefined> {
-    return this.staging.ensureRoot(opTeeRuntime);
+  /** Ensures `<hostDir>/volumes[/<opDirKey>]` exists and returns its host path, or `undefined` when unsupported. */
+  public ensureStagingRoot(opId?: string, opTeeRuntime?: string): Promise<string | undefined> {
+    return opId
+      ? this.staging.ensureOpRoot(opId, opTeeRuntime)
+      : this.staging.ensureRoot(opTeeRuntime);
   }
 
   /** Ensures a live, verified job-definition rclone mount exists for `spec` and returns its host path. */
@@ -161,7 +166,6 @@ export class RcloneMountManager {
       await this.adoptRecoveredApiSidecars();
       const mount = this.active.get(key);
       if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
-
       this.unmounting.add(key);
       this.active.delete(key);
       if (this.active.size === 0) this.spaceWatcher?.stop();
@@ -170,11 +174,7 @@ export class RcloneMountManager {
           mount,
           buildTeardownContext(this.orchestration, this.options),
         );
-        return {
-          name: volumeName,
-          flushed: !flushError,
-          ...(flushError ? { flushError } : {}),
-        };
+        return { name: volumeName, flushed: !flushError, ...(flushError ? { flushError } : {}) };
       } finally {
         this.unmounting.delete(key);
       }
@@ -246,7 +246,7 @@ export class RcloneMountManager {
       return toMountOutcome(mount, false);
     }
 
-    const reused = await this.reuseOrReserveApiSlot(key, mountId, spec.volumeName, source);
+    const reused = await this.reuseOrReserveApiSlot(key, mountId, spec, source);
     if (reused) return toMountOutcome(reused, true);
 
     try {
@@ -254,23 +254,23 @@ export class RcloneMountManager {
       const mount = await awaitMountWithAbort(this.options, promise, spec, source, controller);
       return toMountOutcome(mount, false);
     } finally {
-      this.reservedApiKeys.delete(key);
+      this.reservedApiOps.delete(key);
     }
   }
 
   private async reuseOrReserveApiSlot(
     key: string,
     mountId: string,
-    volumeName: string,
+    spec: S3RcloneSpec,
     source: VolumeMountSource,
   ): Promise<ActiveRcloneMount | undefined> {
-    const reused = await this.checkHealthyOrReset(key, volumeName, mountId);
+    const reused = await this.checkHealthyOrReset(key, spec.volumeName, mountId);
     if (reused || source !== 'api') return reused;
 
     await this.adoptRecoveredApiSidecars();
-    const adopted = await this.checkHealthyOrReset(key, volumeName, mountId);
+    const adopted = await this.checkHealthyOrReset(key, spec.volumeName, mountId);
     if (adopted) return adopted;
-    this.reserveHotVolumeSlot(key);
+    this.reserveHotVolumeSlot(key, spec.volumeName, spec.ops ?? []);
     return undefined;
   }
 
@@ -286,32 +286,33 @@ export class RcloneMountManager {
     }
   }
 
-  private reserveHotVolumeSlot(key: string): void {
-    const apiKeys = new Set<string>(this.reservedApiKeys);
-    for (const [k, m] of this.active) if (m.source === 'api') apiKeys.add(k);
-    for (const k of this.pending.keys()) if (isApiTrackingKey(k)) apiKeys.add(k);
-    if (!apiKeys.has(key) && apiKeys.size >= this.maxHotVolumes) {
-      throw new RcloneVolumeLimitError(this.maxHotVolumes);
-    }
-    this.reservedApiKeys.add(key);
-  }
-
-  private joinInFlightMount(
+  private reserveHotVolumeSlot(
     key: string,
     volumeName: string,
-    mountId: string,
-  ): Promise<ActiveRcloneMount> | undefined {
+    incomingOps: readonly RcloneOpMountTarget[],
+  ): void {
+    assertHotVolumeReservation({
+      key,
+      volumeName,
+      incomingOps,
+      maxHotVolumes: this.maxHotVolumes,
+      existingEntries: [
+        ...[...this.reservedApiOps].map(([k, ops]) => ({ key: k, ops })),
+        ...[...this.active].filter(([, m]) => m.source === 'api').map(([k, m]) => ({ key: k, ops: m.ops })),
+        ...[...this.pending].filter(([k]) => isApiTrackingKey(k)).map(([k, e]) => ({ key: k, ops: e.ops })),
+      ],
+    });
+    this.reservedApiOps.set(key, incomingOps);
+  }
+
+  private joinInFlightMount(key: string, volumeName: string, mountId: string): Promise<ActiveRcloneMount> | undefined {
     const inFlight = this.pending.get(key);
     if (!inFlight) return undefined;
     if (inFlight.mountId !== mountId) throw new RcloneVolumeConflictError(volumeName);
     return inFlight.promise;
   }
 
-  private async checkHealthyOrReset(
-    key: string,
-    volumeName: string,
-    mountId: string,
-  ): Promise<ActiveRcloneMount | undefined> {
+  private async checkHealthyOrReset(key: string, volumeName: string, mountId: string): Promise<ActiveRcloneMount | undefined> {
     const existing = this.active.get(key);
     if (!existing) return undefined;
     if (!(await isSidecarHealthy(this.orchestration, existing))) {
@@ -355,7 +356,7 @@ export class RcloneMountManager {
       .finally(() => {
         this.pending.delete(key);
       });
-    this.pending.set(key, { mountId, promise });
+    this.pending.set(key, { mountId, ops: spec.ops ?? [], promise });
     return promise;
   }
 

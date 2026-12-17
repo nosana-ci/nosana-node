@@ -12,20 +12,29 @@ const VOLUMES_ROOT = '/mnt/nosana/volumes';
 
 const MOUNT_BODY = {
   name: 'datasets',
-  type: 's3',
-  bucket: 'my-bucket/datasets',
-  url: 'https://r2.example.com',
-  IAM: {
-    REGION: 'auto',
-    ACCESS_KEY_ID: 'key-id',
-    SECRET_ACCESS_KEY: 'secret-key',
+  volume: {
+    type: 's3',
+    bucket: 'my-bucket/datasets',
+    url: 'https://r2.example.com',
+    IAM: {
+      REGION: 'auto',
+      ACCESS_KEY_ID: 'key-id',
+      SECRET_ACCESS_KEY: 'secret-key',
+    },
   },
+  ops: [{ id: 'trainer', target: 'datasets', readonly: false }],
 };
 
 describe('Volume routes', () => {
   let server: JobRuntimeServer;
   let base: string;
-  let flow: { id: string; state: { status: string } } | undefined;
+  let flow:
+    | {
+        id: string;
+        state: { status: string };
+        jobDefinition?: { ops: Array<{ id: string; type: string }> };
+      }
+    | undefined;
   let volumes: {
     mount: ReturnType<typeof vi.fn>;
     list: ReturnType<typeof vi.fn>;
@@ -44,25 +53,44 @@ describe('Volume routes', () => {
     });
 
   beforeEach(async () => {
-    flow = { id: JOB, state: { status: 'running' } };
+    flow = {
+      id: JOB,
+      state: { status: 'running' },
+      jobDefinition: {
+        ops: [
+          { id: 'trainer', type: 'container/run' },
+          { id: 'evaluator', type: 'container/run' },
+        ],
+      },
+    };
     volumes = {
       mount: vi.fn().mockResolvedValue({
         alreadyMounted: false,
         volume: {
           name: 'datasets',
           type: 's3',
-          path: `${VOLUMES_ROOT}/datasets`,
-          readonly: false,
-          source: 'api',
+          ops: [
+            {
+              id: 'trainer',
+              target: 'datasets',
+              path: `${VOLUMES_ROOT}/datasets`,
+              readonly: false,
+            },
+          ],
         },
       }),
       list: vi.fn().mockResolvedValue([
         {
-          name: 'workspace',
+          name: 'datasets',
           type: 's3',
-          path: `${VOLUMES_ROOT}/workspace`,
-          readonly: false,
-          source: 'job-definition',
+          ops: [
+            {
+              id: 'trainer',
+              target: 'datasets',
+              path: `${VOLUMES_ROOT}/datasets`,
+              readonly: false,
+            },
+          ],
         },
       ]),
       unmount: vi.fn().mockResolvedValue({ name: 'datasets', flushed: true }),
@@ -106,21 +134,31 @@ describe('Volume routes', () => {
       volume: {
         name: 'datasets',
         type: 's3',
-        path: `${VOLUMES_ROOT}/datasets`,
-        readonly: false,
-        source: 'api',
+        ops: [
+          {
+            id: 'trainer',
+            target: 'datasets',
+            path: `${VOLUMES_ROOT}/datasets`,
+            readonly: false,
+          },
+        ],
       },
     });
-    expect(volumes.mount).toHaveBeenCalledWith(MOUNT_BODY);
+    expect(volumes.mount).toHaveBeenCalledWith(MOUNT_BODY, new Set(['trainer', 'evaluator']));
 
     volumes.mount.mockResolvedValueOnce({
       alreadyMounted: true,
       volume: {
         name: 'datasets',
         type: 's3',
-        path: `${VOLUMES_ROOT}/datasets`,
-        readonly: false,
-        source: 'api',
+        ops: [
+          {
+            id: 'trainer',
+            target: 'datasets',
+            path: `${VOLUMES_ROOT}/datasets`,
+            readonly: false,
+          },
+        ],
       },
     });
     const idempotent = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
@@ -131,11 +169,16 @@ describe('Volume routes', () => {
     expect(await listed.json()).toEqual({
       volumes: [
         {
-          name: 'workspace',
+          name: 'datasets',
           type: 's3',
-          path: `${VOLUMES_ROOT}/workspace`,
-          readonly: false,
-          source: 'job-definition',
+          ops: [
+            {
+              id: 'trainer',
+              target: 'datasets',
+              path: `${VOLUMES_ROOT}/datasets`,
+              readonly: false,
+            },
+          ],
         },
       ],
     });

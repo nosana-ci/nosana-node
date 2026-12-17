@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 import { checkJobDefinition } from '../../../runtime/checkJobDefinition.js';
 import { parseRcloneSizeBytes } from '../rcloneConfig.js';
+import { buildRcloneMountCmd } from '../rcloneMountCommand.js';
 import {
   buildRcloneEnv,
-  buildRcloneMountCmd,
   getLocalDeclaredVolumeNames,
   isCloudVolume,
   isValidVolumeName,
@@ -256,6 +256,25 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
       },
     );
     expect(roCmd).toContain('--read-only');
+
+    const opCmd = buildRcloneMountCmd(spec, {
+      mountTarget: '/mnt/rclone/data',
+      cacheDir: '/cache',
+      cacheMaxSize: '10G',
+      minFreeSpace: '25G',
+      rcSocketPath: '/rc/rclone.sock',
+      bindTargets: [
+        { path: '/volumes/op-111111111111/datasets', readonly: false },
+        { path: '/volumes/op-222222222222/models/v1', readonly: true },
+      ],
+      bindingsReadyFile: '/rc/bindings-ready',
+    });
+    expect(opCmd).toContain('/rc/bindings-ready');
+    expect(opCmd).toContain('/volumes/op-111111111111/datasets');
+    expect(opCmd).toContain('/volumes/op-222222222222/models/v1');
+    expect(opCmd[0]).toContain('mount -o remount,bind,ro "$TARGET" /tmp/ro-mnt');
+    // Verify the multi-op bind wrapper parses cleanly under POSIX sh.
+    expect(() => execFileSync('sh', ['-n'], { input: opCmd[0] })).not.toThrow();
   });
 
   it('parses rclone size strings into bytes', () => {
