@@ -1,23 +1,31 @@
+import path from 'node:path';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
+import { safeRemoveMountTree } from '../../host/safeRemoveMountTree.js';
 import {
   parseRcloneSizeBytes,
+  STAGING_VOLUMES_DIR,
   type RcloneMountConfig,
   type RcloneMountReporter,
   type RcloneNodeErrorReporter,
   type RcloneSpaceReclaimer,
+  type RcloneUnmountReport,
 } from './rcloneConfig.js';
 import { formatFlushOutcomeError } from './rcloneErrors.js';
 import { formatFlushProgress, waitForVfsFlush } from './rcloneFlush.js';
+import { removeSidecarResources } from './rcloneSidecar.js';
+import type { ActiveRcloneMount } from './rcloneSidecarLayout.js';
 import {
+  discoverUntrackedSidecars,
   isSidecarStopped,
   readSanitizedSidecarLogs,
-  removeSidecarResources,
-  type ActiveRcloneMount,
-} from './rcloneSidecar.js';
+  sweepOrphanedSidecars,
+} from './rcloneSidecarRecovery.js';
 import { buildCloudVolumeNodeError, formatUserFlushError } from './rcloneUserErrors.js';
 
 const FLUSH_LOG_INTERVAL_MS = 5_000;
+const DEFAULT_FLUSH_STALL_TIMEOUT_MS = 60_000;
+const DEFAULT_FLUSH_MAX_WAIT_MS = 30 * 60_000;
 
 export type TeardownMountContext = {
   orchestration: ContainerOrchestrationInterface;
@@ -28,6 +36,29 @@ export type TeardownMountContext = {
   report?: RcloneMountReporter;
   reportNodeError?: RcloneNodeErrorReporter;
 };
+
+/** Builds a `TeardownMountContext` with default stall/max flush timeouts. */
+export function buildTeardownContext(
+  orchestration: ContainerOrchestrationInterface,
+  options: {
+    config: RcloneMountConfig;
+    flushStallTimeoutMs?: number;
+    flushMaxWaitMs?: number;
+    reclaimSpace?: RcloneSpaceReclaimer;
+    report?: RcloneMountReporter;
+    reportNodeError?: RcloneNodeErrorReporter;
+  },
+): TeardownMountContext {
+  return {
+    orchestration,
+    config: options.config,
+    stallTimeoutMs: options.flushStallTimeoutMs ?? DEFAULT_FLUSH_STALL_TIMEOUT_MS,
+    maxWaitMs: options.flushMaxWaitMs ?? DEFAULT_FLUSH_MAX_WAIT_MS,
+    reclaimSpace: options.reclaimSpace,
+    report: options.report,
+    reportNodeError: options.reportNodeError,
+  };
+}
 
 /**
  * Flushes a single rclone mount's VFS writeback queue, enriches any failure
@@ -109,6 +140,47 @@ export function collectTeardownErrors(
     }
   }
   return errors;
+}
+
+/**
+ * Discovers any untracked sidecars, flushes and tears down every active and
+ * recovered mount, sweeps orphaned containers, and safely removes staging/rclone dirs.
+ */
+export async function teardownAllRcloneMounts(params: {
+  jobId: string;
+  hostDir: string;
+  mounts: readonly ActiveRcloneMount[];
+  trackedKeys: ReadonlySet<string>;
+  knownSecrets: readonly string[];
+  ctx: TeardownMountContext;
+}): Promise<RcloneUnmountReport> {
+  const { jobId, hostDir, mounts, trackedKeys, ctx } = params;
+  const recovered = await discoverUntrackedSidecars(
+    ctx.orchestration,
+    jobId,
+    hostDir,
+    trackedKeys,
+    params.knownSecrets,
+  );
+  const secrets = new Set<string>(params.knownSecrets);
+  for (const mount of recovered) {
+    for (const s of mount.secrets) if (s) secrets.add(s);
+  }
+  const allSecrets = [...secrets];
+
+  const settled = await Promise.allSettled(
+    [...mounts, ...recovered].map((mount) => teardownRcloneMount(mount, ctx)),
+  );
+  const errors = collectTeardownErrors(settled, allSecrets, ctx.reportNodeError);
+
+  await sweepOrphanedSidecars(ctx.orchestration, jobId);
+  await safeRemoveMountTree(path.join(hostDir, STAGING_VOLUMES_DIR), {
+    allowLazyUnmount: true,
+  });
+  await safeRemoveMountTree(path.join(hostDir, 'rclone'), {
+    allowLazyUnmount: true,
+  });
+  return { errors };
 }
 
 async function enrichFlushResult(

@@ -8,7 +8,14 @@ import type {
   FlowState,
   JobDefinition,
   NosanaAuthorization,
+  S3VolumeDefinition,
 } from '@nosana/kit';
+
+import type {
+  MountedVolumeOpView,
+  MountedVolumeView,
+  UnmountVolumeResult,
+} from '../provider/rclone/rcloneConfig.js';
 
 /**
  * The job-facing API surface, extracted behind ports so the same routes,
@@ -94,6 +101,52 @@ export interface SshKeyGrantView {
   expiresAt?: string;
 }
 
+export type { MountedVolumeOpView, MountedVolumeView, UnmountVolumeResult };
+
+/** Op attachment entry for `POST /volumes`. */
+export type MountVolumeOpRequest = {
+  id: string;
+  /** Relative subpath under `/mnt/nosana/volumes` (defaults to volume `name`). */
+  target?: string;
+  /** Mount read-only inside this op when `true` (defaults to `false`). */
+  readonly?: boolean;
+};
+
+/**
+ * Request payload for dynamically mounting a volume via `POST /volumes`.
+ * `volume` matches an entry in top-level `jobDefinition.volumes`.
+ */
+export type MountVolumeRequest = {
+  name: string;
+  volume: S3VolumeDefinition;
+  ops: MountVolumeOpRequest[];
+};
+
+/** Outcome of `POST /volumes`: includes `alreadyMounted` for idempotent retries. */
+export type MountVolumeResult = {
+  volume: MountedVolumeView;
+  alreadyMounted: boolean;
+};
+
+/** Operation eligibility context derived from the active job definition. */
+export type MountVolumeOpContext = {
+  /** Eligible `container/run` operation IDs that receive `/mnt/nosana/volumes`. */
+  validOpIds: ReadonlySet<string>;
+  /** `container/run` ops whose explicit volume `dest` occupies `/mnt/nosana/volumes`. */
+  stagingSkippedOpIds?: ReadonlySet<string>;
+};
+
+/**
+ * Dynamic volume management behind `/volumes` and `/volumes/:name`.
+ * Errors carrying a numeric `status` (e.g. 400 invalid spec, 404 not mounted,
+ * 409 conflict) are answered with that status; any other error is a 502.
+ */
+export interface JobVolumesPort {
+  mount(request: unknown, opContext?: MountVolumeOpContext): Promise<MountVolumeResult>;
+  list(): Promise<MountedVolumeView[]>;
+  unmount(name: string): Promise<UnmountVolumeResult>;
+}
+
 /**
  * Key management for a job's SSH sidecars (the host's Provider). Errors
  * carrying a numeric `status` (e.g. 404 inactive job, 503 SSH not enabled)
@@ -143,6 +196,8 @@ export interface JobRuntimeDeps {
   serviceStatus?: (jobId: string) => string;
   /** SSH key management behind `/ssh/*`. Absent → 503. */
   ssh?: SshAccessPort;
+  /** Dynamic cloud volume management behind `/volumes*`. Absent → 503. */
+  volumes?: JobVolumesPort;
   /** Web terminal behind WS `/terminal`. Absent → refused. */
   terminal?: JobTerminalPort;
   /** The cluster a terminal grant must name ('mainnet' | 'devnet'). Absent →
@@ -165,12 +220,14 @@ export interface JobRuntimeDeps {
 }
 
 /**
- * The two route groups. `engine` needs the host's task manager and flow
- * records (info, results, job definition, operations, endpoints, stop, node
- * log and state streams); `runtime` needs only the container runtime (stats,
- * container logs, terminal, SSH keys).
+ * The route groups. `engine` needs the host's task manager and flow records
+ * (info, results, job definition, operations, endpoints, stop, node log and
+ * state streams); `runtime` needs only the container runtime (stats, container
+ * logs, terminal, SSH keys); `volumes` is Job-API-only dynamic volume
+ * management (`/volumes`, `/volumes/:name`), not served under the deprecated
+ * `/job/:jobId` node API prefix.
  */
-export type JobRuntimeGroup = 'engine' | 'runtime';
+export type JobRuntimeGroup = 'engine' | 'runtime' | 'volumes';
 
 export interface JobRuntimeGroupOptions {
   /** The route groups to serve. Default: both. */

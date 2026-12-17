@@ -17,6 +17,7 @@ export type VfsDiskCacheStats = {
 };
 
 export type VfsStatsResponse = {
+  inUse?: number;
   diskCache?: Partial<VfsDiskCacheStats>;
 };
 

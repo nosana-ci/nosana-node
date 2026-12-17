@@ -6,24 +6,16 @@ import type {
   VolumeDefinition,
 } from '@nosana/kit';
 
-import {
-  DEFAULT_DIR_CACHE_TIME,
-  DEFAULT_RCLONE_CON_TIMEOUT,
-  DEFAULT_RCLONE_IO_TIMEOUT,
-  DEFAULT_RCLONE_LOW_LEVEL_RETRIES,
-  DEFAULT_RCLONE_RETRIES,
-  DEFAULT_RCLONE_RETRIES_SLEEP,
-  DEFAULT_S3_CHUNK_SIZE,
-  DEFAULT_S3_UPLOAD_CONCURRENCY,
-  DEFAULT_VFS_CACHE_POLL_INTERVAL,
-  DEFAULT_VFS_READ_AHEAD,
-  DEFAULT_VFS_READ_CHUNK_STREAMS,
-  type RcloneRcAuth,
-} from './rcloneConfig.js';
+import type { RcloneRcAuth } from './rcloneConfig.js';
 import { validateS3EndpointUrl } from './rcloneEndpointGuard.js';
+import {
+  canonicalizeOpTargets,
+  type RcloneOpMountTarget,
+  type SidecarBindTarget,
+} from './rcloneOpTargets.js';
 
 export type S3RcloneSpec = {
-  /** Logical volume name from `JobDefinition.volumes` (used in logs and errors). */
+  /** Logical volume name from `JobDefinition.volumes` or Job API (used in staging path, logs, and errors). */
   volumeName: string;
   /** Bucket and optional key prefix as passed to `rclone mount remote:<remotePath>`. */
   remotePath: string;
@@ -33,7 +25,25 @@ export type S3RcloneSpec = {
   /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
   endpoint?: string;
   forcePathStyle: boolean;
+  /** Mount the FUSE filesystem itself read-only (`rclone mount --read-only`). */
+  readonly?: boolean;
+  /** Per-op attachments for dynamic Job API volumes (omitted for job-definition volumes). */
+  ops?: readonly RcloneOpMountTarget[];
 };
+
+/** Safe Docker/Podman and staging-directory volume identifier (matches `@nosana/types`). */
+export const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+/** Bounded length so volume names stay well below Linux NAME_MAX and container name limits. */
+export const MAX_VOLUME_NAME_LENGTH = 63;
+
+/** Returns true when `value` is a safe single-segment volume name. */
+export function isValidVolumeName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_VOLUME_NAME_LENGTH &&
+    VOLUME_NAME_PATTERN.test(value)
+  );
+}
 
 export type RcloneMountCmdOptions = {
   mountTarget: string;
@@ -41,6 +51,8 @@ export type RcloneMountCmdOptions = {
   cacheMaxSize: string;
   minFreeSpace: string;
   rcSocketPath: string;
+  bindTargets?: readonly SidecarBindTarget[];
+  bindingsReadyFile?: string;
 };
 
 export type ParseS3VolumeOptions = {
@@ -137,6 +149,11 @@ export function getLocalDeclaredVolumeNames(definition: JobDefinition): string[]
     .map(([name]) => name);
 }
 
+/** Deterministic 12-char hex id for a logical volume name (safe for container names and unix sockets). */
+export function rcloneVolumeId(volumeName: string): string {
+  return crypto.createHash('sha256').update(volumeName).digest('hex').slice(0, 12);
+}
+
 /** Deterministic 12-char hex id for deduplicating identical cloud mounts in a job. */
 export function rcloneMountId(spec: S3RcloneSpec): string {
   const secretHash = crypto
@@ -144,17 +161,27 @@ export function rcloneMountId(spec: S3RcloneSpec): string {
     .update(spec.secretAccessKey)
     .digest('hex')
     .slice(0, 16);
+  const opFields = spec.ops?.length
+    ? [
+        canonicalizeOpTargets(spec.ops).map(({ id, target, readonly }) => [
+          id,
+          target,
+          readonly,
+        ]),
+      ]
+    : [];
+  const fields = [
+    spec.endpoint ?? '',
+    spec.remotePath,
+    spec.region,
+    spec.accessKeyId,
+    secretHash,
+    ...(spec.readonly ? ['ro'] : []),
+    ...opFields,
+  ];
   return crypto
     .createHash('sha256')
-    .update(
-      JSON.stringify([
-        spec.endpoint ?? '',
-        spec.remotePath,
-        spec.region,
-        spec.accessKeyId,
-        secretHash,
-      ]),
-    )
+    .update(JSON.stringify(fields))
     .digest('hex')
     .slice(0, 12);
 }
@@ -183,73 +210,6 @@ export function buildRcloneEnv(spec: S3RcloneSpec, rcAuth?: RcloneRcAuth): strin
     env.push(`RCLONE_RC_USER=${rcAuth.user}`, `RCLONE_RC_PASS=${rcAuth.pass}`);
   }
   return env;
-}
-
-/**
- * Builds the `sh -c` argv for the rclone sidecar. Setting `umask 000` inside a
- * `0o700` RC directory lets the unprivileged job-runtime user connect to the RC
- * unix socket while preventing other host users from traversing into it; RC auth
- * is enforced via `RCLONE_RC_USER`/`RCLONE_RC_PASS` env vars.
- */
-export function buildRcloneMountCmd(
-  spec: S3RcloneSpec,
-  options: RcloneMountCmdOptions,
-  hasRcAuth = true,
-): string[] {
-  const rcAuthFlags = hasRcAuth ? [] : ['--rc-no-auth'];
-  return [
-    'umask 000 && exec rclone "$@"',
-    '--',
-    'mount',
-    `remote:${spec.remotePath}`,
-    options.mountTarget,
-    '--config',
-    '/dev/null',
-    '--allow-other',
-    '--umask',
-    '0000',
-    '--vfs-cache-mode',
-    'full',
-    '--vfs-cache-max-size',
-    options.cacheMaxSize,
-    '--vfs-cache-min-free-space',
-    options.minFreeSpace,
-    '--vfs-cache-poll-interval',
-    DEFAULT_VFS_CACHE_POLL_INTERVAL,
-    '--vfs-write-back',
-    '5s',
-    '--vfs-read-chunk-streams',
-    DEFAULT_VFS_READ_CHUNK_STREAMS,
-    '--vfs-read-ahead',
-    DEFAULT_VFS_READ_AHEAD,
-    '--s3-chunk-size',
-    DEFAULT_S3_CHUNK_SIZE,
-    '--s3-upload-concurrency',
-    DEFAULT_S3_UPLOAD_CONCURRENCY,
-    '--dir-cache-time',
-    DEFAULT_DIR_CACHE_TIME,
-    '--use-server-modtime',
-    '--vfs-fast-fingerprint',
-    '--retries',
-    DEFAULT_RCLONE_RETRIES,
-    '--retries-sleep',
-    DEFAULT_RCLONE_RETRIES_SLEEP,
-    '--low-level-retries',
-    DEFAULT_RCLONE_LOW_LEVEL_RETRIES,
-    '--contimeout',
-    DEFAULT_RCLONE_CON_TIMEOUT,
-    '--timeout',
-    DEFAULT_RCLONE_IO_TIMEOUT,
-    '--use-json-log',
-    '--log-level',
-    'INFO',
-    '--cache-dir',
-    options.cacheDir,
-    '--rc',
-    '--rc-addr',
-    `unix://${options.rcSocketPath}`,
-    ...rcAuthFlags,
-  ];
 }
 
 function isS3VolumeDefinition(value: unknown): value is S3VolumeDefinition {

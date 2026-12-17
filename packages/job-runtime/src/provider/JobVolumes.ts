@@ -3,7 +3,11 @@ import { OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import type { CloudVolumeMounter, VolumeMount } from './ports.js';
-import type { RcloneNodeErrorReporter } from './rclone/rcloneConfig.js';
+import {
+  CONTAINER_VOLUMES_ROOT,
+  type RcloneNodeErrorReporter,
+} from './rclone/rcloneConfig.js';
+import { isStagingPathConflict } from './rclone/rcloneOpTargets.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   getCloudVolumeSpec,
@@ -62,13 +66,47 @@ export class JobVolumes {
     volumes?: Volume[],
     controller?: AbortController,
     definition?: JobDefinition,
+    options?: { opId?: string; teeRuntime?: string },
   ): Promise<VolumeMount[]> {
-    if (!volumes?.length) return [];
     const mounts: VolumeMount[] = [];
-    for (const volume of volumes) {
+    for (const volume of volumes ?? []) {
       mounts.push(await this.resolveMount(jobId, volume, controller, definition));
     }
+    const staging = await this.resolveStagingMount(mounts, options);
+    if (staging) mounts.push(staging);
     return mounts;
+  }
+
+  /**
+   * Returns the always-on `ro,rslave` per-op staging mount (`/mnt/nosana/volumes`)
+   * so cloud volumes mounted later via the Job API propagate live into selected
+   * containers. Returns `undefined` when staging is unsupported on this host/TEE,
+   * or when an explicit op volume targets `/mnt/nosana/volumes` or a subpath beneath it.
+   */
+  public async resolveStagingMount(
+    existingMounts: readonly VolumeMount[] = [],
+    options: { opId?: string; teeRuntime?: string } = {},
+  ): Promise<VolumeMount | undefined> {
+    if (!this.rcloneMounts?.ensureStagingRoot || !options.opId) return undefined;
+    const conflicting = existingMounts.find((mount) => isStagingPathConflict(mount.dest));
+    if (conflicting) {
+      console.warn(
+        `Skipping default dynamic volumes mount at ${CONTAINER_VOLUMES_ROOT}: operation explicitly mounts "${conflicting.dest}"`,
+      );
+      return undefined;
+    }
+    const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot(
+      options.opId,
+      options.teeRuntime,
+    );
+    if (!hostStagingRoot) return undefined;
+    return {
+      type: 'bind',
+      name: hostStagingRoot,
+      dest: CONTAINER_VOLUMES_ROOT,
+      readonly: true,
+      propagation: 'rslave',
+    };
   }
 
   /** Re-adopts already-running S3 sidecars when a restarted sidecar resumes a container. */

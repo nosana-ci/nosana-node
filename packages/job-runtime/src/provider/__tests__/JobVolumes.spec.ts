@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { JobVolumes, jobVolumeName } from '../JobVolumes.js';
+import { CONTAINER_VOLUMES_ROOT } from '../rclone/rcloneConfig.js';
 
 function createFixture() {
   const created = new Set<string>();
@@ -193,5 +194,41 @@ describe('JobVolumes', () => {
         error_name: 'InvalidCloudVolumeConfig',
       }),
     );
+  });
+
+  it('returns an ro,rslave staging mount at /mnt/nosana/volumes when the cloud driver supports staging', async () => {
+    const { orchestration } = createFixture();
+    const rcloneMounts = {
+      ensureStagingRoot: vi.fn(async () => '/host/jobs/job-1/volumes'),
+      ensureMount: vi.fn(async () => '/host/jobs/job-1/volumes/workspace'),
+      unmountAll: vi.fn(async () => ({ errors: [] })),
+    };
+    const jobVolumes = new JobVolumes(orchestration, rcloneMounts);
+
+    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toEqual({
+      type: 'bind',
+      name: '/host/jobs/job-1/volumes',
+      dest: CONTAINER_VOLUMES_ROOT,
+      readonly: true,
+      propagation: 'rslave',
+    });
+
+    expect(
+      await jobVolumes.resolveStagingMount(
+        [{ name: 'custom', dest: `${CONTAINER_VOLUMES_ROOT}/` }],
+        { opId: 'trainer' },
+      ),
+    ).toBeUndefined();
+    expect(
+      await jobVolumes.resolveStagingMount(
+        [{ name: 'nested', dest: `${CONTAINER_VOLUMES_ROOT}/subpath` }],
+        { opId: 'trainer' },
+      ),
+    ).toBeUndefined();
+    expect(await jobVolumes.resolveStagingMount()).toBeUndefined();
+    expect(rcloneMounts.ensureStagingRoot).toHaveBeenCalledTimes(1);
+
+    rcloneMounts.ensureStagingRoot.mockResolvedValueOnce(undefined as never);
+    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toBeUndefined();
   });
 });

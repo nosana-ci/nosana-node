@@ -5,7 +5,10 @@ import { createServer, Server } from 'http';
 import type { Socket } from 'net';
 
 import type { JobRuntimeDeps } from './api/types.js';
-import { createJobRuntimeHandler } from './api/router.js';
+import {
+  createJobRuntimeHandler,
+  NODE_COMPAT_JOB_RUNTIME_GROUPS,
+} from './api/router.js';
 import { JOB_RUNTIME_PATHS } from './api/paths.js';
 import { createJobRuntimeWsConnectionHandler } from './api/wsHandler.js';
 
@@ -18,8 +21,9 @@ const WS_MAX_PAYLOAD = 1024 * 1024;
 
 /**
  * The sidecar's HTTP + WS server for its one job: the whole job API, since the
- * job runs here. The same paths are served twice so a client can use either
- * base: flat at `/` and under `/job/<jobAddress>` like the node. A
+ * job runs here. Legacy node-compatible paths (`engine`, `runtime`) are also
+ * served under `/job/<jobAddress>` for the node's deprecated proxy; newer
+ * Job-API-only routes (such as `/volumes`) are served flat at `/` only. A
  * `/job/<other id>` request falls through to a 404. `GET /` answers the job
  * address, unauthenticated, as liveness (the node answers its own address).
  * The flat mount answers only the job API's paths, so any other path is a 404
@@ -45,8 +49,11 @@ export class JobRuntimeServer {
     });
     this.app.use(
       '/job/:jobId',
-      createJobRuntimeHandler(deps, (req) =>
-        req.params.jobId === this.jobAddress ? this.jobAddress : undefined,
+      createJobRuntimeHandler(
+        deps,
+        (req) =>
+          req.params.jobId === this.jobAddress ? this.jobAddress : undefined,
+        { groups: NODE_COMPAT_JOB_RUNTIME_GROUPS },
       ),
     );
     this.app.all(
