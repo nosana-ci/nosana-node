@@ -181,7 +181,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller, flow.jobDefinition);
+        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller, flow.jobDefinition, teeRuntime);
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -264,12 +264,6 @@ export class ContainerProvider implements OrchestrationProvider {
             flow.project,
           );
           volumes.push(...resourceVolumes);
-        }
-
-        // Host bind-propagation does not cross VM boundaries (SEV-SNP).
-        if (teeRuntime !== 'SEV-SNP') {
-          const stagingMount = await this.jobVolumes.resolveStagingMount(volumes);
-          if (stagingMount) volumes.push(stagingMount);
         }
 
         const createContainerOptions: RunContainerArgs = {

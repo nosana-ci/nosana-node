@@ -29,6 +29,7 @@ import {
 import {
   buildSidecarLayout,
   toMountedVolumeView,
+  toMountOutcome,
   type ActiveRcloneMount,
 } from './rcloneSidecarLayout.js';
 import {
@@ -142,12 +143,7 @@ export class RcloneMountManager {
     options: { controller?: AbortController; source?: VolumeMountSource } = {},
   ): Promise<MountVolumeOutcome> {
     const { controller, source = 'job-definition' } = options;
-    if (controller?.signal.aborted) throw abortError(controller.signal);
-    if (this.closed) throw new Error('rclone mount manager is shutting down');
-    if (!isValidVolumeName(spec.volumeName)) {
-      throw new Error(`Invalid volume name "${spec.volumeName}"`);
-    }
-
+    this.assertMountable(spec, controller);
     this.recordedSecrets.add(spec.accessKeyId);
     this.recordedSecrets.add(spec.secretAccessKey);
 
@@ -156,24 +152,11 @@ export class RcloneMountManager {
     if (pendingUnmount) await pendingUnmount.catch(() => undefined);
 
     const reused = await this.checkExistingMount(spec.volumeName, mountId);
-    if (reused) {
-      return {
-        volume: toMountedVolumeView(reused),
-        hostDataDir: reused.hostDataDir,
-        alreadyMounted: true,
-      };
-    }
+    if (reused) return toMountOutcome(reused, true);
 
     try {
-      const promise = this.ensureSidecar(mountId, spec, source);
-      const activeMount = controller
-        ? await abortable(promise, controller.signal)
-        : await promise;
-      return {
-        volume: toMountedVolumeView(activeMount),
-        hostDataDir: activeMount.hostDataDir,
-        alreadyMounted: false,
-      };
+      const activeMount = await this.awaitSidecar(mountId, spec, source, controller);
+      return toMountOutcome(activeMount, false);
     } catch (error) {
       if (controller?.signal.aborted) throw abortError(controller.signal);
       if (error instanceof RcloneVolumeConflictError) throw error;
@@ -379,6 +362,24 @@ export class RcloneMountManager {
       trackedNames,
       knownSecrets,
     );
+  }
+
+  private assertMountable(spec: S3RcloneSpec, controller?: AbortController): void {
+    if (controller?.signal.aborted) throw abortError(controller.signal);
+    if (this.closed) throw new Error('rclone mount manager is shutting down');
+    if (!isValidVolumeName(spec.volumeName)) {
+      throw new Error(`Invalid volume name "${spec.volumeName}"`);
+    }
+  }
+
+  private awaitSidecar(
+    mountId: string,
+    spec: S3RcloneSpec,
+    source: VolumeMountSource,
+    controller?: AbortController,
+  ): Promise<ActiveRcloneMount> {
+    const promise = this.ensureSidecar(mountId, spec, source);
+    return controller ? abortable(promise, controller.signal) : promise;
   }
 
   private collectAllSecrets(): string[] {

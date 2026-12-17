@@ -65,11 +65,15 @@ export class JobVolumes {
     volumes?: Volume[],
     controller?: AbortController,
     definition?: JobDefinition,
+    teeRuntime?: string,
   ): Promise<VolumeMount[]> {
-    if (!volumes?.length) return [];
     const mounts: VolumeMount[] = [];
-    for (const volume of volumes) {
+    for (const volume of volumes ?? []) {
       mounts.push(await this.resolveMount(jobId, volume, controller, definition));
+    }
+    if (teeRuntime !== 'SEV-SNP') {
+      const staging = await this.resolveStagingMount(mounts);
+      if (staging) mounts.push(staging);
     }
     return mounts;
   }

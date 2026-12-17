@@ -8,6 +8,7 @@ import {
   RCLONE_CACHE_VOLUME_PREFIX,
   STAGING_VOLUMES_DIR,
   type MountedVolumeView,
+  type MountVolumeOutcome,
   type RcloneRcAuth,
   type VolumeMountSource,
 } from './rcloneConfig.js';
@@ -125,5 +126,17 @@ export function toMountedVolumeView(mount: ActiveRcloneMount): MountedVolumeView
     readonly: mount.readonly,
     source: mount.source,
     ...(mount.mountedAt ? { mountedAt: mount.mountedAt } : {}),
+  };
+}
+
+/** Wraps an active mount into the public `MountVolumeOutcome` shape. */
+export function toMountOutcome(
+  mount: ActiveRcloneMount,
+  alreadyMounted: boolean,
+): MountVolumeOutcome {
+  return {
+    volume: toMountedVolumeView(mount),
+    hostDataDir: mount.hostDataDir,
+    alreadyMounted,
   };
 }
