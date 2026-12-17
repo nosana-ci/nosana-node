@@ -20,6 +20,17 @@ const PROBE_WAIT_TIMEOUT_MS = 15_000;
 const PROBE_MOUNTINFO_CMD = `awk '$5 == "${PROBE_TARGET}" { print }' /proc/self/mountinfo`;
 const DEFINITE_UNSHARED_PATTERN = /not a shared(?: or slave)? mount/i;
 
+/**
+ * Returns true for OCI runtimes that isolate only the workload container in a
+ * separate microVM kernel (`Runtime: 'SEV-SNP'`), where host `rslave` mount
+ * propagation cannot cross the VM boundary. Inside a `--cvm` guest or with
+ * `SEV-GUEST`, `job-runtime`, rclone sidecars, and workload containers all share
+ * the same guest kernel, so propagation works natively.
+ */
+export function isVmIsolatedContainerRuntime(teeRuntime: string | undefined): boolean {
+  return teeRuntime === 'SEV-SNP';
+}
+
 export type StagingCapability =
   | { supported: true }
   | { supported: false; reason: string; transient?: boolean };
@@ -43,8 +54,9 @@ export type StagingCapabilityDeps = {
  * Checks whether this runtime can propagate live FUSE mounts into running
  * containers via `ro,rslave` staging.
  *
- * - TEE / confidential-VM runtimes (`SEV-SNP`, `SEV-GUEST`, etc.) cannot receive
- *   host Linux mount propagation across the VM boundary.
+ * - Per-container VM-isolated runtimes (`SEV-SNP`) cannot receive host Linux
+ *   mount propagation across the microVM boundary. Whole-VM CVM / `SEV-GUEST`
+ *   jobs share the guest kernel and propagate normally.
  * - Inside a Docker (`/.dockerenv`) or Podman (`/run/.containerenv`) container,
  *   runs a one-shot probe container binding `<hostDir>/volumes` with `rslave`
  *   and verifies `/proc/self/mountinfo` carries a `master:` peer tag (catches
@@ -55,10 +67,10 @@ export async function checkStagingCapability(
   localVolumesDir: string,
   deps: StagingCapabilityDeps = {},
 ): Promise<StagingCapability> {
-  if (deps.teeRuntime) {
+  if (isVmIsolatedContainerRuntime(deps.teeRuntime)) {
     return {
       supported: false,
-      reason: `Dynamic volumes are not supported on TEE runtime "${deps.teeRuntime}"`,
+      reason: `Dynamic volumes are not supported on VM-isolated runtime "${deps.teeRuntime}"`,
     };
   }
   const platform = deps.platform ?? process.platform;
@@ -211,7 +223,7 @@ export class StagingRootController {
   }
 
   public ensureRoot(opTeeRuntime?: string): Promise<string | undefined> {
-    if (opTeeRuntime) return Promise.resolve(undefined);
+    if (isVmIsolatedContainerRuntime(opTeeRuntime)) return Promise.resolve(undefined);
     return (this.hostRoot ??= this.prepareRoot().then((root) => {
       if (!root && !this.capability) this.hostRoot = undefined;
       return root;

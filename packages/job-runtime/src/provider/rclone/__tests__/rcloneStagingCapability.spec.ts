@@ -28,11 +28,22 @@ describe('isPathOnPropagatingMount', () => {
 });
 
 describe('checkStagingCapability', () => {
-  it('disables staging on TEE runtimes (SEV-SNP, SEV-GUEST)', async () => {
-    for (const teeRuntime of ['SEV-SNP', 'SEV-GUEST']) {
-      const cap = await checkStagingCapability('/tmp/volumes', { teeRuntime });
-      expect(cap.supported).toBe(false);
-    }
+  it('disables staging only on VM-isolated SEV-SNP containers, while allowing SEV-GUEST inside a CVM', async () => {
+    const snp = await checkStagingCapability('/tmp/volumes', {
+      teeRuntime: 'SEV-SNP',
+      platform: 'linux',
+      isContainerized: () => false,
+      readMountInfo: async () => SAMPLE_MOUNTINFO,
+    });
+    expect(snp.supported).toBe(false);
+
+    const guest = await checkStagingCapability('/tmp/volumes', {
+      teeRuntime: 'SEV-GUEST',
+      platform: 'linux',
+      isContainerized: () => false,
+      readMountInfo: async () => SAMPLE_MOUNTINFO,
+    });
+    expect(guest).toEqual({ supported: true });
   });
 
   it('rejects non-containerized Linux hosts whose backing mount is private', async () => {
@@ -159,7 +170,7 @@ describe('probeContainerRslaveSupport and StagingRootController', () => {
     expect(checkSupport).toHaveBeenCalledTimes(2);
   });
 
-  it('skips staging root when an operation requests a TEE runtime', async () => {
+  it('skips staging root only for VM-isolated SEV-SNP ops and allows SEV-GUEST ops', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-probe-'));
     dirs.push(dir);
     const checkSupport = vi.fn(async () => ({ supported: true as const }));
@@ -171,6 +182,7 @@ describe('probeContainerRslaveSupport and StagingRootController', () => {
 
     expect(await controller.ensureRoot('SEV-SNP')).toBeUndefined();
     expect(checkSupport).not.toHaveBeenCalled();
+    expect(await controller.ensureRoot('SEV-GUEST')).toBe(path.join(dir, 'volumes'));
     expect(await controller.ensureRoot(undefined)).toBe(path.join(dir, 'volumes'));
   });
 });
