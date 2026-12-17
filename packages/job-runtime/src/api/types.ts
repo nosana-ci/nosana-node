@@ -53,6 +53,18 @@ export interface FlowReader {
 }
 
 import type {
+  DownloadTokenGrant,
+  DownloadTokenStore,
+} from './files/downloadTokens.js';
+import type { ContainerFilesPort } from './files/types.js';
+
+export type {
+  ContainerFilesPort,
+  DownloadTokenGrant,
+  DownloadTokenStore,
+};
+
+import type {
   GpuFigures,
   LogType,
   TaskLog,
@@ -198,6 +210,10 @@ export interface JobRuntimeDeps {
   ssh?: SshAccessPort;
   /** Dynamic cloud volume management behind `/volumes*`. Absent → 503. */
   volumes?: JobVolumesPort;
+  /** Container filesystem operations behind `/files*`. Absent → 503. */
+  files?: ContainerFilesPort;
+  /** Optional download-token store override for `/files/download*` (mainly tests). */
+  fileDownloadTokens?: DownloadTokenStore;
   /** Web terminal behind WS `/terminal`. Absent → refused. */
   terminal?: JobTerminalPort;
   /** The cluster a terminal grant must name ('mainnet' | 'devnet'). Absent →
@@ -223,14 +239,14 @@ export interface JobRuntimeDeps {
  * The route groups. `engine` needs the host's task manager and flow records
  * (info, results, job definition, operations, endpoints, stop, node log and
  * state streams); `runtime` needs only the container runtime (stats, container
- * logs, terminal, SSH keys); `volumes` is Job-API-only dynamic volume
- * management (`/volumes`, `/volumes/:name`), not served under the deprecated
- * `/job/:jobId` node API prefix.
+ * logs, terminal, SSH keys); `volumes` (`/volumes`, `/volumes/:name`) and
+ * `files` (`/files*`) are Job-API-only route groups not served under the
+ * deprecated `/job/:jobId` node API prefix.
  */
-export type JobRuntimeGroup = 'engine' | 'runtime' | 'volumes';
+export type JobRuntimeGroup = 'engine' | 'runtime' | 'volumes' | 'files';
 
 export interface JobRuntimeGroupOptions {
-  /** The route groups to serve. Default: both. */
+  /** The route groups to serve. Default: all. */
   groups?: JobRuntimeGroup[];
 }
 
@@ -246,6 +262,8 @@ export type JobRuntimeRequest<
   jobRuntime?: {
     jobId: string;
     deps: JobRuntimeDeps;
+    /** Set when `GET /files/download` authenticated via a single-use token. */
+    fileDownloadGrant?: DownloadTokenGrant;
   };
 };
 

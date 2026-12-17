@@ -39,6 +39,24 @@ export const JOB_RUNTIME_PATHS = {
   volumes: '/volumes',
   /** DELETE — flush and unmount a mounted volume by name. */
   volume: '/volumes/:name',
+  /** GET — list directory entries / DELETE — remove a file or directory. */
+  files: '/files',
+  /** GET — container filesystem context (`workingDir`, `mounts`). */
+  filesInfo: '/files/info',
+  /** GET — stat metadata for a single container path. */
+  filesStat: '/files/stat',
+  /** GET — container filesystem diff (`added` / `modified` / `deleted`). */
+  filesChanges: '/files/changes',
+  /** GET — stream a file (raw) or directory (`.tar.gz`). */
+  filesDownload: '/files/download',
+  /** POST — issue a short-lived, single-use browser download token. */
+  filesDownloadToken: '/files/download-token',
+  /** PUT — stream a file upload into a container directory. */
+  filesUpload: '/files/upload',
+  /** POST — create a directory inside a container. */
+  filesMkdir: '/files/mkdir',
+  /** POST — rename or move a file/directory inside a container. */
+  filesMove: '/files/move',
 } as const;
 
 /** WS message paths (the `{path, header, body}` subscribe protocol). */

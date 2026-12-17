@@ -38,6 +38,8 @@ export type FakeContainer = {
   stats: ReturnType<typeof vi.fn>;
   inspect: ReturnType<typeof vi.fn>;
   exec: ReturnType<typeof vi.fn>;
+  changes: ReturnType<typeof vi.fn>;
+  infoArchive: ReturnType<typeof vi.fn>;
   getArchive: ReturnType<typeof vi.fn>;
   putArchive: ReturnType<typeof vi.fn>;
 };
@@ -62,11 +64,14 @@ export function fakeContainer(
     }),
     inspect: vi.fn(async () => ({
       State: { Pid: pid },
+      Config: { User: '' },
       HostConfig: {
         DeviceRequests: gpu ? [{ Capabilities: [['gpu']] }] : [],
       },
     })),
     exec: vi.fn(),
+    changes: vi.fn(async () => []),
+    infoArchive: vi.fn(),
     getArchive: vi.fn(),
     putArchive: vi.fn(async () => undefined),
   };
