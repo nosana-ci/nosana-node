@@ -63,23 +63,6 @@ export async function isSidecarHealthy(
     .catch(() => false);
 }
 
-/** Returns the number of currently open VFS file handles on `mount`, or 0 if unavailable. */
-export async function readVfsOpenFileCount(
-  mount: Pick<ActiveRcloneMount, 'localRcSocket' | 'rcAuth'>,
-): Promise<number> {
-  try {
-    const stats = await postRcloneRc<VfsStatsResponse>(
-      mount.localRcSocket,
-      '/vfs/stats',
-      {},
-      { auth: mount.rcAuth },
-    );
-    return typeof stats.inUse === 'number' && stats.inUse > 0 ? stats.inUse : 0;
-  } catch {
-    return 0;
-  }
-}
-
 /** Adopts an already-running healthy sidecar left by an earlier job-runtime process. */
 export async function tryAdoptRunningSidecar(
   orchestration: ContainerOrchestrationInterface,

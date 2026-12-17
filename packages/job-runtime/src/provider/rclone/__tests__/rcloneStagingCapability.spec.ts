@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import {
   checkStagingCapability,
   isPathOnPropagatingMount,
+  probeContainerRslaveSupport,
+  StagingRootController,
 } from '../rcloneStagingCapability.js';
 
 const SAMPLE_MOUNTINFO = [
@@ -32,7 +38,7 @@ describe('checkStagingCapability', () => {
   it('rejects non-containerized Linux hosts whose backing mount is private', async () => {
     const cap = await checkStagingCapability('/var/private/job/volumes', {
       platform: 'linux',
-      isContainerized: async () => false,
+      isContainerized: () => false,
       readMountInfo: async () => SAMPLE_MOUNTINFO,
     });
     expect(cap).toEqual({
@@ -41,21 +47,102 @@ describe('checkStagingCapability', () => {
     });
   });
 
-  it('allows non-containerized Linux hosts on shared mounts and containerized non-TEE runtimes', async () => {
+  it('allows non-containerized Linux hosts on shared mounts', async () => {
     await expect(
       checkStagingCapability('/tmp/job/volumes', {
         platform: 'linux',
-        isContainerized: async () => false,
+        isContainerized: () => false,
         readMountInfo: async () => SAMPLE_MOUNTINFO,
       }),
     ).resolves.toEqual({ supported: true });
+  });
+});
 
-    await expect(
-      checkStagingCapability('/host/volumes', {
-        platform: 'linux',
-        isContainerized: async () => true,
-        readMountInfo: async () => SAMPLE_MOUNTINFO,
-      }),
-    ).resolves.toEqual({ supported: true });
+describe('probeContainerRslaveSupport and StagingRootController', () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    while (dirs.length > 0) {
+      const d = dirs.pop();
+      if (d) await fs.rm(d, { recursive: true, force: true });
+    }
+  });
+
+  function createProbeOrchestration(logsOutput: string | Error) {
+    const runContainer = vi.fn(async () => {
+      if (logsOutput instanceof Error) throw logsOutput;
+      return {
+        id: 'probe-1',
+        wait: vi.fn(async () => ({ StatusCode: 0 })),
+        logs: vi.fn(async () => Buffer.from(logsOutput)),
+      };
+    });
+    return {
+      orchestration: {
+        resolveHostPath: vi.fn(async (p: string) => p),
+        doesContainerExist: vi.fn(async () => false),
+        stopAndDeleteContainer: vi.fn(async () => undefined),
+        runContainer,
+      } as unknown as ContainerOrchestrationInterface,
+      pullImage: vi.fn(async () => undefined),
+    };
+  }
+
+  it('accepts a probe container whose /mnt/check mountinfo carries master:', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-probe-'));
+    dirs.push(dir);
+    const { orchestration, pullImage } = createProbeOrchestration(
+      '745 736 0:43 /volumes /mnt/check ro,nosuid,nodev master:82 - tmpfs tmpfs rw',
+    );
+
+    const result = await probeContainerRslaveSupport(path.join(dir, 'volumes'), {
+      orchestration,
+      pullImage,
+      image: 'rclone/rclone:1.68.2',
+      jobId: 'job-1',
+    });
+
+    expect(result).toEqual({ supported: true });
+    expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledWith('probe-1');
+  });
+
+  it('rejects when probe container mountinfo lacks master: (unpatched Podman) or runContainer throws (private Docker host)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-probe-'));
+    dirs.push(dir);
+
+    const unpatched = createProbeOrchestration(
+      '745 736 0:43 /volumes /mnt/check ro,nosuid,nodev - ext4 /dev/sda1 rw',
+    );
+    const unpatchedRes = await probeContainerRslaveSupport(path.join(dir, 'v1'), {
+      ...unpatched,
+      image: 'rclone/rclone:1.68.2',
+      jobId: 'job-2',
+    });
+    expect(unpatchedRes.supported).toBe(false);
+
+    const privateDocker = createProbeOrchestration(
+      new Error('path /host/volumes is mounted on /host but it is not a shared mount'),
+    );
+    const privateRes = await probeContainerRslaveSupport(path.join(dir, 'v2'), {
+      ...privateDocker,
+      image: 'rclone/rclone:1.68.2',
+      jobId: 'job-3',
+    });
+    expect(privateRes.supported).toBe(false);
+  });
+
+  it('skips staging root when an operation requests a TEE runtime', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-probe-'));
+    dirs.push(dir);
+    const checkSupport = vi.fn(async () => ({ supported: true as const }));
+    const controller = new StagingRootController(
+      { resolveHostPath: async (p) => p },
+      dir,
+      checkSupport,
+    );
+
+    expect(await controller.ensureRoot('SEV-SNP')).toBeUndefined();
+    expect(checkSupport).not.toHaveBeenCalled();
+    expect(await controller.ensureRoot(undefined)).toBe(path.join(dir, 'volumes'));
   });
 });

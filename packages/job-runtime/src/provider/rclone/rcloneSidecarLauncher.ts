@@ -33,6 +33,8 @@ import {
 import type { S3RcloneSpec } from './rcloneVolumeSpec.js';
 
 const READY_TIMEOUT_MS = 30_000;
+const DEFAULT_MOUNT_RETRY_ATTEMPTS = 3;
+const DEFAULT_MOUNT_RETRY_BASE_DELAY_MS = 1_000;
 
 export type SidecarLaunchContext = {
   orchestration: ContainerOrchestrationInterface;
@@ -48,6 +50,26 @@ export type SidecarLaunchContext = {
   reportNodeError?: RcloneNodeErrorReporter;
   verifyMountPropagation?: VerifyMountPropagationFn;
 };
+
+/** Builds a `SidecarLaunchContext` with default retry counts and backoff. */
+export function buildLaunchContext(
+  orchestration: ContainerOrchestrationInterface,
+  pullImage: SidecarLaunchContext['pullImage'],
+  managerAbort: AbortController,
+  options: Omit<
+    SidecarLaunchContext,
+    'orchestration' | 'pullImage' | 'managerAbort' | 'mountRetryAttempts' | 'mountRetryBaseDelayMs'
+  > & { mountRetryAttempts?: number; mountRetryBaseDelayMs?: number },
+): SidecarLaunchContext {
+  return {
+    ...options,
+    orchestration,
+    pullImage,
+    managerAbort,
+    mountRetryAttempts: options.mountRetryAttempts ?? DEFAULT_MOUNT_RETRY_ATTEMPTS,
+    mountRetryBaseDelayMs: options.mountRetryBaseDelayMs ?? DEFAULT_MOUNT_RETRY_BASE_DELAY_MS,
+  };
+}
 
 /** Adopts an existing matching sidecar, rejects conflicting untracked sidecars, or launches a new one. */
 export async function resolveOrStartSidecar(

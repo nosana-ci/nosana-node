@@ -24,6 +24,8 @@ import {
 import { buildCloudVolumeNodeError, formatUserFlushError } from './rcloneUserErrors.js';
 
 const FLUSH_LOG_INTERVAL_MS = 5_000;
+const DEFAULT_FLUSH_STALL_TIMEOUT_MS = 60_000;
+const DEFAULT_FLUSH_MAX_WAIT_MS = 30 * 60_000;
 
 export type TeardownMountContext = {
   orchestration: ContainerOrchestrationInterface;
@@ -34,6 +36,29 @@ export type TeardownMountContext = {
   report?: RcloneMountReporter;
   reportNodeError?: RcloneNodeErrorReporter;
 };
+
+/** Builds a `TeardownMountContext` with default stall/max flush timeouts. */
+export function buildTeardownContext(
+  orchestration: ContainerOrchestrationInterface,
+  options: {
+    config: RcloneMountConfig;
+    flushStallTimeoutMs?: number;
+    flushMaxWaitMs?: number;
+    reclaimSpace?: RcloneSpaceReclaimer;
+    report?: RcloneMountReporter;
+    reportNodeError?: RcloneNodeErrorReporter;
+  },
+): TeardownMountContext {
+  return {
+    orchestration,
+    config: options.config,
+    stallTimeoutMs: options.flushStallTimeoutMs ?? DEFAULT_FLUSH_STALL_TIMEOUT_MS,
+    maxWaitMs: options.flushMaxWaitMs ?? DEFAULT_FLUSH_MAX_WAIT_MS,
+    reclaimSpace: options.reclaimSpace,
+    report: options.report,
+    reportNodeError: options.reportNodeError,
+  };
+}
 
 /**
  * Flushes a single rclone mount's VFS writeback queue, enriches any failure

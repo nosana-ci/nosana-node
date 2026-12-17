@@ -1,4 +1,3 @@
-import { existsSync } from 'fs';
 import os from 'os';
 import { OperationError } from '@nosana/common';
 import {
@@ -23,12 +22,8 @@ import {
 
 import { ReturnedStatus } from '../types.js';
 import { createDockerRunOptions } from './createDockerRunOptions.js';
+import { isInsideContainer } from '../utils/isInsideContainer.js';
 import { liveAbortSignal } from '../utils/liveAbortSignal.js';
-
-/** Docker writes `/.dockerenv` into every container, podman `/run/.containerenv`. */
-function insideContainer(): boolean {
-  return existsSync('/.dockerenv') || existsSync('/run/.containerenv');
-}
 
 /**
  * `path` as a host path through the mount holding it, the most specific when
@@ -157,7 +152,7 @@ export class DockerContainerOrchestration
 
   async resolveHostPath(path: string): Promise<string> {
     // On a bare host the path already is a host path.
-    if (!insideContainer()) return path;
+    if (!isInsideContainer()) return path;
     try {
       // A container's hostname is its id unless overridden, so this finds
       // this process's own container.

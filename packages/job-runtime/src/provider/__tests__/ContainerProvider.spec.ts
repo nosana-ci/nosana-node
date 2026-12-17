@@ -1053,7 +1053,9 @@ describe('ContainerProvider', () => {
         vi.mocked(isOpExposed).mockReturnValue(false);
         vi.mocked(getExposePorts).mockReturnValue([]);
         const rcloneMounts = {
-          ensureStagingRoot: vi.fn(async () => '/host/jobs/flow-123/volumes'),
+          ensureStagingRoot: vi.fn(async (opTeeRuntime?: string) =>
+            opTeeRuntime ? undefined : '/host/jobs/flow-123/volumes',
+          ),
           ensureMount: vi.fn(async () => '/host/jobs/flow-123/volumes/workspace'),
           unmountAll: vi.fn(async () => ({ errors: [] })),
         };

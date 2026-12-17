@@ -9,7 +9,6 @@ import {
   RclonePermanentMountError,
   RcloneShuttingDownError,
   RcloneStagingUnsupportedError,
-  RcloneVolumeBusyError,
   RcloneVolumeConflictError,
   RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
@@ -73,15 +72,12 @@ export class JobVolumeAccessManager implements JobVolumesPort {
     }
   }
 
-  public async unmount(
-    name: string,
-    options?: { force?: boolean },
-  ): Promise<UnmountVolumeResult> {
+  public async unmount(name: string): Promise<UnmountVolumeResult> {
     if (!isValidVolumeName(name)) {
       throw new JobVolumeAccessError('Invalid volume name', 400);
     }
     try {
-      return await this.rcloneMounts.unmountVolume(name, options);
+      return await this.rcloneMounts.unmountVolume(name);
     } catch (error) {
       throw mapVolumeError(error, 'Failed to unmount cloud volume');
     }
@@ -133,7 +129,6 @@ function mapVolumeError(error: unknown, fallbackMessage: string): JobVolumeAcces
   }
   if (
     error instanceof RcloneVolumeConflictError ||
-    error instanceof RcloneVolumeBusyError ||
     error instanceof RcloneShuttingDownError
   ) {
     return new JobVolumeAccessError(error.message, 409);

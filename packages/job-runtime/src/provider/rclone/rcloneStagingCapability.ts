@@ -1,24 +1,39 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
+import type { ContainerCreateOptions } from 'dockerode';
+import {
+  isInsideContainer,
+  type ContainerOrchestrationInterface,
+} from '@nosana/container-orchestrator';
 
 import {
   RcloneStagingUnsupportedError,
   STAGING_VOLUMES_DIR,
 } from './rcloneConfig.js';
+import { decodeContainerLogs } from './rcloneMountProbe.js';
 
 const MOUNTINFO_PATH = '/proc/self/mountinfo';
-const DOCKERENV_PATH = '/.dockerenv';
+const PROBE_TARGET = '/mnt/check';
+const PROBE_PIDS_LIMIT = 32;
+const PROBE_MOUNTINFO_CMD = `awk '$5 == "${PROBE_TARGET}" { print }' /proc/self/mountinfo`;
 
 export type StagingCapability =
   | { supported: true }
   | { supported: false; reason: string };
 
+export type ContainerRslaveProbeParams = {
+  orchestration: ContainerOrchestrationInterface;
+  pullImage: (image: string) => Promise<void>;
+  image: string;
+  jobId: string;
+};
+
 export type StagingCapabilityDeps = {
   teeRuntime?: string;
   platform?: NodeJS.Platform;
-  isContainerized?: () => Promise<boolean>;
+  isContainerized?: () => boolean;
   readMountInfo?: () => Promise<string | undefined>;
+  containerProbe?: ContainerRslaveProbeParams;
 };
 
 /**
@@ -27,12 +42,11 @@ export type StagingCapabilityDeps = {
  *
  * - TEE / confidential-VM runtimes (`SEV-SNP`, `SEV-GUEST`, etc.) cannot receive
  *   host Linux mount propagation across the VM boundary.
- * - On native Linux hosts (outside `/.dockerenv`), inspects `/proc/self/mountinfo`
- *   to verify the longest-prefix mount for `localVolumesDir` is `shared` or
- *   `slave` (`master:`), which Docker/Podman require for `rslave` bind mounts.
- * - Inside a containerized `job-runtime` sidecar (`/.dockerenv` present),
- *   `/proc/self/mountinfo` reflects the sidecar's own bind mount rather than the
- *   host's; non-TEE runtimes rely on the node's shared host mount setup.
+ * - Inside a Docker (`/.dockerenv`) or Podman (`/run/.containerenv`) container,
+ *   runs a one-shot probe container binding `<hostDir>/volumes` with `rslave`
+ *   and verifies `/proc/self/mountinfo` carries a `master:` peer tag (catches
+ *   both non-shared Docker hosts and unpatched Podman hosts).
+ * - On native Linux hosts, inspects `/proc/self/mountinfo` directly.
  */
 export async function checkStagingCapability(
   localVolumesDir: string,
@@ -45,18 +59,16 @@ export async function checkStagingCapability(
     };
   }
   const platform = deps.platform ?? process.platform;
-  if (platform !== 'linux') {
-    return { supported: true };
-  }
-  const containerized = await (deps.isContainerized ?? defaultIsContainerized)();
+  if (platform !== 'linux') return { supported: true };
+
+  const containerized = (deps.isContainerized ?? isInsideContainer)();
   if (containerized) {
-    return { supported: true };
+    if (!deps.containerProbe) return { supported: true };
+    return probeContainerRslaveSupport(localVolumesDir, deps.containerProbe);
   }
 
   const mountInfo = await (deps.readMountInfo ?? defaultReadMountInfo)();
-  if (!mountInfo) {
-    return { supported: true };
-  }
+  if (!mountInfo) return { supported: true };
   if (!isPathOnPropagatingMount(mountInfo, localVolumesDir)) {
     return {
       supported: false,
@@ -64,6 +76,81 @@ export async function checkStagingCapability(
     };
   }
   return { supported: true };
+}
+
+/**
+ * Runs a short-lived read-only probe container with an `rslave` bind of
+ * `localVolumesDir` to verify both Docker mount acceptance and Linux `master:`
+ * propagation (covering containerized Docker and Podman runtimes).
+ */
+export async function probeContainerRslaveSupport(
+  localVolumesDir: string,
+  params: ContainerRslaveProbeParams,
+): Promise<StagingCapability> {
+  const { orchestration, pullImage, image, jobId } = params;
+  const containerName = `nosana-staging-probe-${jobId}`;
+  try {
+    await fs.mkdir(localVolumesDir, { recursive: true });
+    const hostPath = await orchestration.resolveHostPath(localVolumesDir);
+    await pullImage(image);
+    if (await orchestration.doesContainerExist(containerName).catch(() => false)) {
+      await orchestration.stopAndDeleteContainer(containerName).catch(() => undefined);
+    }
+
+    const container = await orchestration.runContainer(
+      buildStagingProbeOptions(image, hostPath, containerName),
+    );
+    try {
+      await container.wait();
+      const logs = decodeContainerLogs(
+        await container.logs({ stdout: true, stderr: true }),
+      );
+      if (!isPathOnPropagatingMount(logs, PROBE_TARGET)) {
+        return {
+          supported: false,
+          reason: `Host mount for "${hostPath}" did not propagate as rslave inside probe container`,
+        };
+      }
+      return { supported: true };
+    } finally {
+      await orchestration.stopAndDeleteContainer(container.id).catch(() => undefined);
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      supported: false,
+      reason: `Host mount propagation probe failed: ${reason}`,
+    };
+  }
+}
+
+/** Builds creation options for the read-only `rslave` staging capability probe container. */
+export function buildStagingProbeOptions(
+  image: string,
+  hostPath: string,
+  containerName: string,
+): ContainerCreateOptions {
+  return {
+    name: containerName,
+    Image: image,
+    Entrypoint: ['sh', '-c'],
+    Cmd: [PROBE_MOUNTINFO_CMD],
+    HostConfig: {
+      NetworkMode: 'none',
+      ReadonlyRootfs: true,
+      PidsLimit: PROBE_PIDS_LIMIT,
+      CapDrop: ['ALL'],
+      Mounts: [
+        {
+          Type: 'bind',
+          Source: hostPath,
+          Target: PROBE_TARGET,
+          ReadOnly: true,
+          BindOptions: { Propagation: 'rslave' },
+        },
+      ],
+    },
+  };
 }
 
 /**
@@ -77,8 +164,7 @@ export function isPathOnPropagatingMount(mountInfo: string, targetPath: string):
 
   for (const line of mountInfo.split('\n')) {
     const parsed = parseMountInfoLine(line);
-    if (!parsed) continue;
-    if (!isPathUnder(normalizedTarget, parsed.mountPoint)) continue;
+    if (!parsed || !isPathUnder(normalizedTarget, parsed.mountPoint)) continue;
     if (parsed.mountPoint.length > bestMountLen) {
       bestMountLen = parsed.mountPoint.length;
       bestOptionalFields = parsed.optionalFields;
@@ -87,52 +173,6 @@ export function isPathOnPropagatingMount(mountInfo: string, targetPath: string):
 
   if (bestMountLen < 0) return false;
   return /(?:^|\s)(?:shared|master):\d+(?:\s|$)/.test(bestOptionalFields);
-}
-
-function parseMountInfoLine(
-  line: string,
-): { mountPoint: string; optionalFields: string } | undefined {
-  if (!line.trim()) return undefined;
-  const separatorIdx = line.indexOf(' - ');
-  const prefix = separatorIdx >= 0 ? line.slice(0, separatorIdx) : line;
-  const fields = prefix.split(' ');
-  if (fields.length < 6 || !fields[4]) return undefined;
-  const mountPoint = normalizePath(unescapeMountInfoPath(fields[4]));
-  const optionalFields = fields.slice(6).join(' ');
-  return { mountPoint, optionalFields };
-}
-
-function isPathUnder(target: string, mountPoint: string): boolean {
-  if (mountPoint === '/') return true;
-  return target === mountPoint || target.startsWith(`${mountPoint}/`);
-}
-
-function unescapeMountInfoPath(raw: string): string {
-  return raw.replace(/\\([0-7]{3})/g, (_, oct: string) =>
-    String.fromCharCode(parseInt(oct, 8)),
-  );
-}
-
-function normalizePath(dir: string): string {
-  const resolved = path.resolve(dir);
-  return resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved;
-}
-
-async function defaultIsContainerized(): Promise<boolean> {
-  try {
-    await fs.access(DOCKERENV_PATH);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function defaultReadMountInfo(): Promise<string | undefined> {
-  try {
-    return await fs.readFile(MOUNTINFO_PATH, 'utf8');
-  } catch {
-    return undefined;
-  }
 }
 
 /** Caches staging capability checks and prepares `<hostDir>/volumes` on capable hosts. */
@@ -156,7 +196,8 @@ export class StagingRootController {
     if (!cap.supported) throw new RcloneStagingUnsupportedError(cap.reason);
   }
 
-  public ensureRoot(): Promise<string | undefined> {
+  public ensureRoot(opTeeRuntime?: string): Promise<string | undefined> {
+    if (opTeeRuntime) return Promise.resolve(undefined);
     return (this.hostRoot ??= this.prepareRoot().catch((error) => {
       this.hostRoot = undefined;
       throw error;
@@ -170,6 +211,30 @@ export class StagingRootController {
     await fs.mkdir(localRoot, { recursive: true });
     return this.orchestration.resolveHostPath(localRoot);
   }
+}
+
+/** Wires a `StagingRootController` backed by `checkStagingCapability` + container probe. */
+export function createStagingRootController(params: {
+  orchestration: ContainerOrchestrationInterface;
+  pullImage: (image: string) => Promise<void>;
+  jobId: string;
+  hostDir: string;
+  image: string;
+  teeRuntime?: string;
+  checkStagingSupport?: (localVolumesDir: string) => Promise<StagingCapability>;
+}): StagingRootController {
+  const { orchestration, pullImage, jobId, hostDir, image, teeRuntime, checkStagingSupport } =
+    params;
+  return new StagingRootController(
+    orchestration,
+    hostDir,
+    checkStagingSupport ??
+      ((dir) =>
+        checkStagingCapability(dir, {
+          teeRuntime,
+          containerProbe: { orchestration, pullImage, image, jobId },
+        })),
+  );
 }
 
 /** Serializes async operations per logical key while allowing unrelated keys in parallel. */
@@ -195,5 +260,43 @@ export class KeyedAsyncLock {
 
   public async drainAll(): Promise<void> {
     if (this.locks.size > 0) await Promise.allSettled([...this.locks.values()]);
+  }
+}
+
+function parseMountInfoLine(
+  line: string,
+): { mountPoint: string; optionalFields: string } | undefined {
+  if (!line.trim()) return undefined;
+  const separatorIdx = line.indexOf(' - ');
+  const prefix = separatorIdx >= 0 ? line.slice(0, separatorIdx) : line;
+  const fields = prefix.split(' ');
+  if (fields.length < 6 || !fields[4]) return undefined;
+  return {
+    mountPoint: normalizePath(unescapeMountInfoPath(fields[4])),
+    optionalFields: fields.slice(6).join(' '),
+  };
+}
+
+function isPathUnder(target: string, mountPoint: string): boolean {
+  if (mountPoint === '/') return true;
+  return target === mountPoint || target.startsWith(`${mountPoint}/`);
+}
+
+function unescapeMountInfoPath(raw: string): string {
+  return raw.replace(/\\([0-7]{3})/g, (_, oct: string) =>
+    String.fromCharCode(parseInt(oct, 8)),
+  );
+}
+
+function normalizePath(dir: string): string {
+  const resolved = path.resolve(dir);
+  return resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved;
+}
+
+async function defaultReadMountInfo(): Promise<string | undefined> {
+  try {
+    return await fs.readFile(MOUNTINFO_PATH, 'utf8');
+  } catch {
+    return undefined;
   }
 }

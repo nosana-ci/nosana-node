@@ -17,7 +17,6 @@ import {
   RCLONE_VOLUME_SOURCE_LABEL,
   RclonePermanentMountError,
   RcloneStagingUnsupportedError,
-  RcloneVolumeBusyError,
   RcloneVolumeConflictError,
   RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
@@ -111,7 +110,8 @@ describe('RcloneMountManager', () => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            inUse: options.inUse?.() ?? 0,
+            // Real rclone sets inUse=1 on every healthy VFS instance.
+            inUse: options.inUse?.() ?? 1,
             diskCache: {
               uploadsInProgress: 0,
               uploadsQueued: 0,
@@ -586,26 +586,57 @@ describe('RcloneMountManager', () => {
     await manager.unmountAll();
   });
 
-  it('rejects unmount when files are open unless force=true is passed', async () => {
-    let openFiles = 2;
-    const { manager } = await createHarness({ inUse: () => openFiles });
+  it('does not re-add a volume being unmounted when listMounts runs concurrently during flush', async () => {
+    let releaseTeardown!: () => void;
+    const { manager, orchestration } = await createHarness();
     await manager.mountVolume(SPEC, { source: 'api' });
 
-    await expect(manager.unmountVolume(SPEC.volumeName)).rejects.toBeInstanceOf(
-      RcloneVolumeBusyError,
+    vi.mocked(orchestration.stopAndDeleteContainer).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTeardown = resolve;
+        }),
     );
+    vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([
+      {
+        Id: 'sidecar-1',
+        Labels: {
+          [RCLONE_MOUNT_ID_LABEL]: rcloneMountId(SPEC),
+          [RCLONE_VOLUME_NAME_LABEL]: SPEC.volumeName,
+          [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
+          [RCLONE_VOLUME_READONLY_LABEL]: 'false',
+        },
+      } as never,
+    ]);
 
-    const forced = await manager.unmountVolume(SPEC.volumeName, { force: true });
-    expect(forced).toEqual({ name: SPEC.volumeName, flushed: true });
-    openFiles = 0;
+    const unmountPromise = manager.unmountVolume(SPEC.volumeName);
+    await vi.waitFor(() => expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
+
+    // Concurrent GET /volumes while teardown is in progress must NOT re-adopt it.
+    expect(await manager.listMounts()).toEqual([]);
+
+    releaseTeardown();
+    expect(await unmountPromise).toEqual({ name: SPEC.volumeName, flushed: true });
+    vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([]);
+    expect(await manager.listMounts()).toEqual([]);
   });
 
-  it('enforces maxHotVolumes cap and gates staging/API when host propagation is unsupported', async () => {
-    const { manager: capped } = await createHarness({ maxHotVolumes: 1 });
-    await capped.mountVolume({ ...SPEC, volumeName: 'vol-a' }, { source: 'api' });
-    await expect(
-      capped.mountVolume({ ...SPEC, volumeName: 'vol-b', remotePath: 'b/2' }, { source: 'api' }),
-    ).rejects.toBeInstanceOf(RcloneVolumeLimitError);
+  it('enforces maxHotVolumes atomically across concurrent POST mounts and gates unsupported hosts', async () => {
+    const { manager: capped } = await createHarness({ maxHotVolumes: 2 });
+    const results = await Promise.allSettled([
+      capped.mountVolume({ ...SPEC, volumeName: 'vol-a', remotePath: 'b/a' }, { source: 'api' }),
+      capped.mountVolume({ ...SPEC, volumeName: 'vol-b', remotePath: 'b/b' }, { source: 'api' }),
+      capped.mountVolume({ ...SPEC, volumeName: 'vol-c', remotePath: 'b/c' }, { source: 'api' }),
+      capped.mountVolume({ ...SPEC, volumeName: 'vol-d', remotePath: 'b/d' }, { source: 'api' }),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(2);
+    expect(rejected).toHaveLength(2);
+    for (const r of rejected) {
+      expect((r as PromiseRejectedResult).reason).toBeInstanceOf(RcloneVolumeLimitError);
+    }
     await capped.unmountAll();
 
     const { manager: unsupported } = await createHarness({

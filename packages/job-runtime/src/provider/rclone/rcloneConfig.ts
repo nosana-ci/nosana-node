@@ -81,19 +81,6 @@ export class RcloneVolumeNotFoundError extends Error {
   }
 }
 
-/** Raised when unmounting a volume that still has open file handles without `force`. */
-export class RcloneVolumeBusyError extends Error {
-  constructor(
-    volumeName: string,
-    public readonly openFiles: number,
-  ) {
-    super(
-      `Volume "${volumeName}" has ${openFiles} open file handle(s); close open files or pass force=true to unmount`,
-    );
-    this.name = 'RcloneVolumeBusyError';
-  }
-}
-
 /** Raised when a job reaches the per-job limit on dynamically mounted volumes. */
 export class RcloneVolumeLimitError extends Error {
   constructor(maxVolumes: number) {

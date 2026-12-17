@@ -9,7 +9,6 @@ import {
   RclonePermanentMountError,
   RcloneShuttingDownError,
   RcloneStagingUnsupportedError,
-  RcloneVolumeBusyError,
   RcloneVolumeConflictError,
   RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
@@ -106,7 +105,7 @@ describe('JobVolumeAccessManager', () => {
     expect(result.volume.name).toBe('datasets');
   });
 
-  it('maps domain errors to HTTP statuses and forwards unmount force flag', async () => {
+  it('maps domain errors to HTTP statuses', async () => {
     const { rcloneMounts, manager } = createFixture();
     rcloneMounts.mountVolume
       .mockRejectedValueOnce(new RcloneVolumeConflictError('datasets'))
@@ -114,9 +113,7 @@ describe('JobVolumeAccessManager', () => {
       .mockRejectedValueOnce(new RclonePermanentMountError('access denied'))
       .mockRejectedValueOnce(new RcloneStagingUnsupportedError('TEE unsupported'))
       .mockRejectedValueOnce(new RcloneShuttingDownError());
-    rcloneMounts.unmountVolume
-      .mockRejectedValueOnce(new RcloneVolumeNotFoundError('missing'))
-      .mockRejectedValueOnce(new RcloneVolumeBusyError('datasets', 2));
+    rcloneMounts.unmountVolume.mockRejectedValueOnce(new RcloneVolumeNotFoundError('missing'));
 
     await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 409 });
     await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 429 });
@@ -125,10 +122,6 @@ describe('JobVolumeAccessManager', () => {
     await expect(manager.mount(VALID_REQUEST)).rejects.toMatchObject({ status: 409 });
 
     await expect(manager.unmount('missing')).rejects.toMatchObject({ status: 404 });
-    await expect(manager.unmount('datasets')).rejects.toMatchObject({ status: 409 });
     await expect(manager.unmount('../bad')).rejects.toBeInstanceOf(JobVolumeAccessError);
-
-    await manager.unmount('datasets', { force: true });
-    expect(rcloneMounts.unmountVolume).toHaveBeenLastCalledWith('datasets', { force: true });
   });
 });

@@ -4,7 +4,6 @@ import { abortError } from '../../utils/abort.js';
 import {
   DEFAULT_MAX_HOT_VOLUMES,
   RcloneShuttingDownError,
-  RcloneVolumeBusyError,
   RcloneVolumeConflictError,
   RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
@@ -18,8 +17,8 @@ import {
 import { removeSidecarResources } from './rcloneSidecar.js';
 import {
   awaitMountWithAbort,
+  buildLaunchContext,
   resolveOrStartSidecar,
-  type SidecarLaunchContext,
 } from './rcloneSidecarLauncher.js';
 import {
   mountTrackingKey,
@@ -31,26 +30,21 @@ import {
   adoptDefinitionSidecars,
   discoverUntrackedSidecars,
   isSidecarHealthy,
-  readVfsOpenFileCount,
 } from './rcloneSidecarRecovery.js';
 import { RcloneSpaceWatcher } from './rcloneSpaceWatcher.js';
 import {
-  checkStagingCapability,
+  createStagingRootController,
   KeyedAsyncLock,
-  StagingRootController,
   type StagingCapability,
+  type StagingRootController,
 } from './rcloneStagingCapability.js';
 import {
+  buildTeardownContext,
   teardownAllRcloneMounts,
   teardownRcloneMount,
-  type TeardownMountContext,
 } from './rcloneTeardown.js';
 import { isValidVolumeName, rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
 
-const MOUNT_RETRY_ATTEMPTS = 3;
-const MOUNT_RETRY_BASE_DELAY_MS = 1_000;
-const FLUSH_STALL_TIMEOUT_MS = 60_000;
-const FLUSH_MAX_WAIT_MS = 30 * 60_000;
 const OUT_OF_SPACE_POLL_MS = 15_000;
 
 export type { RcloneMountManagerOptions };
@@ -67,6 +61,8 @@ export class RcloneMountManager {
     string,
     { mountId: string; promise: Promise<ActiveRcloneMount> }
   >();
+  private readonly unmounting = new Set<string>();
+  private readonly reservedApiKeys = new Set<string>();
   private readonly keyLock = new KeyedAsyncLock();
   private readonly staging: StagingRootController;
   private readonly recordedSecrets = new Set<string>();
@@ -84,12 +80,15 @@ export class RcloneMountManager {
     private readonly options: RcloneMountManagerOptions,
   ) {
     this.maxHotVolumes = options.maxHotVolumes ?? DEFAULT_MAX_HOT_VOLUMES;
-    this.staging = new StagingRootController(
+    this.staging = createStagingRootController({
       orchestration,
-      options.hostDir,
-      options.checkStagingSupport ??
-        ((dir) => checkStagingCapability(dir, { teeRuntime: options.teeRuntime })),
-    );
+      pullImage: (img) => pullImage(img, { controller: this.managerAbort }),
+      jobId: options.jobId,
+      hostDir: options.hostDir,
+      image: options.config.image,
+      teeRuntime: options.teeRuntime,
+      checkStagingSupport: options.checkStagingSupport,
+    });
     if (options.reclaimSpace) {
       this.spaceWatcher = new RcloneSpaceWatcher(
         () => this.active.values(),
@@ -107,8 +106,8 @@ export class RcloneMountManager {
   }
 
   /** Ensures `<hostDir>/volumes` exists and returns its host path, or `undefined` when unsupported. */
-  public ensureStagingRoot(): Promise<string | undefined> {
-    return this.staging.ensureRoot();
+  public ensureStagingRoot(opTeeRuntime?: string): Promise<string | undefined> {
+    return this.staging.ensureRoot(opTeeRuntime);
   }
 
   /** Ensures a live, verified job-definition rclone mount exists for `spec` and returns its host path. */
@@ -139,63 +138,45 @@ export class RcloneMountManager {
 
     const existingPromise = this.joinInFlightMount(key, spec.volumeName, mountId);
     if (existingPromise) {
-      const activeMount = await awaitMountWithAbort(
-        this.options,
-        existingPromise,
-        spec,
-        source,
-        controller,
+      return toMountOutcome(
+        await awaitMountWithAbort(this.options, existingPromise, spec, source, controller),
+        false,
       );
-      return toMountOutcome(activeMount, false);
     }
 
-    return this.keyLock.run(key, async () => {
-      const reused = await this.checkHealthyOrReset(key, spec.volumeName, mountId);
-      if (reused) return toMountOutcome(reused, true);
-      if (source === 'api') this.assertHotVolumeLimit();
-
-      const promise = this.startTrackedSidecar(key, mountId, spec, source);
-      const activeMount = await awaitMountWithAbort(
-        this.options,
-        promise,
-        spec,
-        source,
-        controller,
-      );
-      return toMountOutcome(activeMount, false);
-    });
+    return this.keyLock.run(key, () => this.mountLocked(key, mountId, spec, source, controller));
   }
 
   /**
-   * Flushes VFS writes and unmounts an API hot-mounted volume by `volumeName`.
-   * Rejects with `RcloneVolumeBusyError` when open file handles exist unless `force` is true.
+   * Flushes VFS writeback and tears down an API hot-mounted volume by `volumeName`.
+   * Writes through file handles left open after flush finishes may not be uploaded.
    */
-  public async unmountVolume(
-    volumeName: string,
-    options: { force?: boolean } = {},
-  ): Promise<UnmountVolumeResult> {
+  public async unmountVolume(volumeName: string): Promise<UnmountVolumeResult> {
     if (this.closed) throw new RcloneShuttingDownError();
     await this.staging.assertSupported();
     const key = mountTrackingKey('api', volumeName, '');
 
     return this.keyLock.run(key, async () => {
-      const mount = await this.findApiMountForUnmount(key, volumeName);
+      await this.adoptRecoveredApiSidecars();
+      const mount = this.active.get(key);
       if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
 
-      if (!options.force) {
-        const openFiles = await readVfsOpenFileCount(mount);
-        if (openFiles > 0) throw new RcloneVolumeBusyError(volumeName, openFiles);
-      }
-
+      this.unmounting.add(key);
       this.active.delete(key);
       if (this.active.size === 0) this.spaceWatcher?.stop();
-
-      const flushError = await teardownRcloneMount(mount, this.teardownContext());
-      return {
-        name: volumeName,
-        flushed: !flushError,
-        ...(flushError ? { flushError } : {}),
-      };
+      try {
+        const flushError = await teardownRcloneMount(
+          mount,
+          buildTeardownContext(this.orchestration, this.options),
+        );
+        return {
+          name: volumeName,
+          flushed: !flushError,
+          ...(flushError ? { flushError } : {}),
+        };
+      } finally {
+        this.unmounting.delete(key);
+      }
     });
   }
 
@@ -218,7 +199,7 @@ export class RcloneMountManager {
       jobId: this.options.jobId,
       hostDir: this.options.hostDir,
       specs,
-      skipKeys: new Set([...this.active.keys(), ...this.pending.keys()]),
+      skipKeys: this.allTrackedKeys(),
     });
     for (const { key, mount } of adopted) {
       this.active.set(key, mount);
@@ -238,7 +219,7 @@ export class RcloneMountManager {
     await this.keyLock.drainAll();
 
     const mounts = [...this.active.values()];
-    const trackedKeys = new Set(this.active.keys());
+    const trackedKeys = this.allTrackedKeys();
     this.active.clear();
 
     return teardownAllRcloneMounts({
@@ -247,8 +228,49 @@ export class RcloneMountManager {
       mounts,
       trackedKeys,
       knownSecrets: this.collectAllSecrets(),
-      ctx: this.teardownContext(),
+      ctx: buildTeardownContext(this.orchestration, this.options),
     });
+  }
+
+  private async mountLocked(
+    key: string,
+    mountId: string,
+    spec: S3RcloneSpec,
+    source: VolumeMountSource,
+    controller?: AbortController,
+  ): Promise<MountVolumeOutcome> {
+    const inFlight = this.joinInFlightMount(key, spec.volumeName, mountId);
+    if (inFlight) {
+      const mount = await awaitMountWithAbort(this.options, inFlight, spec, source, controller);
+      return toMountOutcome(mount, false);
+    }
+
+    const reused = await this.reuseOrReserveApiSlot(key, mountId, spec.volumeName, source);
+    if (reused) return toMountOutcome(reused, true);
+
+    try {
+      const promise = this.startTrackedSidecar(key, mountId, spec, source);
+      const mount = await awaitMountWithAbort(this.options, promise, spec, source, controller);
+      return toMountOutcome(mount, false);
+    } finally {
+      this.reservedApiKeys.delete(key);
+    }
+  }
+
+  private async reuseOrReserveApiSlot(
+    key: string,
+    mountId: string,
+    volumeName: string,
+    source: VolumeMountSource,
+  ): Promise<ActiveRcloneMount | undefined> {
+    const reused = await this.checkHealthyOrReset(key, volumeName, mountId);
+    if (reused || source !== 'api') return reused;
+
+    await this.adoptRecoveredApiSidecars();
+    const adopted = await this.checkHealthyOrReset(key, volumeName, mountId);
+    if (adopted) return adopted;
+    this.reserveHotVolumeSlot(key);
+    return undefined;
   }
 
   private assertMountableSync(
@@ -263,9 +285,14 @@ export class RcloneMountManager {
     }
   }
 
-  private assertHotVolumeLimit(): void {
-    const apiCount = [...this.active.values()].filter((m) => m.source === 'api').length;
-    if (apiCount >= this.maxHotVolumes) throw new RcloneVolumeLimitError(this.maxHotVolumes);
+  private reserveHotVolumeSlot(key: string): void {
+    const apiKeys = new Set<string>(this.reservedApiKeys);
+    for (const [k, m] of this.active) if (m.source === 'api') apiKeys.add(k);
+    for (const k of this.pending.keys()) if (k.startsWith('api:')) apiKeys.add(k);
+    if (!apiKeys.has(key) && apiKeys.size >= this.maxHotVolumes) {
+      throw new RcloneVolumeLimitError(this.maxHotVolumes);
+    }
+    this.reservedApiKeys.add(key);
   }
 
   private joinInFlightMount(
@@ -302,12 +329,17 @@ export class RcloneMountManager {
     spec: S3RcloneSpec,
     source: VolumeMountSource,
   ): Promise<ActiveRcloneMount> {
-    const trackedKeys = new Set([...this.active.keys(), ...this.pending.keys()]);
-    const promise = resolveOrStartSidecar(this.launchContext(), {
+    const launchCtx = buildLaunchContext(
+      this.orchestration,
+      this.pullImage,
+      this.managerAbort,
+      this.options,
+    );
+    const promise = resolveOrStartSidecar(launchCtx, {
       mountId,
       spec,
       source,
-      trackedKeys,
+      trackedKeys: this.allTrackedKeys(),
       knownSecrets: this.collectAllSecrets(),
     })
       .then((mount) => {
@@ -326,67 +358,30 @@ export class RcloneMountManager {
     return promise;
   }
 
-  private async findApiMountForUnmount(
-    key: string,
-    volumeName: string,
-  ): Promise<ActiveRcloneMount | undefined> {
-    const active = this.active.get(key);
-    if (active) return active;
-    const recovered = await this.discoverUntracked();
-    return recovered.find((c) => c.source === 'api' && c.volumeName === volumeName);
-  }
-
   private async adoptRecoveredApiSidecars(): Promise<void> {
-    const tracked = new Set([...this.active.keys(), ...this.pending.keys()]);
-    const recovered = await this.discoverUntracked(tracked);
+    const recovered = await discoverUntrackedSidecars(
+      this.orchestration,
+      this.options.jobId,
+      this.options.hostDir,
+      this.allTrackedKeys(),
+      this.collectAllSecrets(),
+    );
     for (const mount of recovered) {
       if (mount.source !== 'api') continue;
       const key = mountTrackingKey('api', mount.volumeName, mount.mountId);
+      if (this.unmounting.has(key) || this.active.has(key) || this.pending.has(key)) continue;
       this.recordSecrets(mount.secrets);
       this.active.set(key, mount);
       this.spaceWatcher?.start();
     }
   }
 
-  private launchContext(): SidecarLaunchContext {
-    return {
-      ...this.options,
-      orchestration: this.orchestration,
-      pullImage: this.pullImage,
-      managerAbort: this.managerAbort,
-      mountRetryAttempts: this.options.mountRetryAttempts ?? MOUNT_RETRY_ATTEMPTS,
-      mountRetryBaseDelayMs: this.options.mountRetryBaseDelayMs ?? MOUNT_RETRY_BASE_DELAY_MS,
-    };
-  }
-
-  private teardownContext(): TeardownMountContext {
-    return {
-      orchestration: this.orchestration,
-      config: this.options.config,
-      stallTimeoutMs: this.options.flushStallTimeoutMs ?? FLUSH_STALL_TIMEOUT_MS,
-      maxWaitMs: this.options.flushMaxWaitMs ?? FLUSH_MAX_WAIT_MS,
-      reclaimSpace: this.options.reclaimSpace,
-      report: this.options.report,
-      reportNodeError: this.options.reportNodeError,
-    };
-  }
-
-  private discoverUntracked(
-    trackedKeys: ReadonlySet<string> = new Set(this.active.keys()),
-  ): Promise<ActiveRcloneMount[]> {
-    return discoverUntrackedSidecars(
-      this.orchestration,
-      this.options.jobId,
-      this.options.hostDir,
-      trackedKeys,
-      this.collectAllSecrets(),
-    );
+  private allTrackedKeys(): Set<string> {
+    return new Set([...this.active.keys(), ...this.pending.keys(), ...this.unmounting]);
   }
 
   private recordSecrets(secrets: readonly string[]): void {
-    for (const secret of secrets) {
-      if (secret) this.recordedSecrets.add(secret);
-    }
+    for (const secret of secrets) if (secret) this.recordedSecrets.add(secret);
   }
 
   private collectAllSecrets(): string[] {
