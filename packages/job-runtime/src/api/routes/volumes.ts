@@ -43,9 +43,7 @@ async function handleVolumeRequest(
       throw new VolumeRouteError('Dynamic volume provider is not available', 503);
     }
     const result = await action(deps.volumes);
-    res
-      .status(result.status ?? 200)
-      .json({ job: jobId, volumesRoot: deps.volumes.volumesRoot, ...result.body });
+    res.status(result.status ?? 200).json(result.body);
   } catch (error) {
     const status = errorStatus(error);
     res.status(status ?? 502).json({

@@ -57,7 +57,6 @@ describe('JobVolumeAccessManager', () => {
 
     const result = await manager.mount({ ...VALID_REQUEST, readonly: true });
 
-    expect(manager.volumesRoot).toBe(CONTAINER_VOLUMES_ROOT);
     expect(result.alreadyMounted).toBe(false);
     expect(result.volume).toMatchObject({
       name: 'datasets',

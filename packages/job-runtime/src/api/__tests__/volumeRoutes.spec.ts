@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { JOB_RUNTIME_PATHS } from '../paths.js';
 import type { JobRuntimeDeps, JobVolumesPort } from '../types.js';
-import { serveJobRuntime } from './harness.js';
+import { JobRuntimeServer } from '../../server.js';
 
 const JOB = 'JobAddr1111111111111111111111111111111111111';
 const PROJECT = '11111111111111111111111111111111';
@@ -23,11 +23,10 @@ const MOUNT_BODY = {
 };
 
 describe('Volume routes', () => {
-  let served: Awaited<ReturnType<typeof serveJobRuntime>>;
+  let server: JobRuntimeServer;
   let base: string;
   let flow: { id: string; state: { status: string } } | undefined;
   let volumes: {
-    volumesRoot: string;
     mount: ReturnType<typeof vi.fn>;
     list: ReturnType<typeof vi.fn>;
     unmount: ReturnType<typeof vi.fn>;
@@ -47,7 +46,6 @@ describe('Volume routes', () => {
   beforeEach(async () => {
     flow = { id: JOB, state: { status: 'running' } };
     volumes = {
-      volumesRoot: VOLUMES_ROOT,
       mount: vi.fn().mockResolvedValue({
         alreadyMounted: false,
         volume: {
@@ -82,17 +80,22 @@ describe('Volume routes', () => {
       events: new EventEmitter(),
       volumes: volumes as unknown as JobVolumesPort,
     };
-    served = await serveJobRuntime(deps);
-    base = `${served.origin}/job/${JOB}`;
+    server = new JobRuntimeServer(deps, JOB);
+    const port = await server.listen(0);
+    base = `http://127.0.0.1:${port}`;
   });
 
   afterEach(async () => {
-    await served.close();
+    await server.close();
   });
 
-  it('requires the job owner signature on volume routes', async () => {
+  it('requires the job owner signature on volume routes and does not expose them under /job/:jobId', async () => {
     const response = await fetch(`${base}${JOB_RUNTIME_PATHS.volumes}`);
     expect(response.status).toBe(401);
+    expect(volumes.list).not.toHaveBeenCalled();
+
+    const legacy = await send('GET', `/job/${JOB}${JOB_RUNTIME_PATHS.volumes}`);
+    expect(legacy.status).toBe(404);
     expect(volumes.list).not.toHaveBeenCalled();
   });
 
@@ -100,8 +103,6 @@ describe('Volume routes', () => {
     const created = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
     expect(created.status).toBe(201);
     expect(await created.json()).toEqual({
-      job: JOB,
-      volumesRoot: VOLUMES_ROOT,
       volume: {
         name: 'datasets',
         type: 's3',
@@ -128,8 +129,6 @@ describe('Volume routes', () => {
     const listed = await send('GET', JOB_RUNTIME_PATHS.volumes);
     expect(listed.status).toBe(200);
     expect(await listed.json()).toEqual({
-      job: JOB,
-      volumesRoot: VOLUMES_ROOT,
       volumes: [
         {
           name: 'workspace',
@@ -144,8 +143,6 @@ describe('Volume routes', () => {
     const deleted = await send('DELETE', '/volumes/datasets');
     expect(deleted.status).toBe(200);
     expect(await deleted.json()).toEqual({
-      job: JOB,
-      volumesRoot: VOLUMES_ROOT,
       unmounted: true,
       name: 'datasets',
       flushed: true,

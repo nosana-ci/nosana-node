@@ -127,7 +127,6 @@ export type MountVolumeResult = {
  * 409 conflict) are answered with that status; any other error is a 502.
  */
 export interface JobVolumesPort {
-  readonly volumesRoot: string;
   mount(request: unknown): Promise<MountVolumeResult>;
   list(): Promise<MountedVolumeView[]>;
   unmount(name: string): Promise<UnmountVolumeResult>;
@@ -206,12 +205,14 @@ export interface JobRuntimeDeps {
 }
 
 /**
- * The two route groups. `engine` needs the host's task manager and flow
- * records (info, results, job definition, operations, endpoints, stop, node
- * log and state streams); `runtime` needs only the container runtime (stats,
- * container logs, terminal, SSH keys).
+ * The route groups. `engine` needs the host's task manager and flow records
+ * (info, results, job definition, operations, endpoints, stop, node log and
+ * state streams); `runtime` needs only the container runtime (stats, container
+ * logs, terminal, SSH keys); `volumes` is Job-API-only dynamic volume
+ * management (`/volumes`, `/volumes/:name`), not served under the deprecated
+ * `/job/:jobId` node API prefix.
  */
-export type JobRuntimeGroup = 'engine' | 'runtime';
+export type JobRuntimeGroup = 'engine' | 'runtime' | 'volumes';
 
 export interface JobRuntimeGroupOptions {
   /** The route groups to serve. Default: both. */

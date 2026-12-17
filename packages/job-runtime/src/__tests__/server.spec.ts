@@ -23,7 +23,6 @@ describe('JobRuntimeServer', () => {
     revoke: vi.fn(),
   };
   const volumes = {
-    volumesRoot: '/mnt/nosana/volumes',
     mount: vi.fn(),
     list: vi.fn(async () => []),
     unmount: vi.fn(async (name: string) => ({ name, flushed: true })),
@@ -90,15 +89,35 @@ describe('JobRuntimeServer', () => {
         job: JOB,
         keys: [{ sshPublicKey: 'key' }],
       });
-
-      const vols = await get(`${base}/volumes`);
-      expect(vols.status).toBe(200);
-      expect(await vols.json()).toMatchObject({
-        job: JOB,
-        volumesRoot: '/mnt/nosana/volumes',
-        volumes: [],
-      });
     }
+  });
+
+  it('serves /volumes only directly on the job API, not under /job/<jobAddress>', async () => {
+    const vols = await get('/volumes');
+    expect(vols.status).toBe(200);
+    expect(await vols.json()).toEqual({ volumes: [] });
+
+    const del = await fetch(`${origin}/volumes/datasets`, {
+      method: 'DELETE',
+      headers: { authorization: GOOD_AUTH },
+    });
+    expect(del.status).toBe(200);
+    expect(await del.json()).toEqual({
+      unmounted: true,
+      name: 'datasets',
+      flushed: true,
+    });
+
+    expect((await get('/volumes', 'forged')).status).toBe(401);
+    expect((await get(`/job/${JOB}/volumes`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${origin}/job/${JOB}/volumes/datasets`, {
+          method: 'DELETE',
+          headers: { authorization: GOOD_AUTH },
+        })
+      ).status,
+    ).toBe(404);
   });
 
   it('checks the job owner signature', async () => {

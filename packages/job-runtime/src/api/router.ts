@@ -44,7 +44,17 @@ import {
   deleteVolumeMountRoute,
 } from './routes/volumes.js';
 
-export const ALL_JOB_RUNTIME_GROUPS: JobRuntimeGroup[] = ['engine', 'runtime'];
+/** Route groups still mirrored under the deprecated `/job/:jobId` node API prefix. */
+export const NODE_COMPAT_JOB_RUNTIME_GROUPS: JobRuntimeGroup[] = [
+  'engine',
+  'runtime',
+];
+
+export const ALL_JOB_RUNTIME_GROUPS: JobRuntimeGroup[] = [
+  'engine',
+  'runtime',
+  'volumes',
+];
 
 /** Routes that need the host's task manager and flow records. */
 function registerEngineRoutes(router: Router) {
@@ -72,6 +82,10 @@ function registerRuntimeRoutes(router: Router) {
   router.post(JOB_RUNTIME_PATHS.sshAuthorize, postSshAuthorizeRoute);
   router.get(JOB_RUNTIME_PATHS.sshKeys, getSshKeysRoute);
   router.delete(JOB_RUNTIME_PATHS.sshKeys, deleteSshKeyRoute);
+}
+
+/** Job-API-only dynamic volume routes (not served under `/job/:jobId`). */
+function registerVolumeRoutes(router: Router) {
   router.get(JOB_RUNTIME_PATHS.volumes, getVolumesRoute);
   router.post(JOB_RUNTIME_PATHS.volumes, postVolumeMountRoute);
   router.delete(JOB_RUNTIME_PATHS.volume, deleteVolumeMountRoute);
@@ -101,6 +115,7 @@ export function createJobRuntimeHandler(
 
   if (groups.includes('engine')) registerEngineRoutes(router);
   if (groups.includes('runtime')) registerRuntimeRoutes(router);
+  if (groups.includes('volumes')) registerVolumeRoutes(router);
 
   return function jobRuntimeHandler(
     req: JobRuntimeRequest,

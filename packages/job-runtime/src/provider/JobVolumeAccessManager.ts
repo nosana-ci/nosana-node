@@ -5,7 +5,6 @@ import type {
   UnmountVolumeResult,
 } from '../api/types.js';
 import {
-  CONTAINER_VOLUMES_ROOT,
   RclonePermanentMountError,
   RcloneShuttingDownError,
   RcloneStagingUnsupportedError,
@@ -44,8 +43,6 @@ export class JobVolumeAccessError extends Error {
  * job-definition volumes.
  */
 export class JobVolumeAccessManager implements JobVolumesPort {
-  public readonly volumesRoot = CONTAINER_VOLUMES_ROOT;
-
   constructor(
     private readonly rcloneMounts: Pick<
       RcloneMountManager,
