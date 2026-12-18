@@ -79,6 +79,8 @@ export const JOB_RUNTIME_FILES = {
   status: 'status.json',
   /** ResourceCacheChanges, from the sidecar. */
   resources: 'resources.json',
+  /** The workloads' seccomp profile, from the sidecar, for podman. */
+  seccomp: 'seccomp.json',
 } as const;
 
 /**

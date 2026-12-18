@@ -340,6 +340,10 @@ The first sidecar start after boot deletes the `job-runtime-<jobId>` volumes of
 other jobs no container uses, which reclaims the volume of a job the node died
 during. A sidecar that cannot be started finishes the job as failed.
 
+Operation containers run under Docker's default seccomp profile without kernel
+TLS (CVE-2026-145930) and io_uring (`packages/container-orchestrator/src/seccomp/`).
+Podman reads it from `seccomp.json` in the job's directory.
+
 ### Sidecar environment (set by the node)
 
 | Variable | Value |

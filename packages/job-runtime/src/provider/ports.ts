@@ -8,6 +8,7 @@ import type {
   RcloneUnmountReport,
 } from './rclone/rcloneConfig.js';
 import type { S3RcloneSpec } from './rclone/rcloneVolumeSpec.js';
+import type { WorkloadSeccomp } from './workloadSeccomp.js';
 
 /** Cloud-backed mount driver plugged into `JobVolumes` (e.g. `RcloneMountManager`). */
 export interface CloudVolumeMounter {
@@ -81,6 +82,8 @@ export type ContainerProviderConfig = {
   gpu?: GpuSampler;
   /** Keeps every operation's container out of swap (see InlineJob.noSwap). */
   noSwap?: boolean;
+  /** The seccomp profile of every operation's container. */
+  workloadSeccomp: () => Promise<WorkloadSeccomp>;
   /** Live cloud-volume mount driver shared by every operation in the job. */
   rcloneMounts?: CloudVolumeMounter;
   /** Allow private/internal S3 endpoints (for local Docker S3 dev/testing). */

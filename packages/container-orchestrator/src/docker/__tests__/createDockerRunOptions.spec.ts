@@ -53,6 +53,24 @@ describe('createDockerRunOptions', () => {
     expect(options.HostConfig).not.toHaveProperty('GroupAdd');
   });
 
+  it('passes a seccomp profile inline, beside no-new-privileges', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      {
+        name: 'test',
+        security: {
+          noNewPrivileges: true,
+          seccomp: { profile: '{"syscalls":[]}', path: '/unused' },
+        },
+      },
+      'all',
+    );
+    expect(options.HostConfig?.SecurityOpt).toEqual([
+      'no-new-privileges',
+      'seccomp={"syscalls":[]}',
+    ]);
+  });
+
   it('sets the /dev/shm size when given', () => {
     const options = createDockerRunOptions(
       'ubuntu',

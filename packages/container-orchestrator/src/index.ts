@@ -14,6 +14,7 @@ export { PodmanContainerOrchestration } from './podman/index.js';
 export { selectContainerOrchestrationProvider } from './selectContainerOrchestration.js';
 export { createDockerRunOptions } from './docker/createDockerRunOptions.js';
 export { createPodmanRunOptions } from './podman/utils/createPodmanRunOptions.js';
+export { jobSeccompProfile } from './seccomp/jobSeccompProfile.js';
 export { liveAbortSignal } from './utils/liveAbortSignal.js';
 export { isInsideContainer } from './utils/isInsideContainer.js';
 export { parseLogFrames } from './utils/parseBuffer.js';

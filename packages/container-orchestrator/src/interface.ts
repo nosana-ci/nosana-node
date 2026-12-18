@@ -55,6 +55,8 @@ export type RunContainerArgs = {
     /** Keeps the container's processes from gaining privileges (setuid etc.). */
     noNewPrivileges?: boolean;
     noSwap?: boolean;
+    /** Replaces the default seccomp profile: docker takes `profile`, podman reads the file at `path`. */
+    seccomp?: { profile: string; path: string };
   };
   /** The user (`uid[:gid]`) the container runs as; the image's by default. */
   user?: string;

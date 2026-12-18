@@ -18,6 +18,8 @@ import { SSH_SIDECAR_SERVICE } from '../sshSidecar.js';
 const TEST_SERVER_ADDRESS = 'test.frp.server.com';
 const TEST_SERVER_PORT = 7000;
 const TEST_FRPC_IMAGE = 'test-frpc-image:latest';
+const TEST_SECCOMP = { profile: '{"defaultAction":"SCMP_ACT_ERRNO"}', path: '/host/job/seccomp.json' };
+const workloadSeccomp = () => Promise.resolve(TEST_SECCOMP);
 
 vi.mock('@nosana/kit', async () => {
   const actual = await vi.importActual('@nosana/kit');
@@ -124,6 +126,7 @@ describe('ContainerProvider', () => {
           serverPort: TEST_SERVER_PORT,
           containerImage: TEST_FRPC_IMAGE,
         },
+        workloadSeccomp,
       },
     );
   });
@@ -583,6 +586,7 @@ describe('ContainerProvider', () => {
               serverPort: TEST_SERVER_PORT,
               containerImage: TEST_FRPC_IMAGE,
             },
+            workloadSeccomp,
             noSwap: true,
           },
         );
@@ -593,7 +597,7 @@ describe('ContainerProvider', () => {
           new EventEmitter(),
         );
 
-        expect(findWorkloadArgs().security).toEqual({ noSwap: true });
+        expect(findWorkloadArgs().security).toEqual({ seccomp: TEST_SECCOMP, noSwap: true });
       });
 
       it('leaves swap alone otherwise', async () => {
@@ -604,7 +608,38 @@ describe('ContainerProvider', () => {
           new EventEmitter(),
         );
 
-        expect(findWorkloadArgs()).not.toHaveProperty('security');
+        expect(findWorkloadArgs().security).toEqual({ seccomp: TEST_SECCOMP });
+      });
+
+      it('does not run the operation without its seccomp profile', async () => {
+        const failing = new ContainerProvider(
+          mockContainerOrchestration,
+          mockFlows,
+          mockResources,
+          seedSshSidecar,
+          {
+            frp: {
+              serverAddr: TEST_SERVER_ADDRESS,
+              serverPort: TEST_SERVER_PORT,
+              containerImage: TEST_FRPC_IMAGE,
+            },
+            workloadSeccomp: () => Promise.reject(new Error('no profile')),
+          },
+        );
+        await failing
+          .taskManagerContainerRunOperation(
+            baseFlow,
+            baseOp,
+            new AbortController(),
+            new EventEmitter(),
+          )
+          .catch(() => undefined);
+
+        expect(
+          mockContainerOrchestration.runFlowContainer.mock.calls.some(
+            (call: unknown[]) => call[0] === TEST_OP_CONTAINER_IMAGE,
+          ),
+        ).toBe(false);
       });
 
       it('leaves shm_size unset when the op does not set it', async () => {
@@ -1070,6 +1105,7 @@ describe('ContainerProvider', () => {
               serverPort: TEST_SERVER_PORT,
               containerImage: TEST_FRPC_IMAGE,
             },
+            workloadSeccomp,
             rcloneMounts,
           },
         );
