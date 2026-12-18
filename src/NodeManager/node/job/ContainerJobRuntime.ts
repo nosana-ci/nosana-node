@@ -30,6 +30,9 @@ import {
   JOB_RUNTIME_UID,
   readJson,
   RESOURCE_CHANGES_VERSION,
+  VOLUME_BIND_SECURITY,
+  VOLUME_BINDS_ENABLED,
+  VOLUME_BINDS_VARIABLE,
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from '@nosana/job-runtime/host';
@@ -194,6 +197,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
         DOCKER_SOCKET: socketDest,
         GPU: gpu,
         ...(teeRuntime ? { TEE_RUNTIME: teeRuntime } : {}),
+        [VOLUME_BINDS_VARIABLE]: VOLUME_BINDS_ENABLED,
       },
       volumes: [
         {
@@ -212,12 +216,12 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
       labels,
       // The socket makes a compromised sidecar root on the host whatever
       // runs inside it, so the container itself gets nothing it does not
-      // need: no capabilities (the API, nvidia-smi and /proc need none), no
-      // privilege escalation, and a pid budget that fits node plus its
-      // nvidia-smi spawns.
+      // need: no capabilities but those volume-bind needs (the API,
+      // nvidia-smi and /proc need none), and a pid budget that fits node plus
+      // its nvidia-smi spawns.
       security: {
         capDrop: ['ALL'],
-        noNewPrivileges: true,
+        ...VOLUME_BIND_SECURITY,
         pidsLimit: 256,
       },
     });

@@ -8,7 +8,6 @@ import { JobRuntimeServer } from '../../server.js';
 const JOB = 'JobAddr1111111111111111111111111111111111111';
 const PROJECT = '11111111111111111111111111111111';
 const GOOD_AUTH = 'signed-by-owner';
-const VOLUMES_ROOT = '/mnt/nosana/volumes';
 
 const MOUNT_BODY = {
   name: 'datasets',
@@ -22,7 +21,14 @@ const MOUNT_BODY = {
       SECRET_ACCESS_KEY: 'secret-key',
     },
   },
-  ops: [{ id: 'trainer', target: 'datasets', readonly: false }],
+  ops: [{ id: 'trainer', target: '/home/datasets', readonly: false }],
+};
+
+const MOUNTED = {
+  name: 'datasets',
+  type: 's3',
+  mountedAt: '2026-01-01T00:00:00.000Z',
+  ops: [{ id: 'trainer', target: '/home/datasets', readonly: false }],
 };
 
 describe('Volume routes', () => {
@@ -33,7 +39,11 @@ describe('Volume routes', () => {
         id: string;
         state: { status: string };
         jobDefinition?: {
-          ops: Array<{ id: string; type: string; args?: { volumes?: Array<{ dest?: string }> } }>;
+          ops: Array<{
+            id: string;
+            type: string;
+            args?: { volumes?: Array<{ name?: string; dest?: string }> };
+          }>;
         };
       }
     | undefined;
@@ -63,43 +73,20 @@ describe('Volume routes', () => {
           { id: 'trainer', type: 'container/run' },
           { id: 'evaluator', type: 'container/run' },
           {
-            id: 'custom-staging',
+            id: 'with-volumes',
             type: 'container/run',
-            args: { volumes: [{ dest: `${VOLUMES_ROOT}/custom` }] },
+            args: { volumes: [{ name: 'cache', dest: '/cache' }, { dest: '/unnamed' }] },
           },
+          { id: 'setup', type: 'container/create-volume' },
         ],
       },
     };
     volumes = {
       mount: vi.fn().mockResolvedValue({
         alreadyMounted: false,
-        volume: {
-          name: 'datasets',
-          type: 's3',
-          ops: [
-            {
-              id: 'trainer',
-              target: 'datasets',
-              path: `${VOLUMES_ROOT}/datasets`,
-              readonly: false,
-            },
-          ],
-        },
+        volume: MOUNTED,
       }),
-      list: vi.fn().mockResolvedValue([
-        {
-          name: 'datasets',
-          type: 's3',
-          ops: [
-            {
-              id: 'trainer',
-              target: 'datasets',
-              path: `${VOLUMES_ROOT}/datasets`,
-              readonly: false,
-            },
-          ],
-        },
-      ]),
+      list: vi.fn().mockResolvedValue([MOUNTED]),
       unmount: vi.fn().mockResolvedValue({ name: 'datasets', flushed: true }),
     };
     deps = {
@@ -138,38 +125,19 @@ describe('Volume routes', () => {
     const created = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
     expect(created.status).toBe(201);
     expect(await created.json()).toEqual({
-      volume: {
-        name: 'datasets',
-        type: 's3',
-        ops: [
-          {
-            id: 'trainer',
-            target: 'datasets',
-            path: `${VOLUMES_ROOT}/datasets`,
-            readonly: false,
-          },
-        ],
-      },
+      volume: MOUNTED,
     });
     expect(volumes.mount).toHaveBeenCalledWith(MOUNT_BODY, {
-      validOpIds: new Set(['trainer', 'evaluator']),
-      stagingSkippedOpIds: new Set(['custom-staging']),
+      opVolumes: new Map([
+        ['trainer', []],
+        ['evaluator', []],
+        ['with-volumes', [{ name: 'cache', dest: '/cache', cloud: false }]],
+      ]),
     });
 
     volumes.mount.mockResolvedValueOnce({
       alreadyMounted: true,
-      volume: {
-        name: 'datasets',
-        type: 's3',
-        ops: [
-          {
-            id: 'trainer',
-            target: 'datasets',
-            path: `${VOLUMES_ROOT}/datasets`,
-            readonly: false,
-          },
-        ],
-      },
+      volume: MOUNTED,
     });
     const idempotent = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
     expect(idempotent.status).toBe(200);
@@ -177,20 +145,7 @@ describe('Volume routes', () => {
     const listed = await send('GET', JOB_RUNTIME_PATHS.volumes);
     expect(listed.status).toBe(200);
     expect(await listed.json()).toEqual({
-      volumes: [
-        {
-          name: 'datasets',
-          type: 's3',
-          ops: [
-            {
-              id: 'trainer',
-              target: 'datasets',
-              path: `${VOLUMES_ROOT}/datasets`,
-              readonly: false,
-            },
-          ],
-        },
-      ],
+      volumes: [MOUNTED],
     });
 
     const deleted = await send('DELETE', '/volumes/datasets');

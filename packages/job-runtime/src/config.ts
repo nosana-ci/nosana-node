@@ -6,6 +6,7 @@ import {
   type JobRuntimeConsole,
   type JobRuntimeKind,
 } from './host/contract.js';
+import { VOLUME_BINDS_ENABLED, VOLUME_BINDS_VARIABLE } from './host/volumeBindAccess.js';
 import {
   DEFAULT_RCLONE_CACHE_MAX_SIZE,
   DEFAULT_RCLONE_IMAGE,
@@ -38,6 +39,8 @@ export type JobRuntimeServerConfig = {
   resourceManagerImage: string;
   /** Live rclone FUSE mount configuration for S3-backed job volumes. */
   rcloneMount?: RcloneMountConfig;
+  /** Whether the sidecar was started able to mount volumes into running containers. */
+  volumeBinds: boolean;
   /** The node's own version, surfaced to workloads as %%global.version%%. */
   nodeVersion: string;
   /** The job's directory the node shares, its socket in it (see host/contract.ts). */
@@ -123,6 +126,7 @@ export function readJobRuntimeServerConfig(env: NodeJS.ProcessEnv): JobRuntimeSe
     },
     resourceManagerImage: required(env, 'RESOURCE_MANAGER_IMAGE'),
     rcloneMount: readRcloneMountConfig(env),
+    volumeBinds: env[VOLUME_BINDS_VARIABLE]?.trim() === VOLUME_BINDS_ENABLED,
     nodeVersion: env.NOSANA_NODE_VERSION?.trim() || '0.0.0',
     hostDir: env.JOB_RUNTIME_HOST_DIR?.trim() || JOB_RUNTIME_HOST_DIR,
     port: port(env.JOB_RUNTIME_PORT, 'JOB_RUNTIME_PORT', JOB_RUNTIME_PORT),

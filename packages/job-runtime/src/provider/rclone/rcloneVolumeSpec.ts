@@ -8,14 +8,10 @@ import type {
 
 import type { RcloneRcAuth } from './rcloneConfig.js';
 import { validateS3EndpointUrl } from './rcloneEndpointGuard.js';
-import {
-  canonicalizeOpTargets,
-  type RcloneOpMountTarget,
-  type SidecarBindTarget,
-} from './rcloneOpTargets.js';
 
+/** A cloud volume's configuration: what its rclone sidecar mounts, not where operations see it. */
 export type S3RcloneSpec = {
-  /** Logical volume name from `JobDefinition.volumes` or Job API (used in staging path, logs, and errors). */
+  /** Volume name from `JobDefinition.volumes` or the Job API; one sidecar serves each name. */
   volumeName: string;
   /** Bucket and optional key prefix as passed to `rclone mount remote:<remotePath>`. */
   remotePath: string;
@@ -25,13 +21,9 @@ export type S3RcloneSpec = {
   /** Custom S3-compatible endpoint (R2, Pipe Network, Storj gateway, MinIO, etc.). */
   endpoint?: string;
   forcePathStyle: boolean;
-  /** Mount the FUSE filesystem itself read-only (`rclone mount --read-only`). */
-  readonly?: boolean;
-  /** Per-op attachments for dynamic Job API volumes (omitted for job-definition volumes). */
-  ops?: readonly RcloneOpMountTarget[];
 };
 
-/** Safe Docker/Podman and staging-directory volume identifier (matches `@nosana/types`). */
+/** Safe Docker/Podman volume identifier (matches `@nosana/types`). */
 export const VOLUME_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 /** Bounded length so volume names stay well below Linux NAME_MAX and container name limits. */
 export const MAX_VOLUME_NAME_LENGTH = 63;
@@ -51,8 +43,6 @@ export type RcloneMountCmdOptions = {
   cacheMaxSize: string;
   minFreeSpace: string;
   rcSocketPath: string;
-  bindTargets?: readonly SidecarBindTarget[];
-  bindingsReadyFile?: string;
 };
 
 export type ParseS3VolumeOptions = {
@@ -107,6 +97,11 @@ export function isDeclaredS3Volume(
   return isS3VolumeDefinition(volumes[name]);
 }
 
+/** The names `definition` declares as S3 volumes under top-level `volumes`. */
+export function declaredS3VolumeNames(definition: JobDefinition): Set<string> {
+  return new Set(Object.keys(definition.volumes ?? {}).filter((name) => isDeclaredS3Volume(definition, name)));
+}
+
 /** Returns the parsed cloud volume spec if `name` is declared as S3 under top-level `volumes`. */
 export function getCloudVolumeSpec(
   definition: JobDefinition | undefined,
@@ -154,31 +149,17 @@ export function rcloneVolumeId(volumeName: string): string {
   return crypto.createHash('sha256').update(volumeName).digest('hex').slice(0, 12);
 }
 
-/** Deterministic 12-char hex id for deduplicating identical cloud mounts in a job. */
+/**
+ * Deterministic 12-char hex identity of a volume's configuration: a sidecar
+ * serving the same name with the same id can serve this spec as it is.
+ */
 export function rcloneMountId(spec: S3RcloneSpec): string {
   const secretHash = crypto
     .createHash('sha256')
     .update(spec.secretAccessKey)
     .digest('hex')
     .slice(0, 16);
-  const opFields = spec.ops?.length
-    ? [
-        canonicalizeOpTargets(spec.ops).map(({ id, target, readonly }) => [
-          id,
-          target,
-          readonly,
-        ]),
-      ]
-    : [];
-  const fields = [
-    spec.endpoint ?? '',
-    spec.remotePath,
-    spec.region,
-    spec.accessKeyId,
-    secretHash,
-    ...(spec.readonly ? ['ro'] : []),
-    ...opFields,
-  ];
+  const fields = [spec.endpoint ?? '', spec.remotePath, spec.region, spec.accessKeyId, secretHash];
   return crypto
     .createHash('sha256')
     .update(JSON.stringify(fields))

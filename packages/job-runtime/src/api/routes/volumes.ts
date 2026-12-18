@@ -1,12 +1,13 @@
 import type { Response } from 'express';
 import type { JobDefinition } from '@nosana/kit';
 
-import { isStagingPathConflict } from '../../provider/rclone/rcloneOpTargets.js';
 import type {
   JobRuntimeRequest,
   JobVolumesPort,
   MountVolumeOpContext,
+  OpDefinitionVolume,
 } from '../types.js';
+import { isDeclaredS3Volume } from '../../provider/rclone/rcloneVolumeSpec.js';
 
 class VolumeRouteError extends Error {
   constructor(
@@ -26,20 +27,28 @@ function errorStatus(error: unknown): number | undefined {
 
 function collectOpContext(definition?: JobDefinition): MountVolumeOpContext | undefined {
   if (!definition || !Array.isArray(definition.ops)) return undefined;
-  const validOpIds = new Set<string>();
-  const stagingSkippedOpIds = new Set<string>();
+  const opVolumes = new Map<string, OpDefinitionVolume[]>();
   for (const op of definition.ops) {
     if (op.type !== 'container/run' || typeof op.id !== 'string' || op.id.length === 0) {
       continue;
     }
-    const opVolumes = (op.args as { volumes?: Array<{ dest?: string }> } | undefined)?.volumes;
-    const conflictsStaging = opVolumes?.some(
-      (vol) => typeof vol.dest === 'string' && isStagingPathConflict(vol.dest),
+    const volumes = (op.args as { volumes?: Array<{ name?: unknown; dest?: unknown }> } | undefined)
+      ?.volumes;
+    opVolumes.set(
+      op.id,
+      (volumes ?? []).flatMap(({ name, dest }) =>
+        typeof name === 'string' && typeof dest === 'string'
+          ? [{ name, dest: withoutTrailingSlash(dest), cloud: isDeclaredS3Volume(definition, name) }]
+          : [],
+      ),
     );
-    if (conflictsStaging) stagingSkippedOpIds.add(op.id);
-    else validOpIds.add(op.id);
   }
-  return { validOpIds, stagingSkippedOpIds };
+  return { opVolumes };
+}
+
+/** `dest` as a target is written, so `/data/` and `/data/x` are seen to overlap. */
+function withoutTrailingSlash(dest: string): string {
+  return dest.replace(/\/+$/, '') || '/';
 }
 
 /**

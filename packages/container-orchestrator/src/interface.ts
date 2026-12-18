@@ -51,7 +51,13 @@ export type RunContainerArgs = {
   track?: boolean;
   security?: {
     capDrop?: string[];
+    /** Capabilities added back after `capDrop` (`--cap-add`). */
+    capAdd?: string[];
     pidsLimit?: number;
+    /** Shares the host's PID namespace (`--pid host`): every process is visible. */
+    hostPid?: boolean;
+    /** Lifts the AppArmor and SELinux confinement the runtime applies by default. */
+    unconfined?: boolean;
     /** Keeps the container's processes from gaining privileges (setuid etc.). */
     noNewPrivileges?: boolean;
     noSwap?: boolean;

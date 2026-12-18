@@ -1,3 +1,5 @@
+import { isValidVolumeTarget, volumeTargetProblem, volumeTargetsOverlap } from '@nosana/types';
+
 import type {
   JobVolumesPort,
   MountVolumeOpContext,
@@ -6,22 +8,18 @@ import type {
   UnmountVolumeResult,
 } from '../api/types.js';
 import {
-  CONTAINER_VOLUMES_ROOT,
+  CloudVolumeLimitError,
+  LiveVolumeChangesUnsupportedError,
+  type JobCloudVolumes,
+} from './cloudVolumes/JobCloudVolumes.js';
+import type { OpVolumeTarget } from './cloudVolumes/volumeAttachments.js';
+import {
   RclonePermanentMountError,
   RcloneShuttingDownError,
-  RcloneStagingUnsupportedError,
   RcloneVolumeConflictError,
-  RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
   type RcloneNodeErrorReporter,
 } from './rclone/rcloneConfig.js';
-import type { RcloneMountManager } from './rclone/RcloneMountManager.js';
-import {
-  canonicalizeOpTargets,
-  isValidVolumeTarget,
-  opStagingDirKey,
-  type RcloneOpMountTarget,
-} from './rclone/rcloneOpTargets.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   isValidVolumeName,
@@ -29,6 +27,7 @@ import {
   type ParseS3VolumeOptions,
   type S3RcloneSpec,
 } from './rclone/rcloneVolumeSpec.js';
+import { VolumeBindTargetError } from './volumeBinds/ContainerVolumeBinds.js';
 
 export type JobVolumeAccessOptions = ParseS3VolumeOptions & {
   reportNodeError?: RcloneNodeErrorReporter;
@@ -46,27 +45,23 @@ export class JobVolumeAccessError extends Error {
 }
 
 /**
- * Adapts `RcloneMountManager` to the Job API's `JobVolumesPort`, using the exact
- * same S3 volume validation and rclone mount/teardown lifecycle as preloaded
- * job-definition volumes.
+ * Adapts `JobCloudVolumes` to the Job API's `JobVolumesPort`: checks each
+ * request, with the same S3 validation as job-definition volumes, and answers
+ * each outcome with its HTTP status.
  */
 export class JobVolumeAccessManager implements JobVolumesPort {
   constructor(
-    private readonly rcloneMounts: Pick<
-      RcloneMountManager,
-      'mountVolume' | 'listMounts' | 'unmountVolume'
-    >,
+    private readonly volumes: Pick<JobCloudVolumes, 'mountLive' | 'unmountLive' | 'list'>,
     private readonly options: JobVolumeAccessOptions = {},
   ) {}
 
   public async mount(
     rawRequest: unknown,
-    opContext?: MountVolumeOpContext,
+    opContext: MountVolumeOpContext,
   ): Promise<MountVolumeResult> {
-    const spec = this.parseMountRequest(rawRequest, opContext);
+    const { spec, targets } = this.parseMountRequest(rawRequest, opContext);
     try {
-      const outcome = await this.rcloneMounts.mountVolume(spec, { source: 'api' });
-      return { volume: outcome.volume, alreadyMounted: outcome.alreadyMounted };
+      return await this.volumes.mountLive(spec, targets);
     } catch (error) {
       throw mapVolumeError(error, 'Failed to mount cloud volume');
     }
@@ -74,7 +69,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 
   public async list(): Promise<MountedVolumeView[]> {
     try {
-      return await this.rcloneMounts.listMounts();
+      return await this.volumes.list();
     } catch (error) {
       throw mapVolumeError(error, 'Failed to list mounted cloud volumes');
     }
@@ -85,7 +80,7 @@ export class JobVolumeAccessManager implements JobVolumesPort {
       throw new JobVolumeAccessError('Invalid volume name', 400);
     }
     try {
-      return await this.rcloneMounts.unmountVolume(name);
+      return await this.volumes.unmountLive(name);
     } catch (error) {
       throw mapVolumeError(error, 'Failed to unmount cloud volume');
     }
@@ -93,8 +88,8 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 
   private parseMountRequest(
     raw: unknown,
-    opContext?: MountVolumeOpContext,
-  ): S3RcloneSpec {
+    opContext: MountVolumeOpContext,
+  ): { spec: S3RcloneSpec; targets: OpVolumeTarget[] } {
     if (!isPlainObject(raw)) {
       throw new JobVolumeAccessError('Volume request body must be a JSON object', 400);
     }
@@ -105,13 +100,9 @@ export class JobVolumeAccessManager implements JobVolumesPort {
       );
     }
     const spec = this.parseVolumeDefinition(raw.name, raw.volume);
-    const ops = parseOpTargets(raw.ops, raw.name, opContext);
-    const allReadonly = ops.every((op) => op.readonly);
-    return {
-      ...spec,
-      ...(allReadonly ? { readonly: true } : {}),
-      ops,
-    };
+    const targets = parseOpTargets(raw.ops, opContext);
+    assertClearOfDefinitionVolumes(raw.name, targets, opContext);
+    return { spec, targets };
   }
 
   private parseVolumeDefinition(name: string, rawVolume: unknown): S3RcloneSpec {
@@ -144,65 +135,70 @@ export class JobVolumeAccessManager implements JobVolumesPort {
 
 function parseOpTargets(
   rawOps: unknown,
-  defaultTarget: string,
-  opContext?: MountVolumeOpContext,
-): RcloneOpMountTarget[] {
+  opContext: MountVolumeOpContext,
+): OpVolumeTarget[] {
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
     throw new JobVolumeAccessError('ops must be a non-empty array of op mount targets', 400);
   }
   const seen = new Set<string>();
-  const parsed: RcloneOpMountTarget[] = [];
+  const parsed: OpVolumeTarget[] = [];
   for (const entry of rawOps) {
-    const target = parseSingleOpTarget(entry, defaultTarget, opContext);
-    if (seen.has(target.id)) {
-      throw new JobVolumeAccessError(`Duplicate operation "${target.id}" in ops`, 400);
+    const target = parseSingleOpTarget(entry, opContext);
+    if (seen.has(target.opId)) {
+      throw new JobVolumeAccessError(`Duplicate operation "${target.opId}" in ops`, 400);
     }
-    seen.add(target.id);
+    seen.add(target.opId);
     parsed.push(target);
   }
-  return canonicalizeOpTargets(parsed);
+  return parsed;
 }
 
 function parseSingleOpTarget(
   entry: unknown,
-  defaultTarget: string,
-  opContext?: MountVolumeOpContext,
-): RcloneOpMountTarget {
+  opContext: MountVolumeOpContext,
+): OpVolumeTarget {
   if (!isPlainObject(entry)) {
     throw new JobVolumeAccessError('Each entry in ops must be a JSON object', 400);
   }
   if (typeof entry.id !== 'string' || entry.id.trim().length === 0) {
     throw new JobVolumeAccessError('Each op entry must specify a non-empty string id', 400);
   }
-  assertOpEligible(entry.id, opContext);
+  if (!opContext.opVolumes.has(entry.id)) {
+    throw new JobVolumeAccessError(`Unknown operation "${entry.id}"`, 400);
+  }
   if (entry.readonly !== undefined && typeof entry.readonly !== 'boolean') {
     throw new JobVolumeAccessError(`Invalid readonly flag for operation "${entry.id}"`, 400);
   }
-  const target = entry.target ?? defaultTarget;
+  const target = entry.target;
   if (!isValidVolumeTarget(target)) {
     throw new JobVolumeAccessError(
-      `Invalid target for operation "${entry.id}": must be a relative path under ${CONTAINER_VOLUMES_ROOT} (e.g. "${defaultTarget}")`,
+      `Invalid target for operation "${entry.id}": ${volumeTargetProblem(target)}`,
       400,
     );
   }
-  return {
-    id: entry.id,
-    target,
-    opDirKey: opStagingDirKey(entry.id),
-    readonly: entry.readonly === true,
-  };
+  return { opId: entry.id, target, readonly: entry.readonly === true };
 }
 
-function assertOpEligible(opId: string, opContext?: MountVolumeOpContext): void {
-  if (!opContext) return;
-  if (opContext.stagingSkippedOpIds?.has(opId)) {
-    throw new JobVolumeAccessError(
-      `Operation "${opId}" explicitly mounts "${CONTAINER_VOLUMES_ROOT}" and cannot receive dynamic volumes`,
-      400,
-    );
-  }
-  if (!opContext.validOpIds.has(opId)) {
-    throw new JobVolumeAccessError(`Unknown operation "${opId}"`, 400);
+/**
+ * Refuses a target on, over or under where the op's definition mounts another
+ * volume, a local volume of the same name included: only the definition's own
+ * mount of this cloud volume is the same volume.
+ */
+function assertClearOfDefinitionVolumes(
+  volumeName: string,
+  targets: readonly OpVolumeTarget[],
+  opContext: MountVolumeOpContext,
+): void {
+  for (const { opId, target } of targets) {
+    const clash = opContext.opVolumes
+      .get(opId)
+      ?.find(({ name, dest, cloud }) => !(cloud && name === volumeName) && volumeTargetsOverlap(dest, target));
+    if (clash) {
+      throw new JobVolumeAccessError(
+        `Operation "${opId}" already mounts volume "${clash.name}" at ${clash.dest}, which overlaps ${target}`,
+        409,
+      );
+    }
   }
 }
 
@@ -212,7 +208,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function mapVolumeError(error: unknown, fallbackMessage: string): JobVolumeAccessError {
   if (error instanceof JobVolumeAccessError) return error;
-  if (error instanceof RcloneStagingUnsupportedError) {
+  if (error instanceof LiveVolumeChangesUnsupportedError) {
     return new JobVolumeAccessError(error.message, 501);
   }
   if (
@@ -224,10 +220,10 @@ function mapVolumeError(error: unknown, fallbackMessage: string): JobVolumeAcces
   if (error instanceof RcloneVolumeNotFoundError) {
     return new JobVolumeAccessError(error.message, 404);
   }
-  if (error instanceof RcloneVolumeLimitError) {
+  if (error instanceof CloudVolumeLimitError) {
     return new JobVolumeAccessError(error.message, 429);
   }
-  if (error instanceof RclonePermanentMountError) {
+  if (error instanceof RclonePermanentMountError || error instanceof VolumeBindTargetError) {
     return new JobVolumeAccessError(error.message, 422);
   }
   return new JobVolumeAccessError(

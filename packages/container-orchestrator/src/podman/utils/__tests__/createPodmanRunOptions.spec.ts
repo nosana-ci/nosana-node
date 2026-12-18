@@ -75,6 +75,28 @@ describe('createPodmanRunOptions', () => {
     ).not.toHaveProperty('no_new_privileges');
   });
 
+  it('adds capabilities, the host PID namespace and no confinement when asked', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      {
+        name: 'test',
+        security: { capDrop: ['ALL'], capAdd: ['SYS_ADMIN'], hostPid: true, unconfined: true },
+      },
+      'all',
+    );
+    expect(options).toMatchObject({
+      cap_drop: ['ALL'],
+      cap_add: ['SYS_ADMIN'],
+      pidns: { nsmode: 'host' },
+      apparmor_profile: 'unconfined',
+      selinux_opts: ['disable'],
+    });
+    const defaults = createPodmanRunOptions('ubuntu', { name: 'test' }, 'all');
+    expect(defaults).not.toHaveProperty('cap_add');
+    expect(defaults).not.toHaveProperty('pidns');
+    expect(defaults).not.toHaveProperty('apparmor_profile');
+  });
+
   it('keeps the container out of swap when asked: memory and memory+swap both the host RAM', () => {
     const options = createPodmanRunOptions(
       'ubuntu',

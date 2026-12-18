@@ -1,7 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { JobVolumes, jobVolumeName } from '../JobVolumes.js';
-import { CONTAINER_VOLUMES_ROOT } from '../rclone/rcloneConfig.js';
+import type { CloudVolumeMounter } from '../ports.js';
+
+const OP = { opId: 'trainer' };
+
+function createCloudVolumes() {
+  return {
+    detachOp: vi.fn<CloudVolumeMounter['detachOp']>(async () => undefined),
+    ensureMount: vi.fn<CloudVolumeMounter['ensureMount']>(async () => '/host/rclone/abc/mnt/data'),
+    adoptMounts: vi.fn<CloudVolumeMounter['adoptMounts']>(async () => undefined),
+  };
+}
+
+const S3_DEFINITION = {
+  version: '0.1',
+  type: 'container',
+  volumes: {
+    workspace: {
+      type: 's3',
+      bucket: 'my-bucket/demo',
+      url: 'http://local-s3:9000',
+      IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
+    },
+  },
+  ops: [],
+} as never;
 
 function createFixture() {
   const created = new Set<string>();
@@ -77,10 +101,16 @@ describe('JobVolumes', () => {
   it('resolves mounts with rw default and explicit readonly mode', async () => {
     const { orchestration, jobVolumes } = createFixture();
 
-    const mounts = await jobVolumes.resolveMounts('job-1', [
-      { name: 'model-cache', dest: '/cache' },
-      { name: 'model-cache', dest: '/models', readonly: true },
-    ]);
+    const mounts = await jobVolumes.resolveMounts(
+      'job-1',
+      [
+        { name: 'model-cache', dest: '/cache' },
+        { name: 'model-cache', dest: '/models', readonly: true },
+      ],
+      undefined,
+      undefined,
+      OP,
+    );
 
     expect(orchestration.createVolume).toHaveBeenCalledTimes(1);
     expect(mounts).toEqual([
@@ -92,34 +122,18 @@ describe('JobVolumes', () => {
   it('returns an empty list when no volumes are declared', async () => {
     const { orchestration, jobVolumes } = createFixture();
 
-    expect(await jobVolumes.resolveMounts('job-1', undefined)).toEqual([]);
-    expect(await jobVolumes.resolveMounts('job-1', [])).toEqual([]);
+    expect(await jobVolumes.resolveMounts('job-1', undefined, undefined, undefined, OP)).toEqual([]);
+    expect(await jobVolumes.resolveMounts('job-1', [], undefined, undefined, OP)).toEqual([]);
     expect(orchestration.hasVolume).not.toHaveBeenCalled();
     expect(orchestration.createVolume).not.toHaveBeenCalled();
   });
 
-  it('mounts cloud-backed volumes via rcloneMounts with rslave propagation and per-op readonly', async () => {
+  it('binds cloud volumes privately, read-only per op', async () => {
     const { orchestration } = createFixture();
-    const rcloneMounts = {
-      ensureMount: vi.fn(async () => '/host/rclone/abc/mnt/data'),
-      unmountAll: vi.fn(async () => ({ errors: [] })),
-    };
-    const jobVolumes = new JobVolumes(orchestration, rcloneMounts, {
+    const cloudVolumes = createCloudVolumes();
+    const jobVolumes = new JobVolumes(orchestration, cloudVolumes, {
       allowPrivateEndpoints: true,
     });
-    const definition = {
-      version: '0.1',
-      type: 'container',
-      volumes: {
-        workspace: {
-          type: 's3',
-          bucket: 'my-bucket/demo',
-          url: 'http://local-s3:9000',
-          IAM: { REGION: 'us-east-1', ACCESS_KEY_ID: 'k', SECRET_ACCESS_KEY: 's' },
-        },
-      },
-      ops: [],
-    } as never;
 
     const mounts = await jobVolumes.resolveMounts(
       'job-1',
@@ -129,10 +143,18 @@ describe('JobVolumes', () => {
         { name: 'scratch', dest: '/tmp/scratch' },
       ],
       undefined,
-      definition,
+      S3_DEFINITION,
+      OP,
     );
 
-    expect(rcloneMounts.ensureMount).toHaveBeenCalledTimes(2);
+    expect(cloudVolumes.detachOp).toHaveBeenCalledWith('trainer');
+    expect(Math.max(...cloudVolumes.detachOp.mock.invocationCallOrder)).toBeLessThan(
+      Math.min(...cloudVolumes.ensureMount.mock.invocationCallOrder),
+    );
+    expect(cloudVolumes.ensureMount.mock.calls.map(([spec, target]) => [spec.volumeName, target])).toEqual([
+      ['workspace', { opId: 'trainer', target: '/workspace', readonly: false }],
+      ['workspace', { opId: 'trainer', target: '/ro', readonly: true }],
+    ]);
     expect(orchestration.createVolume).toHaveBeenCalledTimes(1);
     expect(mounts).toEqual([
       {
@@ -140,14 +162,12 @@ describe('JobVolumes', () => {
         name: '/host/rclone/abc/mnt/data',
         dest: '/workspace',
         readonly: false,
-        propagation: 'rslave',
       },
       {
         type: 'bind',
         name: '/host/rclone/abc/mnt/data',
         dest: '/ro',
         readonly: true,
-        propagation: 'rslave',
       },
       {
         name: 'job-1-scratch',
@@ -157,14 +177,53 @@ describe('JobVolumes', () => {
     ]);
   });
 
+  it('leaves out a cloud volume unmounted from the job since', async () => {
+    const { orchestration } = createFixture();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const cloudVolumes = createCloudVolumes();
+    cloudVolumes.ensureMount.mockResolvedValue(undefined);
+    const jobVolumes = new JobVolumes(orchestration, cloudVolumes, { allowPrivateEndpoints: true });
+
+    const mounts = await jobVolumes.resolveMounts(
+      'job-1',
+      [{ name: 'workspace', dest: '/workspace' }],
+      undefined,
+      S3_DEFINITION,
+      OP,
+    );
+
+    expect(mounts).toEqual([]);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('starts without it'));
+    info.mockRestore();
+  });
+
+  it('takes up the cloud volumes of an op whose container is resumed, with their targets', async () => {
+    const { orchestration } = createFixture();
+    const cloudVolumes = createCloudVolumes();
+    const jobVolumes = new JobVolumes(orchestration, cloudVolumes, { allowPrivateEndpoints: true });
+
+    await jobVolumes.adoptMounts(
+      'trainer',
+      [
+        { name: 'workspace', dest: '/workspace', readonly: true },
+        { name: 'scratch', dest: '/tmp/scratch' },
+      ],
+      S3_DEFINITION,
+    );
+
+    expect(cloudVolumes.adoptMounts).toHaveBeenCalledWith('trainer', [
+      expect.objectContaining({
+        spec: expect.objectContaining({ volumeName: 'workspace' }),
+        target: '/workspace',
+        readonly: true,
+      }),
+    ]);
+  });
+
   it('throws OperationError and reports raw config error instead of falling back to a local volume when an S3 volume config is blocked or invalid', async () => {
     const { orchestration } = createFixture();
-    const rcloneMounts = {
-      ensureMount: vi.fn(async () => '/host/rclone/abc/mnt/data'),
-      unmountAll: vi.fn(async () => ({ errors: [] })),
-    };
     const reportNodeError = vi.fn();
-    const jobVolumes = new JobVolumes(orchestration, rcloneMounts, { reportNodeError });
+    const jobVolumes = new JobVolumes(orchestration, createCloudVolumes(), { reportNodeError });
     const definition = {
       version: '0.1',
       type: 'container',
@@ -185,6 +244,7 @@ describe('JobVolumes', () => {
         [{ name: 'workspace', dest: '/workspace' }],
         undefined,
         definition,
+        OP,
       ),
     ).rejects.toThrow(/invalid or disallowed S3 configuration/);
     expect(orchestration.createVolume).not.toHaveBeenCalled();
@@ -194,41 +254,5 @@ describe('JobVolumes', () => {
         error_name: 'InvalidCloudVolumeConfig',
       }),
     );
-  });
-
-  it('returns an ro,rslave staging mount at /mnt/nosana/volumes when the cloud driver supports staging', async () => {
-    const { orchestration } = createFixture();
-    const rcloneMounts = {
-      ensureStagingRoot: vi.fn(async () => '/host/jobs/job-1/volumes'),
-      ensureMount: vi.fn(async () => '/host/jobs/job-1/volumes/workspace'),
-      unmountAll: vi.fn(async () => ({ errors: [] })),
-    };
-    const jobVolumes = new JobVolumes(orchestration, rcloneMounts);
-
-    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toEqual({
-      type: 'bind',
-      name: '/host/jobs/job-1/volumes',
-      dest: CONTAINER_VOLUMES_ROOT,
-      readonly: true,
-      propagation: 'rslave',
-    });
-
-    expect(
-      await jobVolumes.resolveStagingMount(
-        [{ name: 'custom', dest: `${CONTAINER_VOLUMES_ROOT}/` }],
-        { opId: 'trainer' },
-      ),
-    ).toBeUndefined();
-    expect(
-      await jobVolumes.resolveStagingMount(
-        [{ name: 'nested', dest: `${CONTAINER_VOLUMES_ROOT}/subpath` }],
-        { opId: 'trainer' },
-      ),
-    ).toBeUndefined();
-    expect(await jobVolumes.resolveStagingMount()).toBeUndefined();
-    expect(rcloneMounts.ensureStagingRoot).toHaveBeenCalledTimes(1);
-
-    rcloneMounts.ensureStagingRoot.mockResolvedValueOnce(undefined as never);
-    expect(await jobVolumes.resolveStagingMount([], { opId: 'trainer' })).toBeUndefined();
   });
 });

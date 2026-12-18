@@ -1083,18 +1083,16 @@ describe('ContainerProvider', () => {
       });
     });
 
-    describe('default staging volume mount', () => {
-      it('mounts /mnt/nosana/volumes ro,rslave when rcloneMounts supports staging and skips it for SEV-SNP', async () => {
+    describe('cloud volumes', () => {
+      it("forgets where the op's earlier containers had volumes before creating its new one", async () => {
         vi.mocked(isOpExposed).mockReturnValue(false);
         vi.mocked(getExposePorts).mockReturnValue([]);
-        const rcloneMounts = {
-          ensureStagingRoot: vi.fn(async (opId?: string, opTeeRuntime?: string) =>
-            opTeeRuntime ? undefined : `/host/jobs/flow-123/volumes/${opId ?? 'default'}`,
-          ),
+        const cloudVolumes = {
+          detachOp: vi.fn(async () => undefined),
           ensureMount: vi.fn(async () => '/host/jobs/flow-123/rclone/abc/mnt/data'),
-          unmountAll: vi.fn(async () => ({ errors: [] })),
+          adoptMounts: vi.fn(async () => undefined),
         };
-        const stagingProvider = new ContainerProvider(
+        const provider = new ContainerProvider(
           mockContainerOrchestration,
           mockFlows,
           mockResources,
@@ -1106,52 +1104,47 @@ describe('ContainerProvider', () => {
               containerImage: TEST_FRPC_IMAGE,
             },
             workloadSeccomp,
-            rcloneMounts,
+            cloudVolumes,
           },
         );
 
-        await stagingProvider.taskManagerContainerRunOperation(
+        await provider.taskManagerContainerRunOperation(
           baseFlow,
           baseOp,
           new AbortController(),
           new EventEmitter(),
         );
 
-        const workloadCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
-          ([image]: [string]) => image === TEST_OP_CONTAINER_IMAGE,
-        );
-        expect(workloadCall?.[1]?.volumes).toContainEqual({
-          type: 'bind',
-          name: `/host/jobs/flow-123/volumes/${baseOp.id}`,
-          dest: '/mnt/nosana/volumes',
-          readonly: true,
-          propagation: 'rslave',
-        });
+        expect(cloudVolumes.detachOp).toHaveBeenCalledWith(baseOp.id);
+      });
 
-        mockContainerOrchestration.runFlowContainer.mockClear();
-        mockContainerOrchestration.teeRuntime = 'SEV-SNP';
-        const teeOp = {
-          ...baseOp,
-          args: { ...baseOp.args, trusted_execution_env: true },
-        } as Operation<'container/run'>;
-        const teeFlow = {
-          ...baseFlow,
-          jobDefinition: { ...baseFlow.jobDefinition, ops: [teeOp] },
-        } as Flow;
+      it('forgets where the op had volumes once it stops, so an ended op holds none', async () => {
+        const cloudVolumes = {
+          detachOp: vi.fn(async () => undefined),
+          ensureMount: vi.fn(async () => undefined),
+          adoptMounts: vi.fn(async () => undefined),
+        };
+        const provider = new ContainerProvider(
+          mockContainerOrchestration,
+          mockFlows,
+          mockResources,
+          seedSshSidecar,
+          {
+            frp: {
+              serverAddr: TEST_SERVER_ADDRESS,
+              serverPort: TEST_SERVER_PORT,
+              containerImage: TEST_FRPC_IMAGE,
+            },
+            workloadSeccomp,
+            cloudVolumes,
+          },
+        );
+        mockContainerOrchestration.getContainerByName.mockResolvedValue(undefined);
+        mockContainerOrchestration.getContainersByName.mockResolvedValue([]);
 
-        await stagingProvider.taskManagerContainerRunOperation(
-          teeFlow,
-          teeOp,
-          new AbortController(),
-          new EventEmitter(),
-        );
+        await provider.taskManagerContainerStopRunOperation(baseFlow, baseOp);
 
-        const teeCall = mockContainerOrchestration.runFlowContainer.mock.calls.find(
-          ([image]: [string]) => image === TEST_OP_CONTAINER_IMAGE,
-        );
-        expect(teeCall?.[1]?.volumes).not.toContainEqual(
-          expect.objectContaining({ dest: '/mnt/nosana/volumes' }),
-        );
+        expect(cloudVolumes.detachOp).toHaveBeenCalledExactlyOnceWith(baseOp.id);
       });
     });
 

@@ -4,7 +4,6 @@ import type { ContainerOrchestrationInterface } from '@nosana/container-orchestr
 import { safeRemoveMountTree } from '../../host/safeRemoveMountTree.js';
 import {
   parseRcloneSizeBytes,
-  STAGING_VOLUMES_DIR,
   type RcloneMountConfig,
   type RcloneMountReporter,
   type RcloneNodeErrorReporter,
@@ -144,22 +143,22 @@ export function collectTeardownErrors(
 
 /**
  * Discovers any untracked sidecars, flushes and tears down every active and
- * recovered mount, sweeps orphaned containers, and safely removes staging/rclone dirs.
+ * recovered mount, sweeps orphaned containers, and safely removes the rclone dirs.
  */
 export async function teardownAllRcloneMounts(params: {
   jobId: string;
   hostDir: string;
   mounts: readonly ActiveRcloneMount[];
-  trackedKeys: ReadonlySet<string>;
+  trackedNames: ReadonlySet<string>;
   knownSecrets: readonly string[];
   ctx: TeardownMountContext;
 }): Promise<RcloneUnmountReport> {
-  const { jobId, hostDir, mounts, trackedKeys, ctx } = params;
+  const { jobId, hostDir, mounts, trackedNames, ctx } = params;
   const recovered = await discoverUntrackedSidecars(
     ctx.orchestration,
     jobId,
     hostDir,
-    trackedKeys,
+    trackedNames,
     params.knownSecrets,
   );
   const secrets = new Set<string>(params.knownSecrets);
@@ -174,9 +173,6 @@ export async function teardownAllRcloneMounts(params: {
   const errors = collectTeardownErrors(settled, allSecrets, ctx.reportNodeError);
 
   await sweepOrphanedSidecars(ctx.orchestration, jobId);
-  await safeRemoveMountTree(path.join(hostDir, STAGING_VOLUMES_DIR), {
-    allowLazyUnmount: true,
-  });
   await safeRemoveMountTree(path.join(hostDir, 'rclone'), {
     allowLazyUnmount: true,
   });

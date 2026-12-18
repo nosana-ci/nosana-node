@@ -2,6 +2,10 @@ import { describeError, OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import { abortable, abortError, sleep } from '../../utils/abort.js';
+import type {
+  VolumeAttachment,
+  VolumeAttachmentKind,
+} from '../cloudVolumes/volumeAttachments.js';
 import {
   parseRcloneSizeBytes,
   RclonePermanentMountError,
@@ -11,7 +15,6 @@ import {
   type RcloneMountReporter,
   type RcloneNodeErrorReporter,
   type RcloneSpaceReclaimer,
-  type VolumeMountSource,
 } from './rcloneConfig.js';
 import { classifyRcloneError, sanitizeRcloneText } from './rcloneErrors.js';
 import type { VerifyMountPropagationFn } from './rcloneMountProbe.js';
@@ -21,10 +24,7 @@ import {
   createRcAuth,
   type ActiveRcloneMount,
 } from './rcloneSidecarLayout.js';
-import {
-  discoverUntrackedSidecars,
-  tryAdoptRunningSidecar,
-} from './rcloneSidecarRecovery.js';
+import { tryAdoptRunningSidecar } from './rcloneSidecarRecovery.js';
 import {
   buildCloudVolumeNodeError,
   formatUserMountError,
@@ -71,53 +71,37 @@ export function buildLaunchContext(
   };
 }
 
-/** Adopts an existing matching sidecar, rejects conflicting untracked sidecars, or launches a new one. */
+/** A sidecar to start: the configuration it mounts and the attachments it starts with. */
+export type SidecarRequest = {
+  mountId: string;
+  spec: S3RcloneSpec;
+  attachments: readonly VolumeAttachment[];
+};
+
+/**
+ * Adopts a running sidecar an earlier job-runtime process left for this volume
+ * name and configuration, or launches a new one. A sidecar for the name with
+ * another configuration is replaced: the caller has already taken it down.
+ */
 export async function resolveOrStartSidecar(
   ctx: SidecarLaunchContext,
-  params: {
-    mountId: string;
-    spec: S3RcloneSpec;
-    source: VolumeMountSource;
-    trackedKeys: ReadonlySet<string>;
-    knownSecrets: readonly string[];
-  },
+  request: SidecarRequest,
 ): Promise<ActiveRcloneMount> {
-  const { mountId, spec, source, trackedKeys, knownSecrets } = params;
-  const layout = buildSidecarLayout({
+  const { mountId, spec } = request;
+  const adopted = await tryAdoptRunningSidecar(ctx.orchestration, {
     jobId: ctx.jobId,
     hostDir: ctx.hostDir,
     mountId,
     volumeName: spec.volumeName,
     secrets: [spec.accessKeyId, spec.secretAccessKey],
-    readonly: spec.readonly,
-    source,
-    ops: spec.ops,
   });
-  const adopted = await tryAdoptRunningSidecar(ctx.orchestration, layout);
   if (adopted) {
     ctx.report?.('info', `Reconnected to cloud volume "${spec.volumeName}"`);
     return adopted;
   }
 
-  if (source === 'api') {
-    const untracked = await discoverUntrackedSidecars(
-      ctx.orchestration,
-      ctx.jobId,
-      ctx.hostDir,
-      trackedKeys,
-      knownSecrets,
-    );
-    const conflict = untracked.find(
-      (candidate) =>
-        candidate.source === 'api' &&
-        candidate.volumeName === spec.volumeName &&
-        candidate.mountId !== mountId,
-    );
-    if (conflict) throw new RcloneVolumeConflictError(spec.volumeName);
-  }
-
   ctx.report?.('process', `Mounting cloud volume "${spec.volumeName}"`);
-  const mount = await startSidecarWithRetries(ctx, mountId, spec, source);
+  const mount = await startSidecarWithRetries(ctx, request, new Date().toISOString());
   ctx.report?.('success', `Mounted cloud volume "${spec.volumeName}"`);
   return mount;
 }
@@ -125,16 +109,16 @@ export async function resolveOrStartSidecar(
 /** Launches an rclone sidecar with bounded retries and reactive out-of-space reclamation. */
 export async function startSidecarWithRetries(
   ctx: SidecarLaunchContext,
-  mountId: string,
-  spec: S3RcloneSpec,
-  source: VolumeMountSource,
+  request: SidecarRequest,
+  mountedAt: string,
 ): Promise<ActiveRcloneMount> {
+  const { spec } = request;
   const secrets = [spec.accessKeyId, spec.secretAccessKey];
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= ctx.mountRetryAttempts; attempt++) {
     try {
-      return await startSidecarAttempt(ctx, mountId, spec, source);
+      return await startSidecarAttempt(ctx, request, mountedAt);
     } catch (error) {
       lastError = error;
       if (ctx.managerAbort.signal.aborted) throw error;
@@ -147,12 +131,16 @@ export async function startSidecarWithRetries(
   throw lastError;
 }
 
-/** Reports sanitized raw mount diagnostics to the node and wraps a user-facing error. */
+/**
+ * Reports sanitized raw mount diagnostics to the node and wraps a user-facing
+ * error: for a live mount, one the Job API answers with; for a definition
+ * mount, the operation's resource error, also written to the job's log.
+ */
 export function wrapMountError(
   ctx: Pick<SidecarLaunchContext, 'report' | 'reportNodeError'>,
   spec: S3RcloneSpec,
   error: unknown,
-  source: VolumeMountSource = 'job-definition',
+  requester: VolumeAttachmentKind,
 ): unknown {
   const secrets = [spec.accessKeyId, spec.secretAccessKey];
   const rawMessage = sanitizeRcloneText(describeError(error), secrets);
@@ -166,7 +154,7 @@ export function wrapMountError(
     }),
   );
   const userMessage = formatUserMountError(spec.volumeName, rawMessage);
-  if (source === 'api') {
+  if (requester === 'live') {
     if (classifyRcloneError(error) === 'permanent') {
       return new RclonePermanentMountError(userMessage);
     }
@@ -181,7 +169,7 @@ export async function awaitMountWithAbort(
   ctx: Pick<SidecarLaunchContext, 'report' | 'reportNodeError'>,
   promise: Promise<ActiveRcloneMount>,
   spec: S3RcloneSpec,
-  source: VolumeMountSource,
+  requester: VolumeAttachmentKind,
   controller?: AbortController,
 ): Promise<ActiveRcloneMount> {
   try {
@@ -191,7 +179,7 @@ export async function awaitMountWithAbort(
     if (error instanceof RcloneVolumeConflictError || error instanceof RcloneShuttingDownError) {
       throw error;
     }
-    throw wrapMountError(ctx, spec, error, source);
+    throw wrapMountError(ctx, spec, error, requester);
   }
 }
 
@@ -230,10 +218,10 @@ async function prepareRetry(
 
 async function startSidecarAttempt(
   ctx: SidecarLaunchContext,
-  mountId: string,
-  spec: S3RcloneSpec,
-  source: VolumeMountSource,
+  request: SidecarRequest,
+  mountedAt: string,
 ): Promise<ActiveRcloneMount> {
+  const { mountId, spec } = request;
   if (ctx.managerAbort.signal.aborted) throw abortError(ctx.managerAbort.signal);
 
   await reclaimBeforeMount(ctx);
@@ -250,9 +238,8 @@ async function startSidecarAttempt(
     mountId,
     volumeName: spec.volumeName,
     secrets,
-    readonly: spec.readonly,
-    source,
-    ops: spec.ops,
+    attachments: request.attachments,
+    mountedAt,
   });
   return launchAndVerifySidecar({
     orchestration: ctx.orchestration,
@@ -264,7 +251,6 @@ async function startSidecarAttempt(
     rcAuth,
     readyTimeoutMs: READY_TIMEOUT_MS,
     controller: ctx.managerAbort,
-    source,
     verifyMountPropagation: ctx.verifyMountPropagation,
   });
 }

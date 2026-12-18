@@ -1,6 +1,6 @@
 import os from 'node:os';
 
-import { ContainerCreateOptions } from "dockerode";
+import { ContainerCreateOptions, HostConfig } from "dockerode";
 import type { RestartPolicy } from '@nosana/types';
 import { RunContainerArgs } from "../interface.js";
 
@@ -40,10 +40,6 @@ export function createDockerRunOptions(
   gpuOption: string,
 ): ContainerCreateOptions {
   const devices = [];
-  const securityOpt = [
-    ...(security?.noNewPrivileges ? ['no-new-privileges'] : []),
-    ...(security?.seccomp ? [`seccomp=${security.seccomp.profile}`] : []),
-  ];
 
   if (gpu) {
     devices.push({
@@ -108,9 +104,7 @@ export function createDockerRunOptions(
       } : {}),
       RestartPolicy: parseRestartPolicy(restart_policy),
       ...(runtime === 'SEV-SNP' ? { Runtime: runtime } : {}),
-      ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
-      ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
-      ...(securityOpt.length > 0 ? { SecurityOpt: securityOpt } : {}),
+      ...dockerSecurityOptions(security),
       // MemorySwap is memory plus swap: equal to Memory, it leaves no swap.
       ...(security?.noSwap
         ? { Memory: os.totalmem(), MemorySwap: os.totalmem() }
@@ -118,5 +112,21 @@ export function createDockerRunOptions(
       ...(group_add ? { GroupAdd: group_add } : {}),
       ...(shm_size ? { ShmSize: shm_size } : {}),
     },
+  };
+}
+
+/** The HostConfig fields for what `security` asks, and none for what it leaves out. */
+function dockerSecurityOptions(security: RunContainerArgs['security']): HostConfig {
+  const securityOpt = [
+    ...(security?.noNewPrivileges ? ['no-new-privileges'] : []),
+    ...(security?.unconfined ? ['apparmor=unconfined', 'label=disable'] : []),
+    ...(security?.seccomp ? [`seccomp=${security.seccomp.profile}`] : []),
+  ];
+  return {
+    ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
+    ...(security?.capAdd ? { CapAdd: security.capAdd } : {}),
+    ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
+    ...(security?.hostPid ? { PidMode: 'host' } : {}),
+    ...(securityOpt.length > 0 ? { SecurityOpt: securityOpt } : {}),
   };
 }

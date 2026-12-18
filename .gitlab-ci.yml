@@ -53,6 +53,50 @@ npm test:
     - if: $CI_MERGE_REQUEST_ID
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
+# The job runtime's volume-bind helper (packages/job-runtime/volume-bind) is
+# Go: formatted, vetted and tested here as the TypeScript is above. It also
+# compiles the container tests (containertest/, which need a container
+# runtime) for `volume-bind containers` to run.
+volume-bind test:
+  image: golang:1.26.8-bookworm
+  stage: test
+  dependencies: []
+  script:
+    - cd packages/job-runtime/volume-bind
+    - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+    - go vet ./...
+    - go vet -tags containertest ./...
+    - go test ./...
+    - CGO_ENABLED=0 go test -c -tags containertest -o "$CI_PROJECT_DIR/volume-bind-containertest" ./containertest
+  artifacts:
+    paths:
+      - volume-bind-containertest
+    expire_in: 1 day
+  rules:
+    - if: $CI_MERGE_REQUEST_ID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Runs volume-bind, as the job runtime image this pipeline built carries it,
+# against real containers on Docker and on Podman inside it: binding works,
+# and a job that owns every path in its container cannot steer it into
+# removing its protective mounts, mounting into /proc, /sys or /dev, or
+# reaching outside its root.
+volume-bind containers:
+  extends: .docker
+  stage: test
+  needs:
+    - job: job runtime build
+    - job: volume-bind test
+      artifacts: true
+  variables:
+    JOB_RUNTIME_IMAGE: $CI_REGISTRY_IMAGE/job-runtime:$CI_COMMIT_SHA
+  script:
+    - docker pull "$JOB_RUNTIME_IMAGE"
+    - ./volume-bind-containertest -test.v -test.timeout 20m
+  rules:
+    - if: $CI_MERGE_REQUEST_ID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
 npm publish beta:
   image: node:22.23.4
   stage: deploy

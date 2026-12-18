@@ -18,3 +18,4 @@ export { jobSeccompProfile } from './seccomp/jobSeccompProfile.js';
 export { liveAbortSignal } from './utils/liveAbortSignal.js';
 export { isInsideContainer } from './utils/isInsideContainer.js';
 export { parseLogFrames } from './utils/parseBuffer.js';
+export { watchContainerStarts, type ContainerStartWatch } from './watchContainerStarts.js';

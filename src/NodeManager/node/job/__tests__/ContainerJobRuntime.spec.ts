@@ -177,6 +177,7 @@ describe('ContainerJobRuntime', () => {
           RESOURCE_MANAGER_IMAGE: 'test-resource-manager:latest',
           NOSANA_NODE_VERSION: expect.any(String),
           JOB_RUNTIME_PORT: '8080',
+          VOLUME_BINDS: 'enabled',
         },
         volumes: [
           {
@@ -195,7 +196,9 @@ describe('ContainerJobRuntime', () => {
         },
         security: {
           capDrop: ['ALL'],
-          noNewPrivileges: true,
+          capAdd: ['SYS_ADMIN', 'SYS_CHROOT', 'SYS_PTRACE', 'DAC_OVERRIDE'],
+          hostPid: true,
+          unconfined: true,
           pidsLimit: 256,
         },
       });

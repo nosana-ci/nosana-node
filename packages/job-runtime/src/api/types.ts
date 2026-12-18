@@ -14,8 +14,8 @@ import type {
 import type {
   MountedVolumeOpView,
   MountedVolumeView,
-  UnmountVolumeResult,
-} from '../provider/rclone/rcloneConfig.js';
+} from '../provider/cloudVolumes/volumeAttachments.js';
+import type { UnmountVolumeResult } from '../provider/rclone/rcloneConfig.js';
 
 /**
  * The job-facing API surface, extracted behind ports so the same routes,
@@ -118,8 +118,12 @@ export type { MountedVolumeOpView, MountedVolumeView, UnmountVolumeResult };
 /** Op attachment entry for `POST /volumes`. */
 export type MountVolumeOpRequest = {
   id: string;
-  /** Relative subpath under `/mnt/nosana/volumes` (defaults to volume `name`). */
-  target?: string;
+  /**
+   * Absolute path in the op's container where it sees the volume, mounted over
+   * whatever is there: not `/`, and not on, over or under `/proc`, `/sys` or
+   * `/dev`.
+   */
+  target: string;
   /** Mount read-only inside this op when `true` (defaults to `false`). */
   readonly?: boolean;
 };
@@ -134,27 +138,31 @@ export type MountVolumeRequest = {
   ops: MountVolumeOpRequest[];
 };
 
-/** Outcome of `POST /volumes`: includes `alreadyMounted` for idempotent retries. */
+/** Outcome of `POST /volumes`: `alreadyMounted` when the volume was already there as asked. */
 export type MountVolumeResult = {
   volume: MountedVolumeView;
   alreadyMounted: boolean;
 };
 
-/** Operation eligibility context derived from the active job definition. */
+/** A volume an operation's job definition mounts in its container, and where. */
+/** A volume an operation's definition mounts; `cloud` when it is the job's S3 volume of that name. */
+export type OpDefinitionVolume = { name: string; dest: string; cloud: boolean };
+
+/**
+ * The active job definition's `container/run` operations, which can have
+ * volumes mounted live, each with the volumes its definition mounts.
+ */
 export type MountVolumeOpContext = {
-  /** Eligible `container/run` operation IDs that receive `/mnt/nosana/volumes`. */
-  validOpIds: ReadonlySet<string>;
-  /** `container/run` ops whose explicit volume `dest` occupies `/mnt/nosana/volumes`. */
-  stagingSkippedOpIds?: ReadonlySet<string>;
+  opVolumes: ReadonlyMap<string, readonly OpDefinitionVolume[]>;
 };
 
 /**
- * Dynamic volume management behind `/volumes` and `/volumes/:name`.
+ * The cloud volumes of a running job, behind `/volumes` and `/volumes/:name`.
  * Errors carrying a numeric `status` (e.g. 400 invalid spec, 404 not mounted,
  * 409 conflict) are answered with that status; any other error is a 502.
  */
 export interface JobVolumesPort {
-  mount(request: unknown, opContext?: MountVolumeOpContext): Promise<MountVolumeResult>;
+  mount(request: unknown, opContext: MountVolumeOpContext): Promise<MountVolumeResult>;
   list(): Promise<MountedVolumeView[]>;
   unmount(name: string): Promise<UnmountVolumeResult>;
 }

@@ -167,6 +167,11 @@ open_job_dir() {
 # - --oom-score-adj: it shares the containers' memory budget with the job
 #   (nosana-containers.slice) and must not be what the kernel kills when the job
 #   runs out of it.
+# Its capabilities, --pid host and unconfined profile are what volume-bind
+# needs to mount live volumes at any path in a job container, as VOLUME_BINDS
+# tells the sidecar (VOLUME_BIND_SECURITY in packages/job-runtime/src/host/
+# volumeBindAccess.ts); no-new-privileges would void volume-bind's file
+# capabilities, and the image has no setuid binaries it would guard.
 run_sidecar() {
   local socket_group code=0 gpu_args=() tee_args=()
   socket_group="$(stat -c %g "$DOCKER_SOCKET")"
@@ -183,12 +188,16 @@ run_sidecar() {
     --env CONTAINER_RUNTIME=docker \
     --env "DOCKER_SOCKET=${DOCKER_SOCKET}" \
     --env GPU=all \
+    --env VOLUME_BINDS=enabled \
     ${tee_args[@]+"${tee_args[@]}"} \
     --volume "${HOST_DIR}:/nosana-host" \
     --volume "${SIDECAR_NAME}:/nosana-job-runtime" \
     --volume "${DOCKER_SOCKET}:${DOCKER_SOCKET}:ro" \
     --cap-drop ALL \
-    --security-opt no-new-privileges \
+    --cap-add SYS_ADMIN --cap-add SYS_CHROOT --cap-add SYS_PTRACE --cap-add DAC_OVERRIDE \
+    --pid host \
+    --security-opt apparmor=unconfined \
+    --security-opt label=disable \
     --pids-limit 256 \
     --oom-score-adj -1000 \
     --label "com.nosana.job=${JOB_ADDRESS}" \

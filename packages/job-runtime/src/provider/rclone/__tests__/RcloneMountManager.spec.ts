@@ -7,25 +7,20 @@ import { OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import type { JobRuntimeErrorReport } from '../../../host/contract.js';
+import type { VolumeAttachment } from '../../cloudVolumes/volumeAttachments.js';
 import {
-  CONTAINER_VOLUMES_ROOT,
   RC_AUTH_FILE_NAME,
   RCLONE_MOUNT_ID_LABEL,
   RCLONE_MOUNTED_AT_LABEL,
   RCLONE_VOLUME_NAME_LABEL,
-  RCLONE_VOLUME_OPS_LABEL,
-  RCLONE_VOLUME_READONLY_LABEL,
-  RCLONE_VOLUME_SOURCE_LABEL,
   RclonePermanentMountError,
-  RcloneStagingUnsupportedError,
   RcloneVolumeConflictError,
-  RcloneVolumeLimitError,
   RcloneVolumeNotFoundError,
   type RcloneLogLevel,
 } from '../rcloneConfig.js';
+import { readLiveAttachments, recordLiveAttachments } from '../liveAttachmentsRecord.js';
 import { RcloneMountManager } from '../RcloneMountManager.js';
-import { opStagingDirKey, serializeOpTargetsLabel } from '../rcloneOpTargets.js';
-import type { StagingCapability } from '../rcloneStagingCapability.js';
+import { volumeSidecarName } from '../rcloneSidecarLayout.js';
 import { rcloneMountId, rcloneVolumeId, type S3RcloneSpec } from '../rcloneVolumeSpec.js';
 
 const SPEC: S3RcloneSpec = {
@@ -37,6 +32,23 @@ const SPEC: S3RcloneSpec = {
   endpoint: 'https://r2.example.com',
   forcePathStyle: true,
 };
+
+const MOUNTED_AT = '2026-01-01T00:00:00.000Z';
+const LIVE: VolumeAttachment = { opId: 'trainer', target: '/home/data', readonly: false, kind: 'live' };
+
+/** The definition path: a sidecar for `spec`, its host directory for a container bind. */
+async function ensureDefinitionMount(
+  manager: RcloneMountManager,
+  spec: S3RcloneSpec,
+  controller?: AbortController,
+): Promise<string> {
+  const mount = await manager.mount(spec, { requester: 'definition', attachments: [], controller });
+  return mount.hostDataDir;
+}
+
+function rcDirOf(hostDir: string, volumeName: string): string {
+  return path.join(hostDir, 'rclone', rcloneVolumeId(volumeName), 'rc');
+}
 
 describe('RcloneMountManager', () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -60,11 +72,10 @@ describe('RcloneMountManager', () => {
       logsText?: string;
       outOfSpacePollIntervalMs?: number;
       mountRetryBaseDelayMs?: number;
-      maxHotVolumes?: number;
       getJobSecrets?: () => readonly string[];
       verifyMountPropagation?: () => Promise<void>;
-      checkStagingSupport?: () => Promise<StagingCapability>;
       inspectEnv?: string[];
+      inspectLabels?: Record<string, string>;
     } = {},
   ) {
     const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nosana-rclone-mgr-'));
@@ -163,11 +174,11 @@ describe('RcloneMountManager', () => {
       isContainerExited: vi.fn(async () => options.sidecarExits?.() ?? false),
       getContainer: vi.fn(() => ({
         logs: vi.fn(async () => Buffer.from(options.logsText ?? 'bad credentials')),
-        ...(options.inspectEnv
+        ...(options.inspectEnv || options.inspectLabels
           ? {
               inspect: vi.fn(async () => ({
                 State: { Running: !(options.sidecarExits?.() ?? false) },
-                Config: { Env: options.inspectEnv },
+                Config: { Env: options.inspectEnv, Labels: options.inspectLabels },
               })),
             }
           : {}),
@@ -196,9 +207,7 @@ describe('RcloneMountManager', () => {
       getJobSecrets: options.getJobSecrets ?? (() => [SPEC.accessKeyId, SPEC.secretAccessKey]),
       outOfSpacePollIntervalMs: options.outOfSpacePollIntervalMs ?? 60_000,
       mountRetryBaseDelayMs: options.mountRetryBaseDelayMs ?? 1,
-      maxHotVolumes: options.maxHotVolumes,
       verifyMountPropagation: options.verifyMountPropagation ?? (async () => undefined),
-      checkStagingSupport: options.checkStagingSupport ?? (async () => ({ supported: true })),
     });
 
     return {
@@ -218,15 +227,15 @@ describe('RcloneMountManager', () => {
     const { manager, runContainer, orchestration, reclaimSpace, reports } = await createHarness();
 
     const [path1, path2] = await Promise.all([
-      manager.ensureMount(SPEC),
-      manager.ensureMount(SPEC),
+      ensureDefinitionMount(manager, SPEC),
+      ensureDefinitionMount(manager, SPEC),
     ]);
 
     expect(reclaimSpace).toHaveBeenCalledTimes(1);
     expect(reclaimSpace).toHaveBeenCalledWith({ neededBytes: 1024 ** 3 });
     expect(runContainer).toHaveBeenCalledTimes(1);
     expect(path1).toBe(path2);
-    expect(path1).toMatch(/\/mnt\/data$/);
+    expect(path1).toMatch(/\/mnt\/\d+\/data$/);
 
     const unmount = await manager.unmountAll();
     expect(unmount).toEqual({ errors: [] });
@@ -246,7 +255,7 @@ describe('RcloneMountManager', () => {
     const { manager, orchestration, runContainer, nodeErrors } = await createHarness();
     runContainer.mockRejectedValueOnce(new Error('invalid mount config: not a shared mount'));
 
-    await expect(manager.ensureMount(SPEC)).rejects.toThrow(
+    await expect(ensureDefinitionMount(manager, SPEC)).rejects.toThrow(
       /host storage setup failed on this node/,
     );
     expect(nodeErrors[0]?.error_message).toContain('not a shared mount');
@@ -266,8 +275,8 @@ describe('RcloneMountManager', () => {
       },
     });
 
-    const mountPath = await manager.ensureMount(SPEC);
-    expect(mountPath).toMatch(/\/mnt\/data$/);
+    const mountPath = await ensureDefinitionMount(manager, SPEC);
+    expect(mountPath).toMatch(/\/mnt\/\d+\/data$/);
     expect(runContainer).toHaveBeenCalledTimes(2);
     expect(reports.some((r) => r.message.includes('retrying'))).toBe(true);
 
@@ -280,7 +289,7 @@ describe('RcloneMountManager', () => {
       .mockRejectedValueOnce(new Error('ENOSPC: no space left on device'))
       .mockResolvedValueOnce({ Name: 'vol' } as never);
 
-    await manager.ensureMount(SPEC);
+    await ensureDefinitionMount(manager, SPEC);
 
     expect(runContainer).toHaveBeenCalledTimes(1);
     expect(reclaimSpace).toHaveBeenCalledWith({ forceEvictOne: true });
@@ -299,7 +308,7 @@ describe('RcloneMountManager', () => {
 
     let caught: unknown;
     try {
-      await manager.ensureMount(SPEC);
+      await ensureDefinitionMount(manager, SPEC);
     } catch (error) {
       caught = error;
     }
@@ -329,7 +338,7 @@ describe('RcloneMountManager', () => {
     const controller = new AbortController();
     controller.abort('stopped');
 
-    await expect(manager.ensureMount(SPEC, controller)).rejects.toThrow(/aborted: stopped/);
+    await expect(ensureDefinitionMount(manager, SPEC, controller)).rejects.toThrow(/aborted: stopped/);
     expect(reports.some((r) => r.level === 'error')).toBe(false);
   });
 
@@ -344,7 +353,7 @@ describe('RcloneMountManager', () => {
         }),
     );
 
-    const mountPromise = manager.ensureMount(SPEC).catch((err) => err);
+    const mountPromise = ensureDefinitionMount(manager, SPEC).catch((err) => err);
     await vi.waitFor(() => expect(pullImage).toHaveBeenCalledTimes(1));
 
     const unmountReport = await manager.unmountAll();
@@ -365,37 +374,49 @@ describe('RcloneMountManager', () => {
       }),
     });
 
-    await expect(manager.ensureMount(SPEC)).rejects.toThrow(/authentication failed/);
-    await expect(manager.ensureMount(SPEC)).rejects.not.toThrow(SPEC.secretAccessKey);
+    await expect(ensureDefinitionMount(manager, SPEC)).rejects.toThrow(/authentication failed/);
+    await expect(ensureDefinitionMount(manager, SPEC)).rejects.not.toThrow(SPEC.secretAccessKey);
     expect(nodeErrors[0]?.error_message).toContain('bad credentials for [REDACTED]');
     expect(nodeErrors[0]?.error_message).not.toContain(SPEC.secretAccessKey);
     expect(orchestration.stopAndDeleteContainer).toHaveBeenCalled();
     expect(orchestration.deleteVolume).toHaveBeenCalled();
   });
 
-  it('detects an unhealthy cached sidecar mid-job and remounts cleanly', async () => {
-    let exited = false;
+  it('detects an unhealthy cached sidecar mid-job and remounts cleanly, at a mountpoint of its own', async () => {
+    let exitOnce = false;
     const { manager, runContainer } = await createHarness({
-      sidecarExits: () => exited,
+      sidecarExits: () => {
+        const exited = exitOnce;
+        exitOnce = false;
+        return exited;
+      },
     });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
 
-    await manager.ensureMount(SPEC);
+    const first = await ensureDefinitionMount(manager, SPEC);
     expect(runContainer).toHaveBeenCalledTimes(1);
 
-    exited = true;
-    const ensurePromise = manager.ensureMount(SPEC);
-    exited = false;
-    await ensurePromise;
+    exitOnce = true;
+    vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+    const replaced = await ensureDefinitionMount(manager, SPEC);
+    vi.useRealTimers();
 
     expect(runContainer).toHaveBeenCalledTimes(2);
+    expect(replaced).not.toBe(first);
     await manager.unmountAll();
   });
 
-  it('adopts an already-running healthy sidecar across job-runtime restarts via adoptMounts and ensureMount', async () => {
-    const { hostDir, manager, orchestration, runContainer, startRcServerAt } = await createHarness();
-    const mountId = rcloneMountId(SPEC);
-    const rcDir = path.join(hostDir, 'rclone', mountId, 'rc');
+  it('adopts the running healthy sidecar an earlier job-runtime process left for the same name and configuration', async () => {
+    const { hostDir, manager, orchestration, runContainer, startRcServerAt } = await createHarness({
+      inspectLabels: {
+        [RCLONE_MOUNT_ID_LABEL]: rcloneMountId(SPEC),
+        [RCLONE_MOUNTED_AT_LABEL]: MOUNTED_AT,
+      },
+    });
+    const rcDir = rcDirOf(hostDir, SPEC.volumeName);
     await fs.mkdir(rcDir, { recursive: true });
+    await recordLiveAttachments(rcDir, [LIVE]);
     const persisted = { user: 'nosana', pass: 'persisted-pass' };
     await fs.writeFile(path.join(rcDir, RC_AUTH_FILE_NAME), JSON.stringify(persisted));
     const expectedAuth = `Basic ${Buffer.from(`${persisted.user}:${persisted.pass}`).toString('base64')}`;
@@ -403,9 +424,12 @@ describe('RcloneMountManager', () => {
 
     vi.mocked(orchestration.doesContainerExist).mockResolvedValue(true);
 
-    await manager.adoptMounts([SPEC]);
-    const mountPath = await manager.ensureMount(SPEC);
-    expect(mountPath).toMatch(/\/mnt\/data$/);
+    const mount = await manager.mount(SPEC, { requester: 'live', attachments: [LIVE] });
+    expect(mount.hostDataDir).toBe(
+      path.join(hostDir, 'rclone', rcloneVolumeId(SPEC.volumeName), 'mnt', String(Date.parse(MOUNTED_AT)), 'data'),
+    );
+    expect(mount.mountedAt).toBe(MOUNTED_AT);
+    expect(mount.attachments).toEqual([LIVE]);
     expect(runContainer).not.toHaveBeenCalled();
 
     await manager.unmountAll();
@@ -418,9 +442,9 @@ describe('RcloneMountManager', () => {
         lastError: () => `AccessDenied with ${SPEC.secretAccessKey}`,
       });
 
-    await manager.ensureMount(SPEC);
+    await ensureDefinitionMount(manager, SPEC);
 
-    const extraRcDir = path.join(hostDir, 'rclone', 'deadbeef1234', 'rc');
+    const extraRcDir = rcDirOf(hostDir, 'recovered-vol');
     await fs.mkdir(extraRcDir, { recursive: true });
     const extraAuth = { user: 'nosana', pass: 'extra-rc-pass' };
     await fs.writeFile(path.join(extraRcDir, RC_AUTH_FILE_NAME), JSON.stringify(extraAuth));
@@ -432,6 +456,7 @@ describe('RcloneMountManager', () => {
         Labels: {
           [RCLONE_MOUNT_ID_LABEL]: 'deadbeef1234',
           [RCLONE_VOLUME_NAME_LABEL]: 'recovered-vol',
+          [RCLONE_MOUNTED_AT_LABEL]: MOUNTED_AT,
         },
       } as never,
     ]);
@@ -458,7 +483,7 @@ describe('RcloneMountManager', () => {
       outOfSpacePollIntervalMs: 25,
     });
 
-    await manager.ensureMount(SPEC);
+    await ensureDefinitionMount(manager, SPEC);
     expect(reclaimSpace).toHaveBeenCalledTimes(1);
 
     outOfSpace = true;
@@ -478,7 +503,7 @@ describe('RcloneMountManager', () => {
       outOfSpacePollIntervalMs: 25,
     });
 
-    await manager.ensureMount(SPEC);
+    await ensureDefinitionMount(manager, SPEC);
     expect(reclaimSpace).toHaveBeenCalledTimes(1);
 
     bytesUsed = 64 * 1024 * 1024;
@@ -498,7 +523,7 @@ describe('RcloneMountManager', () => {
       },
     });
 
-    await expect(manager.ensureMount(SPEC)).rejects.toThrow(
+    await expect(ensureDefinitionMount(manager, SPEC)).rejects.toThrow(
       /host storage setup failed on this node/,
     );
     expect(runContainer).toHaveBeenCalledTimes(1);
@@ -507,277 +532,7 @@ describe('RcloneMountManager', () => {
     expect(nodeErrors[0]?.error_message).toContain('not a shared mount');
   });
 
-  it('creates and caches per-op staging directories', async () => {
-    const { hostDir, manager, orchestration } = await createHarness();
-
-    const first = await manager.ensureStagingRoot('trainer');
-    const second = await manager.ensureStagingRoot('trainer');
-    const evalDir = await manager.ensureStagingRoot('evaluator');
-
-    const expectedTrainer = path.join(hostDir, 'volumes', opStagingDirKey('trainer'));
-    const expectedEval = path.join(hostDir, 'volumes', opStagingDirKey('evaluator'));
-    expect(first).toBe(expectedTrainer);
-    expect(second).toBe(expectedTrainer);
-    expect(evalDir).toBe(expectedEval);
-    expect(orchestration.resolveHostPath).toHaveBeenCalled();
-    await expect(fs.stat(expectedTrainer)).resolves.toBeDefined();
-    await expect(fs.stat(expectedEval)).resolves.toBeDefined();
-  });
-
-  it('keeps job-definition mounts isolated from API staging, supports per-op live mount/list/unmount, rejects target overlaps, and keys cache volumes by mountId', async () => {
-    const { manager, orchestration, runContainer } = await createHarness();
-    const trainerOp = {
-      id: 'trainer',
-      target: 'datasets',
-      opDirKey: opStagingDirKey('trainer'),
-      readonly: false,
-    };
-    const evalOp = {
-      id: 'evaluator',
-      target: 'eval-data',
-      opDirKey: opStagingDirKey('evaluator'),
-      readonly: true,
-    };
-    const apiSpec: S3RcloneSpec = {
-      ...SPEC,
-      volumeName: 'datasets',
-      remotePath: 'other-bucket/datasets',
-      ops: [trainerOp, evalOp],
-    };
-
-    const defPath = await manager.ensureMount(SPEC);
-    expect(defPath).toMatch(/\/rclone\/[a-f0-9]{12}\/mnt\/data$/);
-
-    const firstMount = await manager.mountVolume(apiSpec, { source: 'api' });
-    expect(firstMount.alreadyMounted).toBe(false);
-    expect(firstMount.hostDataDir).toMatch(/\/rclone\/a[a-f0-9]{11}\/mnt\/data$/);
-    // H1: API sidecar binds only the selected ops' staging directories, never the full volumes root.
-    const apiSidecarMounts = runContainer.mock.calls[1]?.[0]?.HostConfig?.Mounts ?? [];
-    const volumeBinds = apiSidecarMounts.filter(
-      (m: { Target?: string }) => m.Target?.startsWith('/volumes/'),
-    );
-    expect(volumeBinds.map((m: { Target?: string }) => m.Target)).toEqual([
-      `/volumes/${opStagingDirKey('evaluator')}`,
-      `/volumes/${opStagingDirKey('trainer')}`,
-    ]);
-    expect(apiSidecarMounts.some((m: { Target?: string }) => m.Target === '/volumes')).toBe(false);
-    expect(firstMount.volume).toMatchObject({
-      name: 'datasets',
-      type: 's3',
-      ops: [
-        {
-          id: 'evaluator',
-          target: 'eval-data',
-          path: `${CONTAINER_VOLUMES_ROOT}/eval-data`,
-          readonly: true,
-        },
-        {
-          id: 'trainer',
-          target: 'datasets',
-          path: `${CONTAINER_VOLUMES_ROOT}/datasets`,
-          readonly: false,
-        },
-      ],
-    });
-
-    // Idempotent retry with identical spec + ops returns alreadyMounted=true.
-    const retryMount = await manager.mountVolume(apiSpec, { source: 'api' });
-    expect(retryMount.alreadyMounted).toBe(true);
-    expect(runContainer).toHaveBeenCalledTimes(2);
-
-    // Different bucket or different op permissions under the same name -> 409 conflict.
-    await expect(
-      manager.mountVolume({ ...apiSpec, remotePath: 'different-bucket/other' }, { source: 'api' }),
-    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
-    await expect(
-      manager.mountVolume(
-        { ...apiSpec, ops: [{ ...trainerOp, readonly: true }] },
-        { source: 'api' },
-      ),
-    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
-
-    // Different volume name targeting an overlapping path on the same op -> 409 conflict.
-    await expect(
-      manager.mountVolume(
-        {
-          ...SPEC,
-          volumeName: 'overlapping',
-          remotePath: 'third-bucket/other',
-          ops: [{ ...trainerOp, target: 'datasets/sub' }],
-        },
-        { source: 'api' },
-      ),
-    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
-
-    // Job-definition volumes cannot be unmounted through the API path.
-    await expect(manager.unmountVolume(SPEC.volumeName)).rejects.toBeInstanceOf(
-      RcloneVolumeNotFoundError,
-    );
-
-    const recoveredOp = {
-      id: 'trainer',
-      target: 'recovered',
-      opDirKey: opStagingDirKey('trainer'),
-      readonly: false,
-    };
-    vi.mocked(orchestration.listContainersByLabels).mockResolvedValueOnce([
-      {
-        Id: 'recovered-api',
-        Labels: {
-          [RCLONE_MOUNT_ID_LABEL]: 'abcdef123456',
-          [RCLONE_VOLUME_NAME_LABEL]: 'recovered',
-          [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
-          [RCLONE_VOLUME_READONLY_LABEL]: 'false',
-          [RCLONE_VOLUME_OPS_LABEL]: serializeOpTargetsLabel([recoveredOp]),
-          [RCLONE_MOUNTED_AT_LABEL]: '2026-12-17T09:00:00.000Z',
-        },
-      } as never,
-    ]);
-    const listed = await manager.listMounts();
-    expect(listed.map((v) => ({ name: v.name, ops: v.ops }))).toEqual([
-      {
-        name: 'datasets',
-        ops: [
-          { id: 'evaluator', target: 'eval-data', path: `${CONTAINER_VOLUMES_ROOT}/eval-data`, readonly: true },
-          { id: 'trainer', target: 'datasets', path: `${CONTAINER_VOLUMES_ROOT}/datasets`, readonly: false },
-        ],
-      },
-      {
-        name: 'recovered',
-        ops: [
-          { id: 'trainer', target: 'recovered', path: `${CONTAINER_VOLUMES_ROOT}/recovered`, readonly: false },
-        ],
-      },
-    ]);
-    expect(listed[1]?.mountedAt).toBe('2026-12-17T09:00:00.000Z');
-
-    const unmounted = await manager.unmountVolume('datasets');
-    expect(unmounted).toEqual({ name: 'datasets', flushed: true });
-    await expect(manager.unmountVolume('datasets')).rejects.toBeInstanceOf(RcloneVolumeNotFoundError);
-
-    // Remounting the same name with a different bucket creates a distinct cache volume keyed by mountId.
-    const nextSpec: S3RcloneSpec = { ...apiSpec, remotePath: 'third-bucket/datasets' };
-    await manager.mountVolume(nextSpec, { source: 'api' });
-    const createdVolumes = vi.mocked(orchestration.createVolume).mock.calls.map(([name]) => name);
-    expect(createdVolumes).toContain(`rclone-cache-job-123-${rcloneMountId(apiSpec)}`);
-    expect(createdVolumes).toContain(`rclone-cache-job-123-${rcloneMountId(nextSpec)}`);
-
-    await manager.unmountAll();
-  });
-
-  it('does not re-add a volume being unmounted and rejects overlapping POST or cap overflow while DELETE is flushing', async () => {
-    let releaseTeardown!: () => void;
-    const { manager, orchestration } = await createHarness({ maxHotVolumes: 1 });
-    const trainerOp = {
-      id: 'trainer',
-      target: 'datasets',
-      opDirKey: opStagingDirKey('trainer'),
-      readonly: false,
-    };
-    const specA: S3RcloneSpec = { ...SPEC, volumeName: 'vol-a', ops: [trainerOp] };
-    await manager.mountVolume(specA, { source: 'api' });
-
-    vi.mocked(orchestration.stopAndDeleteContainer).mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseTeardown = resolve;
-        }),
-    );
-    vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([
-      {
-        Id: 'sidecar-1',
-        Labels: {
-          [RCLONE_MOUNT_ID_LABEL]: rcloneMountId(specA),
-          [RCLONE_VOLUME_NAME_LABEL]: specA.volumeName,
-          [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
-          [RCLONE_VOLUME_READONLY_LABEL]: 'false',
-          [RCLONE_VOLUME_OPS_LABEL]: serializeOpTargetsLabel([trainerOp]),
-        },
-      } as never,
-    ]);
-
-    const unmountPromise = manager.unmountVolume(specA.volumeName);
-    await vi.waitFor(() => expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
-
-    // Concurrent GET /volumes while teardown is in progress must NOT re-adopt it.
-    expect(await manager.listMounts()).toEqual([]);
-
-    // Concurrent POST of another volume while DELETE is still flushing counts toward cap (429)...
-    await expect(
-      manager.mountVolume(
-        {
-          ...SPEC,
-          volumeName: 'vol-b',
-          remotePath: 'other/b',
-          ops: [{ id: 'evaluator', target: 'other', opDirKey: opStagingDirKey('evaluator'), readonly: false }],
-        },
-        { source: 'api' },
-      ),
-    ).rejects.toBeInstanceOf(RcloneVolumeLimitError);
-
-    releaseTeardown();
-    expect(await unmountPromise).toEqual({ name: specA.volumeName, flushed: true });
-    vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([]);
-    expect(await manager.listMounts()).toEqual([]);
-
-    // Now test overlap conflict (409) specifically with headroom in maxHotVolumes.
-    const { manager: mgr2, orchestration: orch2 } = await createHarness({ maxHotVolumes: 5 });
-    let releaseSecond!: () => void;
-    await mgr2.mountVolume(specA, { source: 'api' });
-    vi.mocked(orch2.stopAndDeleteContainer).mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseSecond = resolve;
-        }),
-    );
-    const delA = mgr2.unmountVolume(specA.volumeName);
-    await vi.waitFor(() => expect(orch2.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
-
-    const specB: S3RcloneSpec = { ...SPEC, volumeName: 'vol-b', remotePath: 'other/b', ops: [trainerOp] };
-    await expect(mgr2.mountVolume(specB, { source: 'api' })).rejects.toBeInstanceOf(
-      RcloneVolumeConflictError,
-    );
-
-    releaseSecond();
-    await delA;
-    // Once DELETE A finishes, mounting B at the same target succeeds.
-    const mountedB = await mgr2.mountVolume(specB, { source: 'api' });
-    expect(mountedB.volume.name).toBe('vol-b');
-    await mgr2.unmountAll();
-  });
-
-  it('enforces maxHotVolumes atomically across concurrent POST mounts and gates unsupported hosts', async () => {
-    const { manager: capped } = await createHarness({ maxHotVolumes: 2 });
-    const results = await Promise.allSettled([
-      capped.mountVolume({ ...SPEC, volumeName: 'vol-a', remotePath: 'b/a' }, { source: 'api' }),
-      capped.mountVolume({ ...SPEC, volumeName: 'vol-b', remotePath: 'b/b' }, { source: 'api' }),
-      capped.mountVolume({ ...SPEC, volumeName: 'vol-c', remotePath: 'b/c' }, { source: 'api' }),
-      capped.mountVolume({ ...SPEC, volumeName: 'vol-d', remotePath: 'b/d' }, { source: 'api' }),
-    ]);
-
-    const fulfilled = results.filter((r) => r.status === 'fulfilled');
-    const rejected = results.filter((r) => r.status === 'rejected');
-    expect(fulfilled).toHaveLength(2);
-    expect(rejected).toHaveLength(2);
-    for (const r of rejected) {
-      expect((r as PromiseRejectedResult).reason).toBeInstanceOf(RcloneVolumeLimitError);
-    }
-    await capped.unmountAll();
-
-    const { manager: unsupported } = await createHarness({
-      checkStagingSupport: async () => ({ supported: false, reason: 'TEE unsupported' }),
-    });
-    expect(await unsupported.ensureStagingRoot('trainer')).toBeUndefined();
-    await expect(unsupported.mountVolume(SPEC, { source: 'api' })).rejects.toBeInstanceOf(
-      RcloneStagingUnsupportedError,
-    );
-    await expect(unsupported.listMounts()).rejects.toBeInstanceOf(RcloneStagingUnsupportedError);
-    await expect(unsupported.unmountVolume('workspace')).rejects.toBeInstanceOf(
-      RcloneStagingUnsupportedError,
-    );
-  });
-
-  it('recovers API secrets from sidecar env on restart so flush errors stay redacted, and wraps permanent API auth errors as RclonePermanentMountError', async () => {
+  it('recovers secrets from sidecar env on restart so flush errors stay redacted, and wraps permanent auth errors of a live mount as RclonePermanentMountError', async () => {
     const apiSecret = 'api-only-secret-xyz';
     const { hostDir, manager, orchestration, startRcServerAt } = await createHarness({
       erroredFiles: () => 1,
@@ -789,8 +544,7 @@ describe('RcloneMountManager', () => {
       ],
     });
 
-    const apiVolId = rcloneVolumeId('recovered-api');
-    const rcDir = path.join(hostDir, 'rclone', `a${apiVolId.slice(0, 11)}`, 'rc');
+    const rcDir = rcDirOf(hostDir, 'recovered-api');
     await fs.mkdir(rcDir, { recursive: true });
     await startRcServerAt(path.join(rcDir, 'rclone.sock'), 99);
     vi.mocked(orchestration.listContainersByLabels).mockResolvedValueOnce([
@@ -799,8 +553,7 @@ describe('RcloneMountManager', () => {
         Labels: {
           [RCLONE_MOUNT_ID_LABEL]: 'feedface1234',
           [RCLONE_VOLUME_NAME_LABEL]: 'recovered-api',
-          [RCLONE_VOLUME_SOURCE_LABEL]: 'api',
-          [RCLONE_VOLUME_READONLY_LABEL]: 'false',
+          [RCLONE_MOUNTED_AT_LABEL]: MOUNTED_AT,
         },
       } as never,
     ]);
@@ -815,20 +568,20 @@ describe('RcloneMountManager', () => {
         res.end('AccessDenied');
       },
     });
-    await expect(authFailMgr.mountVolume(SPEC, { source: 'api' })).rejects.toBeInstanceOf(
+    await expect(authFailMgr.mount(SPEC, { requester: 'live', attachments: [LIVE] })).rejects.toBeInstanceOf(
       RclonePermanentMountError,
     );
     expect(reports.some((r) => r.level === 'error')).toBe(false);
   });
 
-  it('surfaces flushError on unmountVolume while still tearing down the sidecar', async () => {
+  it('surfaces flushError on unmount while still tearing down the sidecar', async () => {
     const { manager, orchestration } = await createHarness({
       erroredFiles: () => 1,
       lastError: () => `AccessDenied for ${SPEC.secretAccessKey}`,
     });
 
-    await manager.mountVolume(SPEC, { source: 'api' });
-    const result = await manager.unmountVolume(SPEC.volumeName);
+    await manager.mount(SPEC, { requester: 'live', attachments: [LIVE] });
+    const result = await manager.unmount(SPEC.volumeName);
 
     expect(result.name).toBe(SPEC.volumeName);
     expect(result.flushed).toBe(false);
@@ -837,4 +590,106 @@ describe('RcloneMountManager', () => {
     expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1);
     expect(orchestration.deleteVolume).toHaveBeenCalledTimes(1);
   });
+
+  it('serves one sidecar per volume name, named after it, reused for the same configuration and refused for another', async () => {
+    const { hostDir, manager, runContainer } = await createHarness();
+
+    const first = await manager.mount(SPEC, { requester: 'live', attachments: [LIVE] });
+    const again = await manager.mount(SPEC, { requester: 'definition', attachments: [] });
+
+    expect(runContainer).toHaveBeenCalledTimes(1);
+    const created = runContainer.mock.calls[0]?.[0] as unknown as {
+      name: string;
+      Labels: Record<string, string>;
+      Cmd: string[];
+    };
+    expect(created.name).toBe(volumeSidecarName('job-123', SPEC.volumeName));
+    expect(created.Cmd).toContain('/mnt/rclone/data');
+    expect(first.hostDataDir).toBe(
+      path.join(hostDir, 'rclone', rcloneVolumeId(SPEC.volumeName), 'mnt', String(Date.parse(first.mountedAt)), 'data'),
+    );
+    expect(again.hostDataDir).toBe(first.hostDataDir);
+    expect(again.attachments).toEqual([]);
+    await expect(
+      manager.mount({ ...SPEC, remotePath: 'other-bucket' }, { requester: 'live', attachments: [] }),
+    ).rejects.toBeInstanceOf(RcloneVolumeConflictError);
+    await manager.mount({ ...SPEC, volumeName: 'alias' }, { requester: 'live', attachments: [] });
+    expect(runContainer).toHaveBeenCalledTimes(2);
+
+    await manager.unmountAll();
+  });
+
+  it('lists the volumes served, with the attachments last recorded, and records the live ones for a restart', async () => {
+    const { hostDir, manager } = await createHarness();
+    await manager.mount({ ...SPEC, volumeName: 'b' }, { requester: 'definition', attachments: [] });
+    await manager.mount({ ...SPEC, volumeName: 'a' }, { requester: 'live', attachments: [LIVE] });
+    await expect(readLiveAttachments(rcDirOf(hostDir, 'a'))).resolves.toEqual([LIVE]);
+
+    await manager.setAttachments('b', [{ ...LIVE, kind: 'definition' }]);
+    await manager.setAttachments('a', []);
+
+    expect((await manager.list()).map(({ volumeName, attachments }) => [volumeName, attachments])).toEqual([
+      ['a', []],
+      ['b', [{ ...LIVE, kind: 'definition' }]],
+    ]);
+    await expect(readLiveAttachments(rcDirOf(hostDir, 'a'))).resolves.toEqual([]);
+    await expect(readLiveAttachments(rcDirOf(hostDir, 'b'))).resolves.toEqual([]);
+    await expect(manager.setAttachments('missing', [])).rejects.toBeInstanceOf(RcloneVolumeNotFoundError);
+    await manager.unmountAll();
+  });
+
+  it('unmounts a volume, keeping its mountpoint for containers created with a bind of it, and counts it until done', async () => {
+    const { hostDir, manager, orchestration } = await createHarness();
+    const mount = await manager.mount(SPEC, { requester: 'definition', attachments: [] });
+    let releaseTeardown!: () => void;
+    vi.mocked(orchestration.stopAndDeleteContainer).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseTeardown = () => resolve(undefined);
+        }),
+    );
+
+    const unmounting = manager.unmount(SPEC.volumeName);
+    await vi.waitFor(() => expect(orchestration.stopAndDeleteContainer).toHaveBeenCalledTimes(1));
+    expect(manager.volumeNames()).toEqual(new Set([SPEC.volumeName]));
+    await expect(manager.find(SPEC.volumeName)).resolves.toBeUndefined();
+    vi.mocked(orchestration.isContainerExited).mockResolvedValue(true);
+    releaseTeardown();
+
+    await expect(unmounting).resolves.toEqual({ name: SPEC.volumeName, flushed: true });
+    expect(manager.volumeNames()).toEqual(new Set());
+    await expect(fs.stat(mount.localMntData)).resolves.toBeDefined();
+    await expect(fs.stat(rcDirOf(hostDir, SPEC.volumeName))).rejects.toThrow();
+    await expect(manager.unmount(SPEC.volumeName)).rejects.toBeInstanceOf(RcloneVolumeNotFoundError);
+  });
+
+  it('takes up the live attachments of a sidecar an earlier process left running', async () => {
+    const { hostDir, manager, orchestration, startRcServerAt } = await createHarness();
+    const rcDir = await mkdirp(rcDirOf(hostDir, 'datasets'));
+    await recordLiveAttachments(rcDir, [LIVE]);
+    await startRcServerAt(path.join(rcDir, 'rclone.sock'), 99);
+    vi.mocked(orchestration.listContainersByLabels).mockResolvedValue([
+      {
+        Id: 'left-running',
+        Labels: {
+          [RCLONE_MOUNT_ID_LABEL]: 'feedface1234',
+          [RCLONE_VOLUME_NAME_LABEL]: 'datasets',
+          [RCLONE_MOUNTED_AT_LABEL]: MOUNTED_AT,
+        },
+      } as never,
+    ]);
+
+    await expect(manager.find('datasets')).resolves.toMatchObject({
+      mountId: 'feedface1234',
+      mountedAt: MOUNTED_AT,
+      attachments: [LIVE],
+    });
+    expect(manager.volumeNames()).toEqual(new Set(['datasets']));
+    await manager.unmountAll();
+  });
 });
+
+async function mkdirp(dir: string): Promise<string> {
+  await fs.mkdir(dir, { recursive: true });
+  return dir;
+}

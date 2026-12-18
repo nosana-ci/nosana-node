@@ -95,6 +95,32 @@ describe('createDockerRunOptions', () => {
     ).not.toHaveProperty('SecurityOpt');
   });
 
+  it('adds capabilities, the host PID namespace and no confinement when asked', () => {
+    const options = createDockerRunOptions(
+      'ubuntu',
+      {
+        name: 'test',
+        security: {
+          capDrop: ['ALL'],
+          capAdd: ['SYS_ADMIN'],
+          hostPid: true,
+          unconfined: true,
+          noNewPrivileges: true,
+        },
+      },
+      'all',
+    );
+    expect(options.HostConfig).toMatchObject({
+      CapDrop: ['ALL'],
+      CapAdd: ['SYS_ADMIN'],
+      PidMode: 'host',
+      SecurityOpt: ['no-new-privileges', 'apparmor=unconfined', 'label=disable'],
+    });
+    const defaults = createDockerRunOptions('ubuntu', { name: 'test' }, 'all').HostConfig;
+    expect(defaults).not.toHaveProperty('CapAdd');
+    expect(defaults).not.toHaveProperty('PidMode');
+  });
+
   it('keeps the container out of swap when asked: memory and memory+swap both the host RAM', () => {
     const options = createDockerRunOptions(
       'ubuntu',
