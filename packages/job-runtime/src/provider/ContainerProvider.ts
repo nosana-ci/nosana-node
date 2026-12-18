@@ -20,6 +20,7 @@ import {
   liveAbortSignal,
   OP_INDEX_LABEL,
   OP_LABEL,
+  REVISION_LABEL,
   RunContainerArgs,
 } from '@nosana/container-orchestrator';
 import { deploymentExposeId } from '@nosana/common';
@@ -39,6 +40,9 @@ import { withSshSidecar } from './sshSidecar.js';
 import { promiseTimeoutWrapper } from './timeoutPromiseWrapper.js';
 import type { GpuSampler } from './gpu/gpuSampler.js';
 import { gpuStats, type GpuStat } from './gpu/gpuStats.js';
+
+// Running op containers of another revision are recreated, not resumed. 1: seccomp profile.
+const OP_CONTAINER_REVISION = '1';
 
 /** The containers an operation runs as: its own, its frpc, a SEV-SNP bridge. */
 type OperationContainers = {
@@ -293,6 +297,7 @@ export class ContainerProvider implements OrchestrationProvider {
             [OP_LABEL]: op.id,
             [GROUP_LABEL]: op.execution?.group ?? op.id,
             [OP_INDEX_LABEL]: index.toString(),
+            [REVISION_LABEL]: OP_CONTAINER_REVISION,
           },
         };
 
@@ -432,8 +437,12 @@ export class ContainerProvider implements OrchestrationProvider {
       return undefined;
     }
 
-    const { State } = await container.inspect();
+    const { State, Config } = await container.inspect();
     if (!State.Running && State.Status !== 'exited') return undefined;
+    if (State.Running && Config?.Labels?.[REVISION_LABEL] !== OP_CONTAINER_REVISION) {
+      console.log(`Recreating ${name}: it was created by an older job runtime`);
+      return undefined;
+    }
 
     const startedAt = Date.parse(State.StartedAt);
     return {

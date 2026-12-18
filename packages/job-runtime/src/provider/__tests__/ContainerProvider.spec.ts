@@ -8,6 +8,7 @@ import {
   GROUP_LABEL,
   OP_INDEX_LABEL,
   OP_LABEL,
+  REVISION_LABEL,
   SERVICE_LABEL,
 } from '@nosana/container-orchestrator';
 
@@ -555,6 +556,7 @@ describe('ContainerProvider', () => {
           [OP_LABEL]: TEST_OP_ID,
           [GROUP_LABEL]: TEST_OP_ID,
           [OP_INDEX_LABEL]: '0',
+          [REVISION_LABEL]: '1',
         });
       });
 
@@ -947,6 +949,7 @@ describe('ContainerProvider', () => {
           wait: vi.fn().mockResolvedValue(undefined),
           inspect: vi.fn().mockResolvedValue({
             State: { Status: 'running', Running: true, StartedAt: STARTED, ExitCode: 0 },
+            Config: { Labels: { [REVISION_LABEL]: '1' } },
             NetworkSettings: { Networks: { NOSANA_GATEWAY: { IPAddress: '10.0.0.9' } } },
           }),
         };
@@ -993,6 +996,18 @@ describe('ContainerProvider', () => {
           expect.objectContaining({
             since: Math.floor(Date.parse(lastRecorded) / 1000) + 1,
           }),
+        );
+      });
+
+      it('recreates a running container of an older revision', async () => {
+        opContainer.inspect.mockResolvedValue({ State: { Running: true }, Config: { Labels: {} } });
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+
+        await runOperation();
+
+        expect(mockContainerOrchestration.runFlowContainer).toHaveBeenCalledWith(
+          TEST_OP_CONTAINER_IMAGE,
+          expect.anything(),
         );
       });
 
