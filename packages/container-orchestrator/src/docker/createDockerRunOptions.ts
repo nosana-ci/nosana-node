@@ -40,6 +40,10 @@ export function createDockerRunOptions(
   gpuOption: string,
 ): ContainerCreateOptions {
   const devices = [];
+  const securityOpt = [
+    ...(security?.noNewPrivileges ? ['no-new-privileges'] : []),
+    ...(security?.seccomp ? [`seccomp=${security.seccomp.profile}`] : []),
+  ];
 
   if (gpu) {
     devices.push({
@@ -106,9 +110,7 @@ export function createDockerRunOptions(
       ...(runtime === 'SEV-SNP' ? { Runtime: runtime } : {}),
       ...(security?.capDrop ? { CapDrop: security.capDrop } : {}),
       ...(security?.pidsLimit ? { PidsLimit: security.pidsLimit } : {}),
-      ...(security?.noNewPrivileges
-        ? { SecurityOpt: ['no-new-privileges'] }
-        : {}),
+      ...(securityOpt.length > 0 ? { SecurityOpt: securityOpt } : {}),
       // MemorySwap is memory plus swap: equal to Memory, it leaves no swap.
       ...(security?.noSwap
         ? { Memory: os.totalmem(), MemorySwap: os.totalmem() }

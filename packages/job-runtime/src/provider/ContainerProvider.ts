@@ -284,7 +284,10 @@ export class ContainerProvider implements OrchestrationProvider {
             ? { shm_size: parseShmSize(op.args.shm_size) }
             : {}),
           runtime: teeRuntime,
-          ...(this.config.noSwap ? { security: { noSwap: true } } : {}),
+          security: {
+            seccomp: await this.config.workloadSeccomp(),
+            ...(this.config.noSwap ? { noSwap: true } : {}),
+          },
           labels: {
             [JOB_LABEL]: flow.id,
             [OP_LABEL]: op.id,

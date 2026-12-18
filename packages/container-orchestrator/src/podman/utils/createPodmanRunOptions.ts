@@ -124,6 +124,7 @@ export function createPodmanRunOptions(
       ? { resource_limits: resourceLimits }
       : {}),
     ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
+    ...(security?.seccomp ? { seccomp_profile_path: security.seccomp.path } : {}),
     ...(user ? { user } : {}),
     ...(group_add ? { groups: group_add } : {}),
     // nosana/podman's containers.conf defaults ipcns to "host", where libpod

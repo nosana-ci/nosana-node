@@ -51,6 +51,18 @@ describe('createPodmanRunOptions', () => {
     expect(options).not.toHaveProperty('ipcns');
   });
 
+  it('points podman at the seccomp profile file', () => {
+    const options = createPodmanRunOptions(
+      'ubuntu',
+      {
+        name: 'test',
+        security: { seccomp: { profile: '{}', path: '/jobs/x/seccomp.json' } },
+      },
+      'all',
+    );
+    expect(options.seccomp_profile_path).toBe('/jobs/x/seccomp.json');
+  });
+
   it('sets no_new_privileges when asked', () => {
     const options = createPodmanRunOptions(
       'ubuntu',

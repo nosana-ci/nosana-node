@@ -20,6 +20,7 @@ import { RcloneMountManager } from './rclone/RcloneMountManager.js';
 import { collectJobS3Secrets } from './rclone/rcloneVolumeSpec.js';
 import { SshAccessManager } from './SshAccessManager.js';
 import { sshSidecarFilters } from './sshSidecar.js';
+import { prepareWorkloadSeccomp, type WorkloadSeccomp } from './workloadSeccomp.js';
 
 export type CreateRuntimeProviderOptions = {
   orchestration: ContainerOrchestrationInterface;
@@ -76,6 +77,7 @@ export function createRuntimeProvider(
     allowPrivateEndpoints: rcloneConfig.allowPrivateEndpoints === true,
     reportNodeError: options.reportNodeError,
   });
+  let seccomp: Promise<WorkloadSeccomp> | undefined;
   const provider = new ContainerProvider(
     orchestration,
     store,
@@ -85,6 +87,9 @@ export function createRuntimeProvider(
       frp: config.frp,
       gpu: createGpuSampler(),
       noSwap: inline?.noSwap === true,
+      // Once per job: rewriting the file could race a podman create reading it.
+      workloadSeccomp: () =>
+        (seccomp ??= prepareWorkloadSeccomp(config.hostDir, orchestration)),
       rcloneMounts,
       allowPrivateS3Endpoints: rcloneConfig.allowPrivateEndpoints === true,
       reportNodeError: options.reportNodeError,
