@@ -35,6 +35,7 @@ Relevant code:
 - `packages/job-runtime/src/api/`: the job API routes and the ports they read through.
 - `packages/job-runtime/src/main.ts`: the image's entrypoint; `config.ts` its environment.
 - `packages/common/src/jobPhaseLog.ts`: the job-phase log lines, which the node's NodeLog and the sidecar's RuntimeLog both produce.
+- `packages/job-runtime/volume-bind/`: the helper the image carries for mounting a cloud volume at any path inside a running job container, and unmounting it (its README says how and why).
 - `packages/job-runtime/Dockerfile`: the image.
 
 ## A job
@@ -325,8 +326,10 @@ container:
 - The job's directory bound at `/nosana-host`.
 - On `NOSANA_GATEWAY` with alias `job-runtime-<jobId>`; no restart policy (the
   node starts it again, and starts a new one on the same volume when the
-  container is gone, up to 5 times); every capability dropped,
-  `no-new-privileges`, a pid limit of 256.
+  container is gone, up to 5 times); every capability dropped but the four
+  volume-bind takes through its file capabilities (`VOLUME_BIND_SECURITY` in
+  `packages/job-runtime/src/host/volumeBindAccess.ts`), the host's pid
+  namespace, no AppArmor or SELinux confinement, a pid limit of 256.
 - Labels `com.nosana.job=<jobId>`, `com.nosana.node=<nodeAddress>`,
   `com.nosana.service=job-runtime`.
 
@@ -359,6 +362,7 @@ Podman reads it from `seccomp.json` in the job's directory.
 | `TEE_RUNTIME` | The node's TEE runtime, if it has one. |
 | `FRP_SERVER_ADDR`, `FRP_SERVER_PORT`, `FRP_SERVER_IMAGE` | Where exposed ports are published, and the frpc image. |
 | `RESOURCE_MANAGER_IMAGE` | The image that downloads remote resources into volumes. |
+| `VOLUME_BINDS` | `enabled`: the sidecar was started able to run volume-bind (see `packages/job-runtime/volume-bind/README.md`). Unset, it refuses to mount or unmount volumes in running containers (`501`). |
 | `JOB_RUNTIME_CONSOLE`, `FORCE_COLOR` | `entries` and `1`, for `nosana node run` only (see Inline runs); unset, the console is text. |
 | `NOSANA_NODE_VERSION` | The node's version (`%%global.version%%`). |
 | `JOB_RUNTIME_PORT` | `8080`. |
@@ -430,11 +434,17 @@ APP_ENV=development DOCKER_CERT_PATH= npx vitest run packages/job-runtime src/No
   compromised sidecar is root on the host, the same as the node itself. What
   limits that: every route checks the owner's signature first; the only onchain
   lookup an unauthenticated client can trigger is the sidecar's own job (cached
-  30 s); WS frames are capped at 1 MiB; the container runs with every capability
-  dropped, `no-new-privileges` and a pid limit, as an unprivileged user. Not
-  done: a socket proxy that allows only the calls the sidecar makes, and a way
-  to attribute GPU processes to the job's containers without the host pid
-  namespace (the whole device stands in for the job, see `/stats` above).
+  30 s); WS frames are capped at 1 MiB; the container runs as an unprivileged
+  user with a pid limit, and the image has no setuid binaries. It holds the
+  four capabilities volume-bind needs (on Docker only volume-bind does, through
+  its file capabilities; Podman gives them to the user's processes too), shares
+  the host's pid namespace and runs unconfined so volume-bind can reach job
+  containers, which the socket already allows. volume-bind treats the job's
+  filesystem as hostile: it takes the volume from its rclone sidecar, resolves
+  the target inside the job's root, and only ever removes a mount of the
+  volume's own filesystem or a dead FUSE mount (its README says how). Not done: a socket proxy that allows only the calls
+  the sidecar makes, and attributing GPU processes to the job's containers (the
+  whole device stands in for the job, see `/stats` above).
 - **The job's socket and directory are reachable by anyone who can reach the
   node's data directory**: the socket is mode `0666` and the directory `0777`,
   so a sidecar running as another user than the node can use them. Under

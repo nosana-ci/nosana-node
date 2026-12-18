@@ -190,7 +190,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       : undefined;
   const events = new EventEmitter();
 
-  const { sshAccess, volumeAccess, provider, closeVolumes } = createRuntimeProvider({
+  const { sshAccess, volumeAccess, provider, followNewDefinition, closeVolumes } = createRuntimeProvider({
     orchestration, store, resources, config, inline, reclaimSpace, runtimeLog, reportNodeError: (r) => host.reportError(r),
   });
 
@@ -321,7 +321,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
       activeDefinition = definition;
       await revisions.run(project, resolved.host, definition, {
         execute: runTaskManager,
-        onBeforeStart: () => { serviceReady = false; },
+        onBeforeStart: async (next) => { serviceReady = false; await followNewDefinition(next); },
         onInterruptedUpdate: () => endFlow('stopped'),
       });
     } catch (error) {

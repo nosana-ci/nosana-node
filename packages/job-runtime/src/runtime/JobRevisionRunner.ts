@@ -19,7 +19,8 @@ import TaskManager, {
 
 export interface RunRevisionsCallbacks {
   execute: (task: TaskManager) => Promise<void>;
-  onBeforeStart: () => void;
+  /** Runs before each revision's operations start, once the replaced one's have stopped. */
+  onBeforeStart: (definition: JobDefinition) => Promise<void>;
   onInterruptedUpdate: () => void;
 }
 
@@ -119,7 +120,7 @@ export class JobRevisionRunner {
         currentDefinition,
       );
       this.currentTask = task;
-      callbacks.onBeforeStart();
+      await callbacks.onBeforeStart(currentDefinition);
       this.runningTask = true;
       await callbacks.execute(task);
       this.runningTask = false;

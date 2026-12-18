@@ -5,28 +5,24 @@ import {
   type ContainerOrchestrationInterface,
 } from '@nosana/container-orchestrator';
 
+import { readLiveAttachments } from './liveAttachmentsRecord.js';
 import {
   RCLONE_MOUNT_ID_LABEL,
   RCLONE_MOUNT_SERVICE,
   RCLONE_MOUNTED_AT_LABEL,
   RCLONE_VOLUME_NAME_LABEL,
-  RCLONE_VOLUME_OPS_LABEL,
-  RCLONE_VOLUME_READONLY_LABEL,
-  RCLONE_VOLUME_SOURCE_LABEL,
-  type VolumeMountSource,
 } from './rcloneConfig.js';
 import { extractRcloneLogErrors } from './rcloneErrors.js';
 import { decodeContainerLogs } from './rcloneMountProbe.js';
-import { parseOpTargetsLabel } from './rcloneOpTargets.js';
 import { postRcloneRc, type VfsStatsResponse } from './rcloneRcClient.js';
 import {
   buildSidecarLayout,
-  mountTrackingKey,
   readPersistedRcAuth,
+  volumeSidecarName,
   type ActiveRcloneMount,
-  type SidecarLayout,
+  type SidecarLayoutInput,
 } from './rcloneSidecarLayout.js';
-import { isValidVolumeName, rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
+import { isValidVolumeName } from './rcloneVolumeSpec.js';
 
 const LOG_TAIL_LINES = 250;
 const SECRET_ENV_PREFIXES = [
@@ -65,83 +61,51 @@ export async function isSidecarHealthy(
     .catch(() => false);
 }
 
-/** Adopts an already-running healthy sidecar left by an earlier job-runtime process. */
+/**
+ * Adopts the already-running healthy sidecar an earlier job-runtime process
+ * started for `input`'s volume name, when it serves the same configuration.
+ * Its mountpoint is found from when it mounted, and its attachments are the
+ * live ones last recorded.
+ */
 export async function tryAdoptRunningSidecar(
   orchestration: ContainerOrchestrationInterface,
-  layout: SidecarLayout,
+  input: Omit<SidecarLayoutInput, 'mountedAt' | 'attachments'>,
 ): Promise<ActiveRcloneMount | undefined> {
-  const exists = await orchestration
-    .doesContainerExist(layout.containerName)
-    .catch(() => false);
+  const containerName = volumeSidecarName(input.jobId, input.volumeName);
+  const exists = await orchestration.doesContainerExist(containerName).catch(() => false);
   if (!exists) return undefined;
 
-  const config = await readSidecarConfig(orchestration, layout.containerName);
+  const config = await readSidecarConfig(orchestration, containerName);
   const labels = config?.Labels;
-  const existingMountId = labels?.[RCLONE_MOUNT_ID_LABEL];
-  if (existingMountId && existingMountId !== layout.mount.mountId) return undefined;
+  const mountedAt = labels?.[RCLONE_MOUNTED_AT_LABEL];
+  if (labels?.[RCLONE_MOUNT_ID_LABEL] !== input.mountId || !mountedAt) return undefined;
+  const layout = buildSidecarLayout({ ...input, attachments: [], mountedAt });
 
   const hostDataDir = await orchestration
-    .resolveHostPath(layout.localMntData)
+    .resolveHostPath(layout.mount.localMntData)
     .catch(() => undefined);
   if (!hostDataDir) return undefined;
 
   const rcAuth = await readPersistedRcAuth(layout.rcAuthPath);
-  const secrets = mergeSecrets(layout.mount.secrets, extractEnvSecrets(config?.Env), rcAuth?.pass);
-  const source = parseSourceLabel(labels?.[RCLONE_VOLUME_SOURCE_LABEL]) ?? layout.mount.source;
-  const readonly =
-    labels?.[RCLONE_VOLUME_READONLY_LABEL] !== undefined
-      ? labels[RCLONE_VOLUME_READONLY_LABEL] === 'true'
-      : layout.mount.readonly;
-  const mountedAt = labels?.[RCLONE_MOUNTED_AT_LABEL] ?? layout.mount.mountedAt;
-  const labelOps = parseOpTargetsLabel(labels?.[RCLONE_VOLUME_OPS_LABEL]);
-  const ops = labelOps.length > 0 ? labelOps : layout.mount.ops;
   const candidate: ActiveRcloneMount = {
     ...layout.mount,
+    attachments: await readLiveAttachments(layout.mount.localRcDir),
     hostDataDir,
     rcAuth,
-    secrets,
-    source,
-    readonly,
-    ops,
-    mountedAt,
+    secrets: mergeSecrets(layout.mount.secrets, extractEnvSecrets(config?.Env), rcAuth?.pass),
   };
   return (await isSidecarHealthy(orchestration, candidate)) ? candidate : undefined;
 }
 
-/** Re-adopts already-running job-definition sidecars matching `specs`. */
-export async function adoptDefinitionSidecars(params: {
-  orchestration: ContainerOrchestrationInterface;
-  jobId: string;
-  hostDir: string;
-  specs: readonly S3RcloneSpec[];
-  skipKeys: ReadonlySet<string>;
-}): Promise<Array<{ key: string; mount: ActiveRcloneMount }>> {
-  const adoptedList: Array<{ key: string; mount: ActiveRcloneMount }> = [];
-  for (const spec of params.specs) {
-    const mountId = rcloneMountId(spec);
-    const key = mountTrackingKey('job-definition', spec.volumeName, mountId);
-    if (params.skipKeys.has(key)) continue;
-    const layout = buildSidecarLayout({
-      jobId: params.jobId,
-      hostDir: params.hostDir,
-      mountId,
-      volumeName: spec.volumeName,
-      secrets: [spec.accessKeyId, spec.secretAccessKey],
-      readonly: spec.readonly,
-      source: 'job-definition',
-    });
-    const adopted = await tryAdoptRunningSidecar(params.orchestration, layout);
-    if (adopted) adoptedList.push({ key, mount: adopted });
-  }
-  return adoptedList;
-}
-
-/** Finds running rclone sidecars for this job not tracked in memory (e.g. after restart). */
+/**
+ * Finds running rclone sidecars for this job serving names not in
+ * `trackedNames` (e.g. after a job-runtime restart).
+ */
 export async function discoverUntrackedSidecars(
   orchestration: ContainerOrchestrationInterface,
   jobId: string,
   hostDir: string,
-  trackedKeys: ReadonlySet<string>,
+  trackedNames: ReadonlySet<string>,
   knownSecrets: readonly string[] = [],
 ): Promise<ActiveRcloneMount[]> {
   if (typeof orchestration.listContainersByLabels !== 'function') return [];
@@ -157,7 +121,7 @@ export async function discoverUntrackedSidecars(
     const mount = await recoverSingleSidecar(
       orchestration,
       info,
-      { jobId, hostDir, trackedKeys, knownSecrets },
+      { jobId, hostDir, trackedNames, knownSecrets },
     );
     if (mount) recovered.push(mount);
   }
@@ -170,39 +134,34 @@ async function recoverSingleSidecar(
   ctx: {
     jobId: string;
     hostDir: string;
-    trackedKeys: ReadonlySet<string>;
+    trackedNames: ReadonlySet<string>;
     knownSecrets: readonly string[];
   },
 ): Promise<ActiveRcloneMount | undefined> {
   const labels = info.Labels;
   const mountId = labels?.[RCLONE_MOUNT_ID_LABEL];
-  const volumeName = labels?.[RCLONE_VOLUME_NAME_LABEL] ?? mountId;
-  const source = parseSourceLabel(labels?.[RCLONE_VOLUME_SOURCE_LABEL]) ?? 'job-definition';
-  if (!mountId || !volumeName) return undefined;
-  if (source === 'api' && !isValidVolumeName(volumeName)) return undefined;
+  const volumeName = labels?.[RCLONE_VOLUME_NAME_LABEL];
+  const mountedAt = labels?.[RCLONE_MOUNTED_AT_LABEL];
+  if (!mountId || !mountedAt || !isValidVolumeName(volumeName)) return undefined;
+  if (ctx.trackedNames.has(volumeName)) return undefined;
 
-  const key = mountTrackingKey(source, volumeName, mountId);
-  if (ctx.trackedKeys.has(key)) return undefined;
-
-  const ops = source === 'api' ? parseOpTargetsLabel(labels?.[RCLONE_VOLUME_OPS_LABEL]) : [];
   const layout = buildSidecarLayout({
     jobId: ctx.jobId,
     hostDir: ctx.hostDir,
     mountId,
     volumeName,
     secrets: ctx.knownSecrets,
-    source,
-    ops,
-    readonly: labels?.[RCLONE_VOLUME_READONLY_LABEL] === 'true',
-    mountedAt: labels?.[RCLONE_MOUNTED_AT_LABEL],
+    attachments: [],
+    mountedAt,
   });
-  const config = await readSidecarConfig(orchestration, info.Id ?? layout.containerName);
+  const config = await readSidecarConfig(orchestration, info.Id ?? layout.mount.containerName);
   const rcAuth = await readPersistedRcAuth(layout.rcAuthPath);
   const secrets = mergeSecrets(ctx.knownSecrets, extractEnvSecrets(config?.Env), rcAuth?.pass);
   const hostDataDir = await orchestration
-    .resolveHostPath(layout.localMntData)
-    .catch(() => layout.localMntData);
-  return { ...layout.mount, hostDataDir, rcAuth, secrets };
+    .resolveHostPath(layout.mount.localMntData)
+    .catch(() => layout.mount.localMntData);
+  const attachments = await readLiveAttachments(layout.mount.localRcDir);
+  return { ...layout.mount, attachments, hostDataDir, rcAuth, secrets };
 }
 
 /** Stops and deletes any remaining rclone sidecar containers labeled for this job. */
@@ -286,8 +245,4 @@ function mergeSecrets(
   for (const s of extra) combined.add(s);
   if (rcPass) combined.add(rcPass);
   return [...combined];
-}
-
-function parseSourceLabel(value: string | undefined): VolumeMountSource | undefined {
-  return value === 'api' || value === 'job-definition' ? value : undefined;
 }

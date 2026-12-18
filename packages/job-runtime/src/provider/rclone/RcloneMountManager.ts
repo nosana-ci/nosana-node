@@ -1,79 +1,63 @@
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
 import { abortError } from '../../utils/abort.js';
+import type {
+  VolumeAttachment,
+  VolumeAttachmentKind,
+} from '../cloudVolumes/volumeAttachments.js';
 import {
-  DEFAULT_MAX_HOT_VOLUMES,
   RcloneShuttingDownError,
   RcloneVolumeConflictError,
   RcloneVolumeNotFoundError,
-  type MountedVolumeView,
-  type MountVolumeOutcome,
   type RcloneMountManagerOptions,
   type RcloneUnmountReport,
   type UnmountVolumeResult,
-  type VolumeMountSource,
 } from './rcloneConfig.js';
-import {
-  assertHotVolumeReservation,
-  collectHotVolumeEntries,
-  type RcloneOpMountTarget,
-} from './rcloneOpTargets.js';
+import { recordLiveAttachments } from './liveAttachmentsRecord.js';
 import { removeSidecarResources } from './rcloneSidecar.js';
 import {
   awaitMountWithAbort,
   buildLaunchContext,
   resolveOrStartSidecar,
 } from './rcloneSidecarLauncher.js';
-import {
-  isApiTrackingKey,
-  mountTrackingKey,
-  toMountedVolumeView,
-  toMountOutcome,
-  type ActiveRcloneMount,
-} from './rcloneSidecarLayout.js';
-import {
-  adoptDefinitionSidecars,
-  discoverUntrackedSidecars,
-  isSidecarHealthy,
-} from './rcloneSidecarRecovery.js';
+import type { ActiveRcloneMount } from './rcloneSidecarLayout.js';
+import { discoverUntrackedSidecars, isSidecarHealthy } from './rcloneSidecarRecovery.js';
 import { RcloneSpaceWatcher } from './rcloneSpaceWatcher.js';
-import {
-  createStagingRootController,
-  KeyedAsyncLock,
-  type StagingCapability,
-  type StagingRootController,
-} from './rcloneStagingCapability.js';
 import {
   buildTeardownContext,
   teardownAllRcloneMounts,
   teardownRcloneMount,
 } from './rcloneTeardown.js';
-import { isValidVolumeName, rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
+import { rcloneMountId, type S3RcloneSpec } from './rcloneVolumeSpec.js';
 
 const OUT_OF_SPACE_POLL_MS = 15_000;
 
 export type { RcloneMountManagerOptions };
 
+/** Who asks for a volume's sidecar, and where operations see the volume once it serves. */
+export type SidecarMountRequest = {
+  requester: VolumeAttachmentKind;
+  attachments: readonly VolumeAttachment[];
+  controller?: AbortController;
+};
+
 /**
- * Manages hardened node-controlled `rclone/rclone` sidecar containers for
- * cloud-backed job volumes. `job-definition` volumes mount into isolated per-mount
- * directories; dynamic Job API volumes mount into `<hostDir>/volumes/<name>` so
- * they propagate live into every container's `/mnt/nosana/volumes` (`ro,rslave`).
+ * Runs the hardened, node-controlled `rclone/rclone` sidecar of each of a
+ * job's cloud volumes, one per volume name, and records where the job's
+ * operations see each volume. It neither decides those attachments nor
+ * changes running containers: `JobCloudVolumes` does both, and serializes the
+ * changes to each name, which this class relies on.
  */
 export class RcloneMountManager {
   private readonly active = new Map<string, ActiveRcloneMount>();
   private readonly pending = new Map<
     string,
-    { mountId: string; ops: readonly RcloneOpMountTarget[]; promise: Promise<ActiveRcloneMount> }
+    { mountId: string; promise: Promise<ActiveRcloneMount> }
   >();
-  private readonly unmounting = new Map<string, readonly RcloneOpMountTarget[]>();
-  private readonly reservedApiOps = new Map<string, readonly RcloneOpMountTarget[]>();
-  private readonly keyLock = new KeyedAsyncLock();
-  private readonly staging: StagingRootController;
+  private readonly unmounting = new Set<string>();
   private readonly recordedSecrets = new Set<string>();
   private readonly managerAbort = new AbortController();
   private readonly spaceWatcher?: RcloneSpaceWatcher;
-  private readonly maxHotVolumes: number;
   private closed = false;
 
   constructor(
@@ -84,16 +68,6 @@ export class RcloneMountManager {
     ) => Promise<void>,
     private readonly options: RcloneMountManagerOptions,
   ) {
-    this.maxHotVolumes = options.maxHotVolumes ?? DEFAULT_MAX_HOT_VOLUMES;
-    this.staging = createStagingRootController({
-      orchestration,
-      pullImage: (img) => pullImage(img, { controller: this.managerAbort }),
-      jobId: options.jobId,
-      hostDir: options.hostDir,
-      image: options.config.image,
-      teeRuntime: options.teeRuntime,
-      checkStagingSupport: options.checkStagingSupport,
-    });
     if (options.reclaimSpace) {
       this.spaceWatcher = new RcloneSpaceWatcher(
         () => this.active.values(),
@@ -105,109 +79,87 @@ export class RcloneMountManager {
     }
   }
 
-  /** Returns whether this node/runtime can propagate live hot volumes into containers. */
-  public getStagingCapability(): Promise<StagingCapability> {
-    return this.staging.getCapability();
+  /** The volumes served now, adopting sidecars an earlier job-runtime process left running. */
+  public async list(): Promise<ActiveRcloneMount[]> {
+    await this.adoptUntrackedSidecars();
+    return [...this.active.values()].sort((a, b) => a.volumeName.localeCompare(b.volumeName));
   }
 
-  /** Ensures `<hostDir>/volumes/<opDirKey>` exists and returns its host path, or `undefined` when unsupported. */
-  public ensureStagingRoot(opId: string, opTeeRuntime?: string): Promise<string | undefined> {
-    return this.staging.ensureOpRoot(opId, opTeeRuntime);
+  /** The volume served under `volumeName`, if any. */
+  public async find(volumeName: string): Promise<ActiveRcloneMount | undefined> {
+    await this.adoptUntrackedSidecars();
+    return this.active.get(volumeName);
   }
 
-  /** Ensures a live, verified job-definition rclone mount exists for `spec` and returns its host path. */
-  public async ensureMount(
-    spec: S3RcloneSpec,
-    controller?: AbortController,
-  ): Promise<string> {
-    const outcome = await this.mountVolume(spec, { controller, source: 'job-definition' });
-    return outcome.hostDataDir;
+  /** Names served, being started or being taken down: each counts towards a job's cap. */
+  public volumeNames(): Set<string> {
+    return new Set([...this.active.keys(), ...this.pending.keys(), ...this.unmounting]);
   }
 
   /**
-   * Unified mount path for both job-definition (`op.args.volumes`) and dynamic
-   * Job API volumes. Deduplicates concurrent identical requests, rejects
-   * conflicting specs under the same API volume name, and enforces per-job caps.
+   * A healthy sidecar serving `spec` under its name, the running one or a new
+   * one, recorded with `request.attachments` as the volume's attachments. One
+   * serving the name with another configuration is a conflict, for the caller
+   * to resolve first; one found dead is replaced.
    */
-  public async mountVolume(
+  public async mount(
     spec: S3RcloneSpec,
-    options: { controller?: AbortController; source?: VolumeMountSource } = {},
-  ): Promise<MountVolumeOutcome> {
-    const { controller, source = 'job-definition' } = options;
-    this.assertMountableSync(spec, source, controller);
-    if (source === 'api') await this.staging.assertSupported();
+    request: SidecarMountRequest,
+  ): Promise<ActiveRcloneMount> {
+    if (request.controller?.signal.aborted) throw abortError(request.controller.signal);
+    if (this.closed) throw new RcloneShuttingDownError();
     this.recordSecrets([spec.accessKeyId, spec.secretAccessKey]);
+    await this.adoptUntrackedSidecars();
 
     const mountId = rcloneMountId(spec);
-    const key = mountTrackingKey(source, spec.volumeName, mountId);
-
-    const existingPromise = this.joinInFlightMount(key, spec.volumeName, mountId);
-    if (existingPromise) {
-      return toMountOutcome(
-        await awaitMountWithAbort(this.options, existingPromise, spec, source, controller),
-        false,
-      );
+    const running = await this.healthyMount(spec.volumeName, mountId);
+    if (!running) {
+      const promise =
+        this.pending.get(spec.volumeName)?.promise ??
+        this.startTracked(mountId, spec, request.attachments);
+      await awaitMountWithAbort(this.options, promise, spec, request.requester, request.controller);
     }
+    return this.setAttachments(spec.volumeName, request.attachments);
+  }
 
-    return this.keyLock.run(key, () => this.mountLocked(key, mountId, spec, source, controller));
+  /** Records where operations see the volume served under `volumeName`. */
+  public async setAttachments(
+    volumeName: string,
+    attachments: readonly VolumeAttachment[],
+  ): Promise<ActiveRcloneMount> {
+    const mount = this.active.get(volumeName);
+    if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
+    await recordLiveAttachments(mount.localRcDir, attachments);
+    const updated = { ...mount, attachments };
+    this.active.set(volumeName, updated);
+    return updated;
   }
 
   /**
-   * Flushes VFS writeback and tears down an API hot-mounted volume by `volumeName`.
+   * Flushes VFS writeback and tears down the sidecar serving `volumeName`.
    * Writes through file handles left open after flush finishes may not be uploaded.
    */
-  public async unmountVolume(volumeName: string): Promise<UnmountVolumeResult> {
+  public async unmount(volumeName: string): Promise<UnmountVolumeResult> {
     if (this.closed) throw new RcloneShuttingDownError();
-    await this.staging.assertSupported();
-    const key = mountTrackingKey('api', volumeName, '');
+    await this.adoptUntrackedSidecars();
+    const mount = this.active.get(volumeName);
+    if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
 
-    return this.keyLock.run(key, async () => {
-      await this.adoptRecoveredApiSidecars();
-      const mount = this.active.get(key);
-      if (!mount) throw new RcloneVolumeNotFoundError(volumeName);
-      this.unmounting.set(key, mount.ops);
-      this.active.delete(key);
-      if (this.active.size === 0) this.spaceWatcher?.stop();
-      try {
-        const flushError = await teardownRcloneMount(
-          mount,
-          buildTeardownContext(this.orchestration, this.options),
-        );
-        return { name: volumeName, flushed: !flushError, ...(flushError ? { flushError } : {}) };
-      } finally {
-        this.unmounting.delete(key);
-      }
-    });
-  }
-
-  /** Lists all active API hot-mounted volumes, adopting recovered running sidecars into tracking. */
-  public async listMounts(): Promise<MountedVolumeView[]> {
-    await this.staging.assertSupported();
-    await this.adoptRecoveredApiSidecars();
-    return [...this.active.values()]
-      .filter((mount) => mount.source === 'api')
-      .map(toMountedVolumeView)
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }
-
-  /** Re-adopts already-running job-definition sidecars so space watching and redaction stay active. */
-  public async adoptMounts(specs: readonly S3RcloneSpec[]): Promise<void> {
-    if (this.closed) return;
-    for (const spec of specs) this.recordSecrets([spec.accessKeyId, spec.secretAccessKey]);
-    const adopted = await adoptDefinitionSidecars({
-      orchestration: this.orchestration,
-      jobId: this.options.jobId,
-      hostDir: this.options.hostDir,
-      specs,
-      skipKeys: this.allTrackedKeys(),
-    });
-    for (const { key, mount } of adopted) {
-      this.active.set(key, mount);
-      this.spaceWatcher?.start();
+    this.active.delete(volumeName);
+    this.unmounting.add(volumeName);
+    if (this.active.size === 0) this.spaceWatcher?.stop();
+    try {
+      const flushError = await teardownRcloneMount(
+        mount,
+        buildTeardownContext(this.orchestration, this.options),
+      );
+      return { name: volumeName, flushed: !flushError, ...(flushError ? { flushError } : {}) };
+    } finally {
+      this.unmounting.delete(volumeName);
     }
   }
 
-  /** Flushes and tears down every active and recovered sidecar (definition and API) at job end. */
+  /** Flushes and tears down every active and recovered sidecar at job end. */
   public async unmountAll(): Promise<RcloneUnmountReport> {
     this.closed = true;
     this.managerAbort.abort(new RcloneShuttingDownError());
@@ -216,121 +168,44 @@ export class RcloneMountManager {
     if (this.pending.size > 0) {
       await Promise.allSettled([...this.pending.values()].map((entry) => entry.promise));
     }
-    await this.keyLock.drainAll();
 
     const mounts = [...this.active.values()];
-    const trackedKeys = this.allTrackedKeys();
+    const trackedNames = this.volumeNames();
     this.active.clear();
 
     return teardownAllRcloneMounts({
       jobId: this.options.jobId,
       hostDir: this.options.hostDir,
       mounts,
-      trackedKeys,
+      trackedNames,
       knownSecrets: this.collectAllSecrets(),
       ctx: buildTeardownContext(this.orchestration, this.options),
     });
   }
 
-  private async mountLocked(
-    key: string,
+  /** The healthy sidecar serving `volumeName` with `mountId`, clearing away a dead one. */
+  private async healthyMount(
+    volumeName: string,
     mountId: string,
-    spec: S3RcloneSpec,
-    source: VolumeMountSource,
-    controller?: AbortController,
-  ): Promise<MountVolumeOutcome> {
-    const inFlight = this.joinInFlightMount(key, spec.volumeName, mountId);
-    if (inFlight) {
-      const mount = await awaitMountWithAbort(this.options, inFlight, spec, source, controller);
-      return toMountOutcome(mount, false);
-    }
-
-    const reused = await this.reuseOrReserveApiSlot(key, mountId, spec, source);
-    if (reused) return toMountOutcome(reused, true);
-
-    try {
-      const promise = this.startTrackedSidecar(key, mountId, spec, source);
-      const mount = await awaitMountWithAbort(this.options, promise, spec, source, controller);
-      return toMountOutcome(mount, false);
-    } finally {
-      this.reservedApiOps.delete(key);
-    }
-  }
-
-  private async reuseOrReserveApiSlot(
-    key: string,
-    mountId: string,
-    spec: S3RcloneSpec,
-    source: VolumeMountSource,
   ): Promise<ActiveRcloneMount | undefined> {
-    const reused = await this.checkHealthyOrReset(key, spec.volumeName, mountId);
-    if (reused || source !== 'api') return reused;
+    const existing = this.pending.get(volumeName) ?? this.active.get(volumeName);
+    if (existing && existing.mountId !== mountId) {
+      throw new RcloneVolumeConflictError(volumeName);
+    }
+    const mount = this.active.get(volumeName);
+    if (!mount) return undefined;
+    if (await isSidecarHealthy(this.orchestration, mount)) return mount;
 
-    await this.adoptRecoveredApiSidecars();
-    const adopted = await this.checkHealthyOrReset(key, spec.volumeName, mountId);
-    if (adopted) return adopted;
-    this.reserveHotVolumeSlot(key, spec.volumeName, spec.ops ?? []);
+    this.active.delete(volumeName);
+    this.options.report?.('info', `Cloud volume "${volumeName}" disconnected; reconnecting`);
+    await removeSidecarResources(this.orchestration, mount);
     return undefined;
   }
 
-  private assertMountableSync(
-    spec: S3RcloneSpec,
-    source: VolumeMountSource,
-    controller?: AbortController,
-  ): void {
-    if (controller?.signal.aborted) throw abortError(controller.signal);
-    if (this.closed) throw new RcloneShuttingDownError();
-    if (source === 'api' && !isValidVolumeName(spec.volumeName)) {
-      throw new Error(`Invalid volume name "${spec.volumeName}"`);
-    }
-  }
-
-  private reserveHotVolumeSlot(
-    key: string,
-    volumeName: string,
-    incomingOps: readonly RcloneOpMountTarget[],
-  ): void {
-    assertHotVolumeReservation({
-      key,
-      volumeName,
-      incomingOps,
-      maxHotVolumes: this.maxHotVolumes,
-      existingEntries: collectHotVolumeEntries({
-        reserved: this.reservedApiOps,
-        unmounting: this.unmounting,
-        active: this.active,
-        pending: this.pending,
-        isApiKey: isApiTrackingKey,
-      }),
-    });
-    this.reservedApiOps.set(key, incomingOps);
-  }
-
-  private joinInFlightMount(key: string, volumeName: string, mountId: string): Promise<ActiveRcloneMount> | undefined {
-    const inFlight = this.pending.get(key);
-    if (!inFlight) return undefined;
-    if (inFlight.mountId !== mountId) throw new RcloneVolumeConflictError(volumeName);
-    return inFlight.promise;
-  }
-
-  private async checkHealthyOrReset(key: string, volumeName: string, mountId: string): Promise<ActiveRcloneMount | undefined> {
-    const existing = this.active.get(key);
-    if (!existing) return undefined;
-    if (!(await isSidecarHealthy(this.orchestration, existing))) {
-      this.active.delete(key);
-      this.options.report?.('info', `Cloud volume "${volumeName}" disconnected; reconnecting`);
-      await removeSidecarResources(this.orchestration, existing);
-      return undefined;
-    }
-    if (existing.mountId !== mountId) throw new RcloneVolumeConflictError(volumeName);
-    return existing;
-  }
-
-  private startTrackedSidecar(
-    key: string,
+  private startTracked(
     mountId: string,
     spec: S3RcloneSpec,
-    source: VolumeMountSource,
+    attachments: readonly VolumeAttachment[],
   ): Promise<ActiveRcloneMount> {
     const launchCtx = buildLaunchContext(
       this.orchestration,
@@ -338,49 +213,41 @@ export class RcloneMountManager {
       this.managerAbort,
       this.options,
     );
-    const promise = resolveOrStartSidecar(launchCtx, {
-      mountId,
-      spec,
-      source,
-      trackedKeys: this.allTrackedKeys(),
-      knownSecrets: this.collectAllSecrets(),
-    })
+    const promise = resolveOrStartSidecar(launchCtx, { mountId, spec, attachments })
       .then((mount) => {
         if (this.closed) {
           void removeSidecarResources(this.orchestration, mount);
           throw new RcloneShuttingDownError();
         }
-        this.active.set(key, mount);
-        this.spaceWatcher?.start();
+        this.track(mount);
         return mount;
       })
       .finally(() => {
-        this.pending.delete(key);
+        this.pending.delete(spec.volumeName);
       });
-    this.pending.set(key, { mountId, ops: spec.ops ?? [], promise });
+    this.pending.set(spec.volumeName, { mountId, promise });
     return promise;
   }
 
-  private async adoptRecoveredApiSidecars(): Promise<void> {
+  private async adoptUntrackedSidecars(): Promise<void> {
+    if (this.closed) return;
     const recovered = await discoverUntrackedSidecars(
       this.orchestration,
       this.options.jobId,
       this.options.hostDir,
-      this.allTrackedKeys(),
+      this.volumeNames(),
       this.collectAllSecrets(),
     );
     for (const mount of recovered) {
-      if (mount.source !== 'api') continue;
-      const key = mountTrackingKey('api', mount.volumeName, mount.mountId);
-      if (this.unmounting.has(key) || this.active.has(key) || this.pending.has(key)) continue;
+      if (this.volumeNames().has(mount.volumeName)) continue;
       this.recordSecrets(mount.secrets);
-      this.active.set(key, mount);
-      this.spaceWatcher?.start();
+      this.track(mount);
     }
   }
 
-  private allTrackedKeys(): Set<string> {
-    return new Set([...this.active.keys(), ...this.pending.keys(), ...this.unmounting.keys()]);
+  private track(mount: ActiveRcloneMount): void {
+    this.active.set(mount.volumeName, mount);
+    this.spaceWatcher?.start();
   }
 
   private recordSecrets(secrets: readonly string[]): void {

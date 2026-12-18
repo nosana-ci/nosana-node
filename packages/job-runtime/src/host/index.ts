@@ -6,6 +6,12 @@
  */
 export * from './contract.js';
 export { HostClient, HostRequestError } from './HostClient.js';
+export {
+  VOLUME_BIND_CAPABILITIES,
+  VOLUME_BIND_SECURITY,
+  VOLUME_BINDS_ENABLED,
+  VOLUME_BINDS_VARIABLE,
+} from './volumeBindAccess.js';
 export { readJson, writeJsonAtomic } from '../utils/files.js';
 export {
   findMountsUnder,

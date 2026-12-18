@@ -146,12 +146,14 @@ the journal and the serial console (kept in the VM's log file by the node), with
 4. replaces a `job-runtime-<job>` container left from before a reboot, keeping its
    volume;
 5. runs `job-runtime-<job>` as the node does on a container host: as the image's
-   unprivileged user (uid 1000) with the docker socket's group added, never root,
-   no `--pid=host` (the job's directory opened and its seed made readable first);
+   unprivileged user (uid 1000) with the docker socket's group added, never root
+   (the job's directory opened and its seed made readable first);
    `--gpus all` when the guest has a GPU; on `NOSANA_GATEWAY` with alias
    `job-runtime-<job>`; the job's directory at `/nosana-host`, volume
    `job-runtime-<job>` at `/nosana-job-runtime`, the docker socket read-only;
-   `--cap-drop ALL`, `no-new-privileges`, `--pids-limit 256`, the
+   `--cap-drop ALL` but the four capabilities volume-bind needs, `--pid host` and
+   no AppArmor or SELinux confinement, with `VOLUME_BINDS=enabled` (see
+   `packages/job-runtime/volume-bind/README.md`), `--pids-limit 256`, the
    `com.nosana.job/node/service` labels. In addition: its API published on guest
    port 8080, which the node forwards to for its job API proxy, and
    `--oom-score-adj -1000`, so the kernel does not pick it when the job exhausts

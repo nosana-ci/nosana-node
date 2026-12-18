@@ -69,7 +69,7 @@ export class ContainerProvider implements OrchestrationProvider {
     private readonly seedSshSidecar: SshSidecarSeeder,
     private readonly config: ContainerProviderConfig,
   ) {
-    this.jobVolumes = new JobVolumes(containerOrchestration, config.rcloneMounts, {
+    this.jobVolumes = new JobVolumes(containerOrchestration, config.cloudVolumes, {
       allowPrivateEndpoints: config.allowPrivateS3Endpoints, reportNodeError: config.reportNodeError,
     });
   }
@@ -161,7 +161,7 @@ export class ContainerProvider implements OrchestrationProvider {
       emitter.emit('start', { resumed });
 
       if (containers) {
-        await this.jobVolumes.adoptMounts(op.args.volumes, flow.jobDefinition);
+        await this.jobVolumes.adoptMounts(op.id, op.args.volumes, flow.jobDefinition);
         emitter.emit('log', `Operation resumed on container ${name}, ${containers.status}`, 'info');
       } else {
         // Whatever an earlier sidecar left behind under these names and could
@@ -181,7 +181,7 @@ export class ContainerProvider implements OrchestrationProvider {
           project: flow.project,
         });
 
-        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller, flow.jobDefinition, { opId: op.id, teeRuntime });
+        const volumes = await this.jobVolumes.resolveMounts(flow.id, op.args.volumes, controller, flow.jobDefinition, { opId: op.id });
         const entrypoint = getEntrypoint(op.args, flow);
         const work_dir = getWorkingDir(op.args, flow);
         const cmd = parseOpArgsCmd(op.args.cmd);
@@ -505,6 +505,8 @@ export class ContainerProvider implements OrchestrationProvider {
           });
         }
       }
+
+      await this.jobVolumes.detachOp(op.id);
 
       if (getSupportContainers) {
         await Promise.all(

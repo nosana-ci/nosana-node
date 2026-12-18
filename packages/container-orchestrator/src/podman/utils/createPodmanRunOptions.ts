@@ -119,16 +119,28 @@ export function createPodmanRunOptions(
     create_working_dir: true,
     cgroups_mode: 'enabled',
     work_dir,
-    ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
+    ...podmanSecurityOptions(security),
     ...(Object.keys(resourceLimits).length > 0
       ? { resource_limits: resourceLimits }
       : {}),
-    ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
-    ...(security?.seccomp ? { seccomp_profile_path: security.seccomp.path } : {}),
     ...(user ? { user } : {}),
     ...(group_add ? { groups: group_add } : {}),
     // nosana/podman's containers.conf defaults ipcns to "host", where libpod
     // refuses a shm size. A private IPC namespace gets its own /dev/shm.
     ...(shm_size ? { shm_size, ipcns: { nsmode: 'private' } } : {}),
+  };
+}
+
+/** The libpod spec fields for what `security` asks, and none for what it leaves out. */
+function podmanSecurityOptions(security: RunContainerArgs['security']) {
+  return {
+    ...(security?.capDrop ? { cap_drop: security.capDrop } : {}),
+    ...(security?.capAdd ? { cap_add: security.capAdd } : {}),
+    ...(security?.noNewPrivileges ? { no_new_privileges: true } : {}),
+    ...(security?.seccomp ? { seccomp_profile_path: security.seccomp.path } : {}),
+    ...(security?.hostPid ? { pidns: { nsmode: 'host' } } : {}),
+    ...(security?.unconfined
+      ? { apparmor_profile: 'unconfined', selinux_opts: ['disable'] }
+      : {}),
   };
 }

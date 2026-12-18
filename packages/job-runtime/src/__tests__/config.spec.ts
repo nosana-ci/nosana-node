@@ -35,6 +35,7 @@ describe('readJobRuntimeServerConfig', () => {
         cacheMaxSize: '10G',
         minFreeSpace: '5G',
       },
+      volumeBinds: false,
       nodeVersion: '0.0.0',
       hostDir: '/nosana-host',
       port: 8080,
@@ -63,6 +64,7 @@ describe('readJobRuntimeServerConfig', () => {
         RCLONE_IMAGE: 'rclone/rclone:custom',
         RCLONE_CACHE_MAX_SIZE: '25G',
         RCLONE_CACHE_MIN_FREE_SPACE: '30G',
+        VOLUME_BINDS: 'enabled',
       }),
     ).toEqual({
       jobAddress: 'job',
@@ -85,6 +87,7 @@ describe('readJobRuntimeServerConfig', () => {
         cacheMaxSize: '25G',
         minFreeSpace: '30G',
       },
+      volumeBinds: true,
       nodeVersion: '1.2.3',
       hostDir: '/host',
       port: 9000,

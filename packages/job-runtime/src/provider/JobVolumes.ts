@@ -2,18 +2,13 @@ import type { JobDefinition, Volume } from '@nosana/kit';
 import { OperationError } from '@nosana/common';
 import type { ContainerOrchestrationInterface } from '@nosana/container-orchestrator';
 
-import type { CloudVolumeMounter, VolumeMount } from './ports.js';
-import {
-  CONTAINER_VOLUMES_ROOT,
-  type RcloneNodeErrorReporter,
-} from './rclone/rcloneConfig.js';
-import { isStagingPathConflict } from './rclone/rcloneOpTargets.js';
+import type { CloudVolumeMounter, DefinitionCloudVolume, VolumeMount } from './ports.js';
+import type { RcloneNodeErrorReporter } from './rclone/rcloneConfig.js';
 import { buildCloudVolumeNodeError } from './rclone/rcloneUserErrors.js';
 import {
   getCloudVolumeSpec,
   isDeclaredS3Volume,
   type ParseS3VolumeOptions,
-  type S3RcloneSpec,
 } from './rclone/rcloneVolumeSpec.js';
 
 export type JobVolumesOptions = ParseS3VolumeOptions & {
@@ -29,7 +24,7 @@ export function jobVolumeName(jobId: string, name: string): string {
  * Manages job-scoped shared volumes for both `op.args.volumes` and legacy
  * `container/create-volume` operations. Local volumes are backed by a job-scoped
  * Docker/Podman volume; volumes declared as S3 in top-level `definition.volumes`
- * are mounted live via the cloud mount driver (rclone FUSE sidecar). Deduplicates
+ * come from the job's cloud volumes (an rclone FUSE sidecar each). Deduplicates
  * concurrent creation for the same `(jobId, name)` so parallel operations mount
  * one volume without racing.
  */
@@ -41,7 +36,7 @@ export class JobVolumes {
       ContainerOrchestrationInterface,
       'createVolume' | 'hasVolume'
     >,
-    private readonly rcloneMounts?: CloudVolumeMounter,
+    private readonly cloudVolumes?: CloudVolumeMounter,
     private readonly s3Options: JobVolumesOptions = {},
   ) {}
 
@@ -61,76 +56,53 @@ export class JobVolumes {
     return promise;
   }
 
+  /**
+   * The mounts of `opId`'s new container: its `op.args.volumes`, less any
+   * cloud volume unmounted from the job since. Where the op's earlier
+   * containers had volumes no longer counts.
+   */
   public async resolveMounts(
     jobId: string,
-    volumes?: Volume[],
-    controller?: AbortController,
-    definition?: JobDefinition,
-    options?: { opId?: string; teeRuntime?: string },
+    volumes: Volume[] | undefined,
+    controller: AbortController | undefined,
+    definition: JobDefinition | undefined,
+    options: { opId: string },
   ): Promise<VolumeMount[]> {
+    await this.cloudVolumes?.detachOp(options.opId);
     const mounts: VolumeMount[] = [];
     for (const volume of volumes ?? []) {
-      mounts.push(await this.resolveMount(jobId, volume, controller, definition));
+      const mount = await this.resolveMount(jobId, options.opId, volume, { controller, definition });
+      if (mount) mounts.push(mount);
     }
-    const staging = await this.resolveStagingMount(mounts, options);
-    if (staging) mounts.push(staging);
     return mounts;
   }
 
-  /**
-   * Returns the always-on `ro,rslave` per-op staging mount (`/mnt/nosana/volumes`)
-   * so cloud volumes mounted later via the Job API propagate live into selected
-   * containers. Returns `undefined` when staging is unsupported on this host/TEE,
-   * or when an explicit op volume targets `/mnt/nosana/volumes` or a subpath beneath it.
-   */
-  public async resolveStagingMount(
-    existingMounts: readonly VolumeMount[] = [],
-    options: { opId?: string; teeRuntime?: string } = {},
-  ): Promise<VolumeMount | undefined> {
-    if (!this.rcloneMounts?.ensureStagingRoot || !options.opId) return undefined;
-    const conflicting = existingMounts.find((mount) => isStagingPathConflict(mount.dest));
-    if (conflicting) {
-      console.warn(
-        `Skipping default dynamic volumes mount at ${CONTAINER_VOLUMES_ROOT}: operation explicitly mounts "${conflicting.dest}"`,
-      );
-      return undefined;
-    }
-    const hostStagingRoot = await this.rcloneMounts.ensureStagingRoot(
-      options.opId,
-      options.teeRuntime,
-    );
-    if (!hostStagingRoot) return undefined;
-    return {
-      type: 'bind',
-      name: hostStagingRoot,
-      dest: CONTAINER_VOLUMES_ROOT,
-      readonly: true,
-      propagation: 'rslave',
-    };
+  /** Forgets where `opId`'s containers had cloud volumes, once they are gone. */
+  public async detachOp(opId: string): Promise<void> {
+    await this.cloudVolumes?.detachOp(opId);
   }
 
-  /** Re-adopts already-running S3 sidecars when a restarted sidecar resumes a container. */
+  /** Takes up the cloud volumes of `opId` when a restarted sidecar resumes its container. */
   public async adoptMounts(
+    opId: string,
     volumes?: Volume[],
     definition?: JobDefinition,
   ): Promise<void> {
-    if (!volumes?.length || !this.rcloneMounts?.adoptMounts) return;
-    const specs: S3RcloneSpec[] = [];
+    if (!volumes?.length || !this.cloudVolumes) return;
+    const cloud: DefinitionCloudVolume[] = [];
     for (const volume of volumes) {
       const spec = getCloudVolumeSpec(definition, volume.name, this.s3Options);
-      if (spec) specs.push(spec);
+      if (spec) cloud.push({ spec, target: volume.dest, readonly: volume.readonly ?? false });
     }
-    if (specs.length > 0) {
-      await this.rcloneMounts.adoptMounts(specs);
-    }
+    if (cloud.length > 0) await this.cloudVolumes.adoptMounts(opId, cloud);
   }
 
   private async resolveMount(
     jobId: string,
+    opId: string,
     volume: Volume,
-    controller?: AbortController,
-    definition?: JobDefinition,
-  ): Promise<VolumeMount> {
+    { controller, definition }: { controller?: AbortController; definition?: JobDefinition },
+  ): Promise<VolumeMount | undefined> {
     const readonly = volume.readonly ?? false;
     if (isDeclaredS3Volume(definition, volume.name)) {
       const cloudSpec = getCloudVolumeSpec(definition, volume.name, this.s3Options);
@@ -149,7 +121,7 @@ export class JobVolumes {
           'resource-error',
         );
       }
-      if (!this.rcloneMounts) {
+      if (!this.cloudVolumes) {
         void this.s3Options.reportNodeError?.(
           buildCloudVolumeNodeError({
             errorType: 'cloudVolumeConfig',
@@ -162,14 +134,19 @@ export class JobVolumes {
           'resource-error',
         );
       }
-      const hostPath = await this.rcloneMounts.ensureMount(cloudSpec, controller);
-      return {
-        type: 'bind',
-        name: hostPath,
-        dest: volume.dest,
-        readonly,
-        propagation: 'rslave',
-      };
+      const hostPath = await this.cloudVolumes.ensureMount(
+        cloudSpec,
+        { opId, target: volume.dest, readonly },
+        controller,
+      );
+      if (!hostPath) {
+        console.info(`Cloud volume "${volume.name}" was unmounted from this job; operation "${opId}" starts without it`);
+        return undefined;
+      }
+      // Private, as binds are by default: a container that restarts while the
+      // volume is down binds the bare directory, and must not then receive a
+      // mount of the name made later for other operations.
+      return { type: 'bind', name: hostPath, dest: volume.dest, readonly };
     }
 
     const name = await this.ensure(jobId, volume.name, controller);

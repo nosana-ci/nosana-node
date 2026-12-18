@@ -188,7 +188,7 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(rcloneMountId(base)).toBe(rcloneMountId({ ...base, volumeName: 'alias' }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, secretAccessKey: 's2' }));
     expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, remotePath: 'bucket/b' }));
-    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, readonly: true }));
+    expect(rcloneMountId(base)).not.toBe(rcloneMountId({ ...base, endpoint: undefined }));
     expect(rcloneVolumeId('workspace')).toMatch(/^[a-f0-9]{12}$/);
     expect(rcloneVolumeId('workspace')).not.toBe(rcloneVolumeId('datasets'));
     expect(isValidVolumeName('workspace-1.0_a')).toBe(true);
@@ -244,37 +244,6 @@ describe('rcloneMountId, buildRcloneEnv, and buildRcloneMountCmd', () => {
     expect(cmd).not.toContain('--read-only');
     // Verify the generated shell wrapper parses cleanly under POSIX sh.
     expect(() => execFileSync('sh', ['-n'], { input: cmd[0] })).not.toThrow();
-
-    const roCmd = buildRcloneMountCmd(
-      { ...spec, readonly: true },
-      {
-        mountTarget: '/mnt/rclone/workspace',
-        cacheDir: '/cache',
-        cacheMaxSize: '10G',
-        minFreeSpace: '25G',
-        rcSocketPath: '/rc/rclone.sock',
-      },
-    );
-    expect(roCmd).toContain('--read-only');
-
-    const opCmd = buildRcloneMountCmd(spec, {
-      mountTarget: '/mnt/rclone/data',
-      cacheDir: '/cache',
-      cacheMaxSize: '10G',
-      minFreeSpace: '25G',
-      rcSocketPath: '/rc/rclone.sock',
-      bindTargets: [
-        { path: '/volumes/op-111111111111/datasets', readonly: false },
-        { path: '/volumes/op-222222222222/models/v1', readonly: true },
-      ],
-      bindingsReadyFile: '/rc/bindings-ready',
-    });
-    expect(opCmd).toContain('/rc/bindings-ready');
-    expect(opCmd).toContain('/volumes/op-111111111111/datasets');
-    expect(opCmd).toContain('/volumes/op-222222222222/models/v1');
-    expect(opCmd[0]).toContain('mount -o remount,bind,ro "$TARGET" /tmp/ro-mnt');
-    // Verify the multi-op bind wrapper parses cleanly under POSIX sh.
-    expect(() => execFileSync('sh', ['-n'], { input: opCmd[0] })).not.toThrow();
   });
 
   it('parses rclone size strings into bytes', () => {
