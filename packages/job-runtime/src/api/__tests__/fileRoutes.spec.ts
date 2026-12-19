@@ -135,7 +135,7 @@ describe('Container file routes on JobRuntimeServer', () => {
 
   it('serves /files* flat on the Job API only and returns 404 under /job/<jobAddress>', async () => {
     const listRes = await fetch(
-      `${base}/files?op=trainer&path=/app&limit=50&changes=true`,
+      `${base}/files?op=trainer&path=/app&limit=50&changes=true&fresh=true`,
       { headers: { authorization: GOOD_AUTH } },
     );
     expect(listRes.status).toBe(200);
@@ -148,6 +148,7 @@ describe('Container file routes on JobRuntimeServer', () => {
       path: '/app',
       limit: 50,
       includeChanges: true,
+      fresh: true,
     });
 
     expect(

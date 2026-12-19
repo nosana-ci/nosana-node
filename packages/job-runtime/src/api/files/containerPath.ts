@@ -1,9 +1,8 @@
+import { VOLUME_TARGET_RESERVED_ROOTS } from '@nosana/types';
 import path from 'path';
 
 import { ContainerFilesError } from './types.js';
 
-/** Virtual Linux filesystems whose files can hang reads or break the container. */
-const VIRTUAL_FS_ROOTS = ['/proc', '/sys', '/dev'] as const;
 const MAX_PATH_LENGTH = 4096;
 
 /**
@@ -36,13 +35,16 @@ export function normalizeContainerPath(
 
 /** True when `normalizedPath` lexically sits under `/proc`, `/sys`, or `/dev`. */
 export function isVirtualFilesystemPath(normalizedPath: string): boolean {
-  return VIRTUAL_FS_ROOTS.some(
-    (root) => normalizedPath === root || normalizedPath.startsWith(`${root}/`),
+  return VOLUME_TARGET_RESERVED_ROOTS.some((root) =>
+    isSameOrAncestorPath(root, normalizedPath),
   );
 }
 
 /** Refuses destructive mutations on `/` or virtual kernel filesystems. */
-export function assertMutablePath(normalizedPath: string, action: string): void {
+export function assertMutablePath(
+  normalizedPath: string,
+  action: string,
+): void {
   if (normalizedPath === '/') {
     throw new ContainerFilesError(`Cannot ${action} root directory '/'`, 403);
   }
@@ -54,11 +56,7 @@ export function assertMutablePath(normalizedPath: string, action: string): void 
   }
 }
 
-/**
- * Fast lexical guard against `/proc`, `/sys`, and `/dev` downloads.
- * Intermediate symlinks are still caught by the final `isSpecial` stat check
- * in {@link resolveContainerTarget}.
- */
+/** Reject reserved download paths before asking the engine for their metadata. */
 export function assertDownloadablePath(normalizedPath: string): void {
   if (isVirtualFilesystemPath(normalizedPath)) {
     throw new ContainerFilesError(

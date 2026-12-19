@@ -271,7 +271,7 @@ export async function runJob(config: JobRuntimeServerConfig): Promise<JobRuntime
         stateStream: new StateStream(store),
         serviceStatus: () => (serviceReady ? 'ONLINE' : 'OFFLINE'),
         ssh: sshAccess, volumes: volumeAccess,
-        ...createRuntimeAdapters(orchestration),
+        ...createRuntimeAdapters(orchestration, volumeAccess),
         network: config.network,
         teeRuntime: config.teeRuntime,
         updateJobDefinition: (def) =>

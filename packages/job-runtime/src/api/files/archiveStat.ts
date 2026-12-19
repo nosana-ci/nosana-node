@@ -6,14 +6,9 @@ import {
   normalizeContainerPath,
 } from './containerPath.js';
 import { parseGoFileMode } from './fileMode.js';
-import {
-  ContainerFilesError,
-  ContainerFilesInfo,
-  ContainerFileStat,
-  ContainerMountView,
-} from './types.js';
+import { ContainerFilesError, ContainerFileStat } from './types.js';
 
-const MAX_SYMLINK_HOPS = 10;
+export const MAX_SYMLINK_HOPS = 10;
 
 interface DockerPathStatHeader {
   name?: string;
@@ -72,24 +67,17 @@ export async function statArchivePathOptional(
   }
 }
 
-/**
- * Follows symlinks (up to {@link MAX_SYMLINK_HOPS}). Used both for downloads
- * (guarding against virtual-FS / special-file traps) and uploads (allowing
- * symlinked parent directories such as `/var/run` or `/lib`).
- */
-export async function resolveContainerTarget(
+/** Resolve download links without reading special files. */
+export async function resolveDownloadTarget(
   container: Container,
   initialPath: string,
-  options: { checkDownloadable?: boolean } = {},
 ): Promise<ResolvedArchiveStat> {
   let currentPath = initialPath;
   for (let hop = 0; hop <= MAX_SYMLINK_HOPS; hop++) {
-    if (options.checkDownloadable) {
-      assertDownloadablePath(currentPath);
-    }
+    assertDownloadablePath(currentPath);
     const stat = await statArchivePath(container, currentPath);
     if (stat.type !== 'symlink') {
-      if (options.checkDownloadable && stat.isSpecial) {
+      if (stat.isSpecial) {
         throw new ContainerFilesError(
           `Cannot download special file '${stat.path}'`,
           400,
@@ -103,57 +91,6 @@ export async function resolveContainerTarget(
     `Too many symbolic links while resolving '${initialPath}'`,
     400,
   );
-}
-
-/**
- * Reads container working directory, configured user, and container-side mount
- * destinations (intentionally omitting host `Source` paths).
- */
-export async function inspectContainerFilesInfo(
-  container: Container,
-): Promise<ContainerFilesInfo> {
-  try {
-    const info = await container.inspect();
-    const rawWorkingDir = info?.Config?.WorkingDir?.trim();
-    const workingDir =
-      rawWorkingDir && rawWorkingDir.startsWith('/')
-        ? normalizeContainerPath(rawWorkingDir, 'workingDir')
-        : '/';
-    const rawUser = info?.Config?.User?.trim();
-    return {
-      workingDir,
-      user: rawUser || 'root',
-      mounts: extractContainerMounts(info?.Mounts),
-    };
-  } catch (error) {
-    logDaemonError('inspect container', error);
-    throw new ContainerFilesError(
-      'Could not inspect container filesystem info',
-      502,
-    );
-  }
-}
-
-/**
- * Reads numeric `uid[:gid]` from a container's config so `putArchive` creates
- * files owned by the container's configured numeric user when present.
- */
-export async function readContainerNumericOwner(
-  container: Container,
-): Promise<{ uid: number; gid: number }> {
-  try {
-    const info = await container.inspect();
-    const userSpec = info?.Config?.User?.trim();
-    if (!userSpec) return { uid: 0, gid: 0 };
-    const [rawUid, rawGid] = userSpec.split(':');
-    if (!/^\d+$/.test(rawUid ?? '')) return { uid: 0, gid: 0 };
-    const uid = Number.parseInt(rawUid, 10);
-    const gid =
-      rawGid && /^\d+$/.test(rawGid) ? Number.parseInt(rawGid, 10) : uid;
-    return { uid, gid };
-  } catch {
-    return { uid: 0, gid: 0 };
-  }
 }
 
 /**
@@ -187,7 +124,7 @@ export function mapDockerArchiveError(
   );
 }
 
-function resolveSymlinkStep(
+export function resolveSymlinkStep(
   currentPath: string,
   symlinkTarget: string | undefined,
 ): string {
@@ -242,24 +179,6 @@ function buildArchiveStat(
       : {}),
     isSpecial,
   };
-}
-
-function extractContainerMounts(rawMounts: unknown): ContainerMountView[] {
-  if (!Array.isArray(rawMounts)) return [];
-  const result: ContainerMountView[] = [];
-  for (const mount of rawMounts) {
-    const destination =
-      typeof mount?.Destination === 'string' ? mount.Destination.trim() : '';
-    if (!destination.startsWith('/')) continue;
-    result.push({
-      destination: normalizeContainerPath(destination, 'mount destination'),
-      type:
-        typeof mount?.Type === 'string' && mount.Type ? mount.Type : 'unknown',
-      readonly: mount?.RW === false,
-    });
-  }
-  result.sort((a, b) => a.destination.localeCompare(b.destination));
-  return result;
 }
 
 function decodePathStatHeader(

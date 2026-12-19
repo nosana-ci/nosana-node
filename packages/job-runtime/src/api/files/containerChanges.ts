@@ -7,7 +7,6 @@ import {
   ContainerChangeEntry,
   ContainerChangeKind,
   ContainerChangesResult,
-  ContainerFileEntry,
   ContainerFilesError,
   ContainerListResult,
 } from './types.js';
@@ -119,14 +118,7 @@ export async function readContainerChanges(
  * Overlays `added` / `modified` badges from the container's writable layer
  * onto a directory listing, propagating `modified` up to ancestor folders.
  */
-export async function attachChangeBadges(
-  container: Container,
-  listing: ContainerListResult,
-  cache: ContainerChangesCache,
-): Promise<void> {
-  const changes = await cache.get(container).catch(() => []);
-  if (changes.length === 0) return;
-
+export function indexChangeBadges(changes: ContainerChangeEntry[]) {
   const exactChanges = new Map<string, ContainerChangeKind>();
   const modifiedParents = new Set<string>();
 
@@ -136,9 +128,17 @@ export async function attachChangeBadges(
     collectAncestorDirs(changedPath, modifiedParents);
   }
 
-  for (const entry of listing.entries) {
-    applyEntryChangeBadge(entry, exactChanges, modifiedParents);
-  }
+  return (listing: ContainerListResult): ContainerListResult => ({
+    ...listing,
+    entries: listing.entries.map((entry) => {
+      const direct = exactChanges.get(entry.path);
+      if (direct) return { ...entry, change: direct };
+      if (entry.type === 'directory' && modifiedParents.has(entry.path)) {
+        return { ...entry, change: 'modified' };
+      }
+      return entry;
+    }),
+  });
 }
 
 function collectAncestorDirs(filePath: string, target: Set<string>): void {
@@ -148,21 +148,6 @@ function collectAncestorDirs(filePath: string, target: Set<string>): void {
     const next = path.posix.dirname(parent);
     if (next === parent) break;
     parent = next;
-  }
-}
-
-function applyEntryChangeBadge(
-  entry: ContainerFileEntry,
-  exactChanges: Map<string, ContainerChangeKind>,
-  modifiedParents: Set<string>,
-): void {
-  const direct = exactChanges.get(entry.path);
-  if (direct) {
-    entry.change = direct;
-    return;
-  }
-  if (entry.type === 'directory' && modifiedParents.has(entry.path)) {
-    entry.change = 'modified';
   }
 }
 

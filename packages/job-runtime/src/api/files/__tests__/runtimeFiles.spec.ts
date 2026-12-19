@@ -254,7 +254,7 @@ describe('createRuntimeFiles', () => {
     const { docker, client, state } = fakeDocker();
     state.listing = [opListing('c1', 'worker')];
     const container = docker.getContainer('c1');
-    container.inspect.mockResolvedValue({ Config: { User: '1000:1001' } });
+    container.inspect.mockResolvedValue({ Config: { User: '1000:1001' }, Mounts: [] });
 
     const uploadedTars: Buffer[] = [];
     container.putArchive.mockImplementation(async (stream: Readable) => {
@@ -302,6 +302,7 @@ describe('createRuntimeFiles', () => {
 
     // Unknown Content-Length (chunked) + symlinked parent dir (/var/run -> /run) + overwrite=true
     container.infoArchive
+      .mockResolvedValueOnce(encodePathStat({ name: 'var', size: 0, mode: 0x80000000 }))
       .mockResolvedValueOnce(
         encodePathStat({
           name: 'run',
@@ -348,6 +349,8 @@ describe('createRuntimeFiles', () => {
     const container = docker.getContainer('c1');
     const files = createRuntimeFiles(client);
 
+    const dir = encodePathStat({ name: 'app', size: 0, mode: 0x80000000 });
+    container.infoArchive.mockResolvedValue(dir);
     container.exec.mockResolvedValueOnce(mockExec('', 0));
     await expect(
       files.mkdir(JOB, { path: '/app/nested/dir', recursive: true }),
@@ -367,7 +370,7 @@ describe('createRuntimeFiles', () => {
       expect.objectContaining({ Cmd: ['rm', '-rf', '--', '/app/old'] }),
     );
 
-    container.infoArchive.mockRejectedValueOnce(
+    container.infoArchive.mockResolvedValueOnce(dir).mockResolvedValueOnce(dir).mockRejectedValueOnce(
       Object.assign(new Error('not found'), { statusCode: 404 }),
     );
     container.exec.mockResolvedValueOnce(mockExec('', 0));
@@ -379,14 +382,14 @@ describe('createRuntimeFiles', () => {
     );
 
     // Move onto existing file fails with 409 unless overwrite=true; existing dir always 409
-    container.infoArchive.mockResolvedValueOnce(
+    container.infoArchive.mockResolvedValueOnce(dir).mockResolvedValueOnce(dir).mockResolvedValueOnce(
       encodePathStat({ name: 'b.txt', size: 1, mode: 0o644 }),
     );
     await expect(
       files.move(JOB, { from: '/app/a.txt', to: '/app/b.txt' }),
     ).rejects.toMatchObject({ status: 409 });
 
-    container.infoArchive.mockResolvedValueOnce(
+    container.infoArchive.mockResolvedValueOnce(dir).mockResolvedValueOnce(dir).mockResolvedValueOnce(
       encodePathStat({ name: 'dest', size: 4096, mode: 0x80000000 | 0o755 }),
     );
     await expect(
@@ -476,6 +479,7 @@ describe('createRuntimeFiles', () => {
     await files.changes(JOB, { op: 'trainer', fresh: true });
     expect(container.changes).toHaveBeenCalledTimes(2);
 
+    container.infoArchive.mockResolvedValue(encodePathStat({ name: 'app', size: 0, mode: 0x80000000 }));
     // Mutation invalidates cache immediately.
     container.exec.mockResolvedValueOnce(mockExec('', 0));
     await files.mkdir(JOB, { op: 'trainer', path: '/app/new-dir' });
@@ -561,6 +565,7 @@ describe('createRuntimeFiles', () => {
     state.listing = [opListing('c1', 'worker')];
     const container = docker.getContainer('c1');
 
+    container.infoArchive.mockResolvedValue(encodePathStat({ name: 'app', size: 0, mode: 0x80000000 }));
     // First rm fails with "Is a directory", then rmdir succeeds after a Running:true inspect race.
     container.exec
       .mockResolvedValueOnce(mockExec('', 1, "rm: cannot remove '/app/empty': Is a directory"))
@@ -640,5 +645,227 @@ describe('createRuntimeFiles', () => {
     await expect(
       files.stat(JOB, { path: '/app' }).catch((e: Error) => e.message),
     ).resolves.not.toContain('overlay2');
+  });
+});
+
+describe('file mutation policy', () => {
+  function setup() {
+    const { client, state, docker } = fakeDocker();
+    state.listing = [opListing('c1', 'trainer')];
+    const container = docker.getContainer('c1');
+    const volumes = {
+      list: vi.fn(async () => [
+        {
+          name: 'inputs',
+          type: 's3' as const,
+          ops: [{ id: 'trainer', target: '/inputs', readonly: true }],
+        },
+      ]),
+    };
+    container.inspect.mockResolvedValue({
+      Config: { Labels: state.listing[0].Labels },
+      Mounts: [],
+    });
+    container.infoArchive.mockResolvedValue(
+      encodePathStat({ name: 'dir', mode: 0x80000000, size: 0 }),
+    );
+    const files = createRuntimeFiles(client, { volumes });
+    return { container, files, volumes };
+  }
+
+  const writes: {
+    action: string;
+    run: (
+      files: ReturnType<typeof createRuntimeFiles>,
+      target: string,
+    ) => Promise<unknown>;
+  }[] = [
+    {
+      action: 'mkdir',
+      run: (files, path) => files.mkdir(JOB, { path, recursive: true }),
+    },
+    {
+      action: 'remove',
+      run: (files, path) => files.remove(JOB, { path, recursive: true }),
+    },
+    {
+      action: 'move source',
+      run: (files, from) => files.move(JOB, { from, to: '/out' }),
+    },
+    {
+      action: 'move destination',
+      run: (files, to) => files.move(JOB, { from: '/other', to }),
+    },
+    {
+      action: 'upload',
+      run: (files, path) =>
+        files.upload(JOB, { path, content: Readable.from([]) }),
+    },
+  ];
+
+  it.each(writes)(
+    'refuses $action when mount inspection is unavailable',
+    async ({ run }) => {
+      const { container, files, volumes } = setup();
+      container.inspect.mockRejectedValueOnce(new Error('offline'));
+      await expect(run(files, '/work/file')).rejects.toMatchObject({
+        status: 502,
+      });
+      container.inspect.mockResolvedValueOnce({ Config: {} });
+      await expect(run(files, '/work/file')).rejects.toMatchObject({
+        status: 502,
+      });
+      volumes.list.mockRejectedValueOnce(new Error('offline'));
+      await expect(run(files, '/work/file')).rejects.toMatchObject({
+        status: 502,
+      });
+      expect(container.exec).not.toHaveBeenCalled();
+      expect(container.putArchive).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(writes)(
+    'checks live mounts and resolved directories for $action',
+    async ({ run }) => {
+      const { container, files } = setup();
+      await expect(run(files, '/inputs/file')).rejects.toMatchObject({
+        status: 403,
+      });
+      for (const linkTarget of ['/sys', '/inputs']) {
+        container.infoArchive.mockResolvedValueOnce(
+          encodePathStat({
+            name: 'alias',
+            mode: 0x08000000,
+            size: 0,
+            linkTarget,
+          }),
+        );
+        await expect(run(files, '/alias/child/file')).rejects.toMatchObject({
+          status: 403,
+        });
+      }
+      expect(container.exec).not.toHaveBeenCalled();
+      expect(container.putArchive).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses to overwrite a link or special file by upload or move', async () => {
+    const { files, container } = setup();
+    for (const mode of [0x08000000, 0x02000000]) {
+      container.infoArchive.mockResolvedValueOnce(
+        encodePathStat({ name: 'entry', mode, size: 0 }),
+      );
+      await expect(
+        files.upload(JOB, {
+          path: '/entry',
+          overwrite: true,
+          content: Readable.from([]),
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      container.infoArchive.mockResolvedValueOnce(
+        encodePathStat({ name: 'entry', mode, size: 0 }),
+      );
+      await expect(
+        files.move(JOB, {
+          from: '/source',
+          to: '/entry',
+          overwrite: true,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+    expect(container.putArchive).not.toHaveBeenCalled();
+  });
+
+  it('scopes live mounts to the inspected operation, including with no op selector', async () => {
+    const { files, container } = setup();
+    expect((await files.info(JOB, {})).mounts).toEqual([
+      { destination: '/inputs', type: 's3', readonly: true },
+    ]);
+    container.inspect.mockResolvedValue({
+      Config: { Labels: opListing('c1', 'other').Labels },
+      Mounts: [],
+    });
+    expect((await files.info(JOB, {})).mounts).toEqual([]);
+  });
+});
+
+describe('folder navigation', () => {
+  it('shares concurrent listings, isolates badges, refreshes on expiry, write and explicit refresh', async () => {
+    const { client, state, docker } = fakeDocker();
+    state.listing = [opListing('c1', 'trainer')];
+    const container = docker.getContainer('c1');
+    container.exec.mockResolvedValue(mockExec('F\0f -\0a\0\0'));
+    container.changes.mockResolvedValue([{ Path: '/app/a', Kind: 1 }]);
+    let now = 0;
+    const files = createRuntimeFiles(client, { now: () => now });
+    const list = () => files.list(JOB, { path: '/app' });
+    const [plain, decorated] = await Promise.all([
+      list(),
+      files.list(JOB, { path: '/app/', includeChanges: true }),
+    ]);
+    expect(decorated.entries[0].change).toBe('added');
+    expect(plain.entries[0].change).toBeUndefined();
+    await files.list(JOB, { path: '/other' });
+    await list();
+    expect(container.exec).toHaveBeenCalledTimes(2);
+    await files.list(JOB, { path: '/app', limit: 10 });
+    await files.list(JOB, { path: '/app', fresh: true });
+    expect(container.exec).toHaveBeenCalledTimes(4);
+    now += 6000;
+    await list();
+    expect(container.exec).toHaveBeenCalledTimes(5);
+    await files.mkdir(JOB, { path: '/dir' });
+    await list();
+    expect(container.exec).toHaveBeenCalledTimes(7);
+    state.listing = [opListing('c2', 'trainer')];
+    const second = docker.getContainer('c2');
+    second.exec
+      .mockResolvedValueOnce(mockExec('ERR\0ENOENT\0'))
+      .mockResolvedValue(mockExec(''));
+    await expect(list()).rejects.toMatchObject({ status: 404 });
+    expect((await list()).entries).toEqual([]);
+    expect(second.exec).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('streamed directories', () => {
+  it('handles fragmented frame headers and payloads without counting header bytes as records', async () => {
+    const { client, state, docker } = fakeDocker();
+    state.listing = [opListing('c1', 'trainer')];
+    const container = docker.getContainer('c1');
+    const records = ['one', 'two', 'three'].map((name) =>
+      frame(['F', 'f -', name, '', ''].join('\0')),
+    );
+    const chunks = [
+      records[0].subarray(0, 5),
+      records[0].subarray(5, 16),
+      records[0].subarray(16),
+      ...records.slice(1),
+    ];
+    container.exec.mockResolvedValueOnce({
+      start: async () => Readable.from(chunks),
+      inspect: async () => ({ Running: false, ExitCode: 0 }),
+    });
+    const files = createRuntimeFiles(client);
+    const result = await files.list(JOB, { path: '/', limit: 1 });
+    expect(result.entries.map((entry) => entry.name)).toEqual(['one']);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('lists a thousand entries arriving in separate frames', async () => {
+    const { client, state, docker } = fakeDocker();
+    state.listing = [opListing('c1', 'trainer')];
+    const container = docker.getContainer('c1');
+    const chunks = Array.from({ length: 1000 }, (_, i) =>
+      frame(['G', '644 f - 10 1700000000', 'item-' + i, '', ''].join('\0')),
+    );
+    container.exec.mockResolvedValueOnce({
+      start: async () => Readable.from(chunks),
+      inspect: async () => ({ Running: false, ExitCode: 0 }),
+    });
+    const files = createRuntimeFiles(client);
+    expect((await files.list(JOB, { path: '/work' })).entries).toHaveLength(
+      1000,
+    );
   });
 });

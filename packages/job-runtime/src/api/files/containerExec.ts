@@ -44,9 +44,6 @@ export async function runContainerExec(
   cmd: string[],
   options: ContainerExecOptions = {},
 ): Promise<ContainerExecResult> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-  const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-
   const exec = await container.exec({
     AttachStdin: false,
     AttachStdout: true,
@@ -61,11 +58,10 @@ export async function runContainerExec(
     Tty: false,
   })) as unknown as Readable;
 
-  const { stdout, stderr, stoppedEarly } = await readDemuxedStream(stream, {
-    timeoutMs,
-    maxOutputBytes,
-    stopAfterNulCount: options.stopAfterNulCount,
-  });
+  const { stdout, stderr, stoppedEarly } = await readDemuxedStream(
+    stream,
+    options,
+  );
 
   if (stoppedEarly) {
     return { exitCode: 0, stdout, stderr, stoppedEarly: true };
@@ -98,49 +94,65 @@ export function throwExecCommandError(
   throw new ContainerFilesError(`${action} failed: ${detail}`, status);
 }
 
-/**
- * Demultiplexes Docker's non-TTY attach stream (`[stream,0,0,0,len:u32be]`).
- * Falls back to raw stdout if a fake/podman stream does not carry frame headers.
- */
-export function demuxDockerFrames(raw: Buffer): {
-  stdout: Buffer;
-  stderr: Buffer;
-} {
-  if (raw.length === 0) {
-    return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+/** Only buffer partial frame headers. A large directory can span thousands
+ * of chunks, and the listing limit counts separators in stdout alone. */
+function createExecOutput() {
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  const header = Buffer.alloc(DOCKER_FRAME_HEADER_BYTES);
+  let headerBytes = 0;
+  let remaining = 0;
+  let destination = stdout;
+  let separators = 0;
+
+  function append(chunk: Buffer) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (remaining === 0) {
+        const length = chunk.copy(header, headerBytes, offset);
+        headerBytes += length;
+        offset += length;
+        if (headerBytes < header.length) return;
+        headerBytes = 0;
+        if (!isFrameHeader(header)) {
+          // Some engines return plain stdout without multiplexing.
+          destination = stdout;
+          remaining = Infinity;
+          write(Buffer.from(header));
+          continue;
+        }
+        destination = header[0] === 2 ? stderr : stdout;
+        remaining = header.readUInt32BE(4);
+        continue;
+      }
+      const length = Math.min(remaining, chunk.length - offset);
+      write(chunk.subarray(offset, offset + length));
+      remaining -= length;
+      offset += length;
+    }
   }
 
-  const stdoutChunks: Buffer[] = [];
-  const stderrChunks: Buffer[] = [];
-  let offset = 0;
+  function write(payload: Buffer) {
+    destination.push(payload);
+    if (destination === stdout) separators += countNulBytes(payload);
+  }
 
-  while (offset + DOCKER_FRAME_HEADER_BYTES <= raw.length) {
-    const streamType = raw[offset];
-    const reserved = raw[offset + 1] | raw[offset + 2] | raw[offset + 3];
-    const frameLength = raw.readUInt32BE(offset + 4);
-    const frameEnd = offset + DOCKER_FRAME_HEADER_BYTES + frameLength;
-
-    if (
-      (streamType !== 1 && streamType !== 2 && streamType !== 0) ||
-      reserved !== 0 ||
-      frameEnd > raw.length
-    ) {
-      if (offset === 0) {
-        return { stdout: raw, stderr: Buffer.alloc(0) };
-      }
-      break;
-    }
-
-    const payload = raw.subarray(offset + DOCKER_FRAME_HEADER_BYTES, frameEnd);
-    if (streamType === 2) stderrChunks.push(payload);
-    else stdoutChunks.push(payload);
-    offset = frameEnd;
+  function collect() {
+    if (headerBytes) stdout.push(header.subarray(0, headerBytes));
+    return { stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
   }
 
   return {
-    stdout: Buffer.concat(stdoutChunks),
-    stderr: Buffer.concat(stderrChunks),
+    append,
+    collect,
+    get separators() {
+      return separators;
+    },
   };
+}
+
+function isFrameHeader(header: Buffer): boolean {
+  return header[0] <= 2 && header.readUIntBE(1, 3) === 0;
 }
 
 /**
@@ -188,14 +200,15 @@ function countNulBytes(buf: Buffer): number {
 
 function readDemuxedStream(
   stream: Readable,
-  options: {
-    timeoutMs: number;
-    maxOutputBytes: number;
-    stopAfterNulCount?: number;
-  },
+  options: ContainerExecOptions,
 ): Promise<{ stdout: Buffer; stderr: Buffer; stoppedEarly: boolean }> {
+  const {
+    timeoutMs = DEFAULT_EXEC_TIMEOUT_MS,
+    maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
+    stopAfterNulCount = Infinity,
+  } = options;
   return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
+    const output = createExecOutput();
     let totalBytes = 0;
     let settled = false;
 
@@ -209,8 +222,7 @@ function readDemuxedStream(
         return;
       }
       if (stoppedEarly) stream.destroy();
-      const { stdout, stderr } = demuxDockerFrames(Buffer.concat(chunks));
-      resolve({ stdout, stderr, stoppedEarly });
+      resolve({ ...output.collect(), stoppedEarly });
     };
 
     const timer = setTimeout(() => {
@@ -220,13 +232,13 @@ function readDemuxedStream(
           504,
         ),
       );
-    }, options.timeoutMs);
+    }, timeoutMs);
     timer.unref();
 
     stream.on('data', (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buf.length;
-      if (totalBytes > options.maxOutputBytes) {
+      if (totalBytes > maxOutputBytes) {
         finish(
           new ContainerFilesError(
             'Container command output exceeded size limit',
@@ -235,13 +247,8 @@ function readDemuxedStream(
         );
         return;
       }
-      chunks.push(buf);
-      if (
-        options.stopAfterNulCount !== undefined &&
-        countPayloadNuls(chunks) >= options.stopAfterNulCount
-      ) {
-        finish(undefined, true);
-      }
+      output.append(buf);
+      if (output.separators >= stopAfterNulCount) finish(undefined, true);
     });
     stream.on('end', () => finish());
     stream.on('error', (err) => {
@@ -249,8 +256,4 @@ function readDemuxedStream(
       finish(new ContainerFilesError('Container command stream failed', 502));
     });
   });
-}
-
-function countPayloadNuls(chunks: Buffer[]): number {
-  return countNulBytes(demuxDockerFrames(Buffer.concat(chunks)).stdout);
 }
