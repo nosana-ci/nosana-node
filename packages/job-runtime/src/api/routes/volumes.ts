@@ -104,6 +104,7 @@ export function postVolumeMountRoute(
       throw new VolumeRouteError('Job definition has not been set yet', 409);
     }
     const { volume, alreadyMounted } = await volumes.mount(req.body, opContext);
+    req.jobRuntime?.deps.files?.invalidateListings();
     return {
       status: alreadyMounted ? 200 : 201,
       body: { volume },
@@ -117,6 +118,7 @@ export function deleteVolumeMountRoute(
 ) {
   return handleVolumeRequest(req, res, async (volumes) => {
     const outcome = await volumes.unmount(req.params.name);
+    req.jobRuntime?.deps.files?.invalidateListings();
     return {
       body: {
         unmounted: true,

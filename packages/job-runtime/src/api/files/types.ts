@@ -105,6 +105,8 @@ export class ContainerFilesError extends Error {
 
 /** Container filesystem operations exposed behind `/files*` on the Job API. */
 export interface ContainerFilesPort {
+  invalidateListings(): void;
+
   info(
     jobId: string,
     options: { op?: string },
@@ -117,6 +119,7 @@ export interface ContainerFilesPort {
       path: string;
       limit?: number;
       includeChanges?: boolean;
+      fresh?: boolean;
     },
   ): Promise<ContainerListResult>;
 

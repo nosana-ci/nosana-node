@@ -1,8 +1,10 @@
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mock } from 'vitest-mock-extended';
+
 import { JOB_RUNTIME_PATHS } from '../paths.js';
-import type { JobRuntimeDeps, JobVolumesPort } from '../types.js';
+import type { ContainerFilesPort, JobRuntimeDeps, JobVolumesPort } from '../types.js';
 import { JobRuntimeServer } from '../../server.js';
 
 const JOB = 'JobAddr1111111111111111111111111111111111111';
@@ -122,8 +124,11 @@ describe('Volume routes', () => {
   });
 
   it('mounts a volume (201 new, 200 idempotent), lists active volumes, and unmounts by name', async () => {
+    const invalidateListings = vi.fn();
+    deps.files = mock<ContainerFilesPort>({ invalidateListings });
     const created = await send('POST', JOB_RUNTIME_PATHS.volumes, MOUNT_BODY);
     expect(created.status).toBe(201);
+    expect(invalidateListings).toHaveBeenCalledOnce();
     expect(await created.json()).toEqual({
       volume: MOUNTED,
     });
@@ -156,6 +161,7 @@ describe('Volume routes', () => {
       flushed: true,
     });
     expect(volumes.unmount).toHaveBeenCalledWith('datasets');
+    expect(invalidateListings).toHaveBeenCalledTimes(3);
   });
 
   it('surfaces flushError when unmount finishes with a flush failure', async () => {

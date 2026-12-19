@@ -64,6 +64,7 @@ export function fakeContainer(
     }),
     inspect: vi.fn(async () => ({
       State: { Pid: pid },
+      Mounts: [],
       Config: { User: '' },
       HostConfig: {
         DeviceRequests: gpu ? [{ Capabilities: [['gpu']] }] : [],

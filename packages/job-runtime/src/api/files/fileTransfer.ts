@@ -4,19 +4,14 @@ import type { Readable } from 'stream';
 import { createGzip } from 'zlib';
 import type { Container } from 'dockerode';
 
+import { mapDockerArchiveError, resolveDownloadTarget } from './archiveStat.js';
+import { numericOwner } from './containerMounts.js';
+import { normalizeContainerPath } from './containerPath.js';
 import {
-  inspectContainerFilesInfo,
-  mapDockerArchiveError,
-  readContainerNumericOwner,
-  resolveContainerTarget,
-  statArchivePathOptional,
-} from './archiveStat.js';
-import type { ContainerChangesCache } from './containerChanges.js';
-import {
-  assertMutablePath,
-  isSameOrAncestorPath,
-  normalizeContainerPath,
-} from './containerPath.js';
+  assertFileDestination,
+  mutationPath,
+  type MutationContext,
+} from './mutationPath.js';
 import { resolveInlineContentType } from './downloadHeaders.js';
 import {
   createSingleFileTarStream,
@@ -41,9 +36,7 @@ export async function downloadContainerPath(
   },
 ): Promise<ContainerDownloadResult> {
   const requestedPath = normalizeContainerPath(options.path, 'path');
-  const target = await resolveContainerTarget(container, requestedPath, {
-    checkDownloadable: true,
-  });
+  const target = await resolveDownloadTarget(container, requestedPath);
 
   let archiveStream: Readable;
   try {
@@ -76,13 +69,11 @@ export async function downloadContainerPath(
  * `putArchive` extracts directly onto the target path and is not atomic.
  */
 export async function uploadContainerFile(
-  resolveContainer: () => Promise<Container>,
+  { container, mounts, user }: MutationContext,
   input: ContainerFilesUploadInput,
   maxBytes: number,
-  changesCache: ContainerChangesCache,
 ): Promise<{ path: string; bytesWritten: number }> {
   const targetPath = normalizeContainerPath(input.path, 'path');
-  assertMutablePath(targetPath, 'upload to');
   if (input.contentLength !== undefined && input.contentLength > maxBytes) {
     throw new ContainerFilesError(
       `Upload size exceeds limit of ${maxBytes} bytes`,
@@ -90,82 +81,23 @@ export async function uploadContainerFile(
     );
   }
 
-  const container = await resolveContainer();
-  const parentDir = path.posix.dirname(targetPath);
-  const fileName = path.posix.basename(targetPath);
-
-  const resolvedParent = await resolveUploadParent(container, parentDir);
-  const resolvedTarget = path.posix.join(resolvedParent, fileName);
-  await assertWritableUploadTarget(
+  const resolvedTarget = await mutationPath(
     container,
+    mounts,
     targetPath,
-    resolvedTarget,
-    input.overwrite ?? false,
+    'upload to',
   );
+  await assertFileDestination(container, resolvedTarget, input);
 
-  const owner = await readContainerNumericOwner(container);
   const bytesWritten = await streamUploadToContainer(container, {
-    parentDir: resolvedParent,
-    fileName,
+    parentDir: path.posix.dirname(resolvedTarget),
+    fileName: path.posix.basename(resolvedTarget),
     content: input.content,
     contentLength: input.contentLength,
     maxBytes,
-    owner,
+    owner: numericOwner(user),
   });
-  changesCache.invalidate(container.id);
   return { path: targetPath, bytesWritten };
-}
-
-async function resolveUploadParent(
-  container: Container,
-  parentDir: string,
-): Promise<string> {
-  const parentStat = await resolveContainerTarget(container, parentDir);
-  if (parentStat.type !== 'directory') {
-    throw new ContainerFilesError(
-      `Parent path is not a directory: ${parentDir}`,
-      400,
-    );
-  }
-  return parentStat.path;
-}
-
-async function assertWritableUploadTarget(
-  container: Container,
-  requestedPath: string,
-  resolvedTarget: string,
-  overwrite: boolean,
-): Promise<void> {
-  const { mounts } = await inspectContainerFilesInfo(container).catch(() => ({
-    mounts: [],
-  }));
-  const roMount = mounts.find(
-    (mount) =>
-      mount.readonly &&
-      (isSameOrAncestorPath(mount.destination, requestedPath) ||
-        isSameOrAncestorPath(mount.destination, resolvedTarget)),
-  );
-  if (roMount) {
-    throw new ContainerFilesError(
-      `Cannot upload into read-only mount '${roMount.destination}'`,
-      403,
-    );
-  }
-
-  const existing = await statArchivePathOptional(container, resolvedTarget);
-  if (!existing) return;
-  if (existing.type === 'directory') {
-    throw new ContainerFilesError(
-      `Cannot overwrite directory '${requestedPath}' with a file`,
-      409,
-    );
-  }
-  if (!overwrite) {
-    throw new ContainerFilesError(
-      `File already exists: ${requestedPath} (pass overwrite=true to replace)`,
-      409,
-    );
-  }
 }
 
 async function createFileDownload(

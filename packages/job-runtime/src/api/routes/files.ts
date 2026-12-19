@@ -163,8 +163,9 @@ export function getFilesListRoute(req: JobRuntimeRequest, res: Response) {
     const path = queryString(req.query.path) ?? '/';
     const limit = parseOptionalInt(req.query.limit, 'limit', 1);
     const includeChanges = queryBoolean(req.query.changes, false);
+    const fresh = queryBoolean(req.query.fresh);
     return {
-      body: await files.list(jobId, { op, path, limit, includeChanges }),
+      body: await files.list(jobId, { op, path, limit, includeChanges, fresh }),
     };
   });
 }
