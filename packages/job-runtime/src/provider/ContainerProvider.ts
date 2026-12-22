@@ -153,6 +153,33 @@ export class ContainerProvider implements OrchestrationProvider {
         proxies.push(...generated.proxies);
       }
 
+      const networks = { [name]: {} };
+      const runFrpc = async () => {
+        let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
+          name,
+          networks,
+          flow,
+          proxies,
+          isLoadBalanced,
+          deploymentHash,
+        );
+        // Keys are job wide and may have been authorized before this
+        // operation started; the seed runs between create and start.
+        sidecarConfig = withSshSidecar(sidecarConfig, {
+          jobId: flow.id,
+          opIndex: index,
+          runtime: {
+            name: this.containerOrchestration.name,
+            socketPath: await this.resolveHostSocketPath(),
+          },
+          prepare: (sidecar) => this.seedSshSidecar(flow.id, sidecar),
+        });
+        return this.containerOrchestration.runFlowContainer(
+          this.config.frp.containerImage,
+          sidecarConfig,
+        );
+      };
+
       // A sidecar that restarted mid-job (a crash, the swap to a newer image)
       // finds the operation's containers where the one before it left them,
       // and follows them on instead of starting the operation again: the
@@ -167,6 +194,14 @@ export class ContainerProvider implements OrchestrationProvider {
       if (containers) {
         await this.jobVolumes.adoptMounts(op.id, op.args.volumes, flow.jobDefinition);
         emitter.emit('log', `Operation resumed on container ${name}, ${containers.status}`, 'info');
+        // A private port's hostname is random, so its frpc can't be made again.
+        if (containers.status === 'running' && !op.args.private) {
+          await this.resources.pullImage(this.config.frp.containerImage, { controller });
+          if (await this.isFrpcOutdated(containers.frpcContainer)) {
+            await this.containerOrchestration.stopAndDeleteContainer(`frpc-${name}`);
+            containers.frpcContainer = await runFrpc();
+          }
+        }
       } else {
         // Whatever an earlier sidecar left behind under these names and could
         // not be followed on (a container created but never started, one of
@@ -196,37 +231,13 @@ export class ContainerProvider implements OrchestrationProvider {
         };
         const aliases = getAliases(op.args);
 
-        const networks: { [key: string]: {} } = {};
-        networks[name] = {};
         await this.containerOrchestration.createNetwork(name, controller);
 
         await this.resources.pullImage(this.config.frp.containerImage, {
           controller,
         });
 
-        let sidecarConfig: RunContainerArgs = this.generateFrpcContainerConfig(
-          name,
-          networks,
-          flow,
-          proxies,
-          isLoadBalanced,
-          deploymentHash,
-        );
-        // Keys are job wide and may have been authorized before this
-        // operation started; the seed runs between create and start.
-        sidecarConfig = withSshSidecar(sidecarConfig, {
-          jobId: flow.id,
-          opIndex: index,
-          runtime: {
-            name: this.containerOrchestration.name,
-            socketPath: await this.resolveHostSocketPath(),
-          },
-          prepare: (sidecar) => this.seedSshSidecar(flow.id, sidecar),
-        });
-        const frpcContainer = await this.containerOrchestration.runFlowContainer(
-          this.config.frp.containerImage,
-          sidecarConfig,
-        );
+        const frpcContainer = await runFrpc();
 
         if (exposed) {
           if (op.args.private) {
@@ -452,6 +463,12 @@ export class ContainerProvider implements OrchestrationProvider {
       status: State.Status,
       startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
     };
+  }
+
+  /** Whether an frpc runs on an image other than the configured one. */
+  private async isFrpcOutdated(frpc: Dockerode.Container): Promise<boolean> {
+    const image = await this.containerOrchestration.getImage(this.config.frp.containerImage);
+    return (await frpc.inspect()).Image !== (await image.inspect()).Id;
   }
 
   public generateFrpcContainerConfig(
