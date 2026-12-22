@@ -994,6 +994,27 @@ describe('ContainerProvider', () => {
         ]);
       });
 
+      it.each([
+        { frpc: 'an unsigned frpc', env: ['FRP_PROXIES=[]'], args: {}, replaced: true },
+        { frpc: 'a signed frpc', env: ['FRP_TOKEN=signature'], args: {}, replaced: false },
+        { frpc: 'the frpc of a private port', env: ['FRP_PROXIES=[]'], args: { private: true }, replaced: false },
+      ])('replaces only the frpc when it is unsigned: $frpc', async ({ env, args, replaced }) => {
+        (provider as any).config.frp.token = 'signature';
+        frpcContainer.inspect = vi.fn().mockResolvedValue({ Config: { Env: env } });
+        left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
+
+        await runOperation(new EventEmitter(), { ...baseOp, args: { ...baseOp.args, ...args } });
+
+        expect(mockContainerOrchestration.stopAndDeleteContainer.mock.calls).toEqual(
+          replaced ? [[`frpc-${OP_CONTAINER}`]] : [],
+        );
+        expect(mockContainerOrchestration.runFlowContainer.mock.calls).toEqual(
+          replaced
+            ? [[TEST_FRPC_IMAGE, expect.objectContaining({ env: expect.objectContaining({ FRP_TOKEN: 'signature' }) })]]
+            : [],
+        );
+      });
+
       it('takes the logs up after the last one recorded', async () => {
         left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
         const lastRecorded = '2026-10-22T10:05:00.500Z';
