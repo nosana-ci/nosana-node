@@ -477,6 +477,10 @@ export class ContainerProvider implements OrchestrationProvider {
         FRP_PROXIES: JSON.stringify(proxies),
         DEPLOYMENT_ID: flow.jobDefinition.deployment_id ?? '',
         JOB_ID: flow.id,
+        ...(this.config.frp.token && {
+          FRP_USER: flow.id,
+          FRP_TOKEN: this.config.frp.token,
+        }),
         ...(isLoadBalanced && {
           FRP_LB_GROUP_KEY: deploymentHash,
         }),

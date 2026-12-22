@@ -40,6 +40,7 @@ vi.mock('../../../configs/configs.js', () => ({
 vi.mock('../../../sdk/index.js', () => ({
   getKit: () => kit,
   nodeAddress: () => TEST_NODE,
+  signFrpToken: async (subject: string) => `signed-${subject}`,
 }));
 
 vi.mock('fs/promises', () => ({
@@ -174,6 +175,7 @@ describe('ContainerJobRuntime', () => {
           FRP_SERVER_ADDR: TEST_SERVER_ADDRESS,
           FRP_SERVER_PORT: '7000',
           FRP_SERVER_IMAGE: TEST_FRPC_IMAGE,
+          FRP_TOKEN: `signed-${TEST_JOB}`,
           RESOURCE_MANAGER_IMAGE: 'test-resource-manager:latest',
           NOSANA_NODE_VERSION: expect.any(String),
           JOB_RUNTIME_PORT: '8080',

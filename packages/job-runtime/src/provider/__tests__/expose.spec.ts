@@ -1,4 +1,4 @@
-import type { ExposedPort, Operation } from '@nosana/kit';
+import { getExposeIdHash, type ExposedPort, type Operation } from '@nosana/kit';
 import { describe, expect, it } from 'vitest';
 
 import { generateProxies, isTcpPort } from '../expose.js';
@@ -63,6 +63,28 @@ describe('expose', () => {
     expect(tcpProxy).not.toHaveProperty('deploymentDomain');
     expect(tcpProxy).not.toHaveProperty('deploymentLoadBalancerGroup');
     expect(httpProxy).toHaveProperty('deploymentDomain');
+  });
+
+  it.each([false, true])('sends what each hostname is a hash of (private: %s)', (isPrivate) => {
+    const { proxies } = generateProxies(
+      serverAddr,
+      'flow',
+      { ...op, args: { ...op.args, private: isPrivate } },
+      0,
+      [{ port: 8080 }],
+      'flow-0',
+      op.id,
+      'deployment-hash',
+    );
+    const proxy = proxies[0] as Record<string, string>;
+    const host = (exposeId: string, flow: string) => {
+      const [id, port] = exposeId.split(':');
+      return `${getExposeIdHash(flow, id, port)}.${serverAddr}`;
+    };
+
+    expect(proxy.customDomain).toBe(host(proxy.exposeId, 'flow'));
+    expect(proxy.deploymentDomain).toBe(host(proxy.deploymentExposeId, 'deployment-hash'));
+    expect(proxy.exposeId === '0:8080').toBe(!isPrivate);
   });
 
   describe('the health check frpc probes for the deployment endpoint', () => {

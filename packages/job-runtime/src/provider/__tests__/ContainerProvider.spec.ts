@@ -185,6 +185,21 @@ describe('ContainerProvider', () => {
       });
     });
 
+    it("passes on the node's proof that it runs the job", () => {
+      (provider as any).config.frp.token = 'signature';
+
+      const { env } = provider.generateFrpcContainerConfig(
+        TEST_CONTAINER_NAME,
+        baseNetworks,
+        baseFlow,
+        baseProxies,
+        false,
+        undefined,
+      );
+
+      expect(env).toMatchObject({ FRP_USER: TEST_FLOW_ID, FRP_TOKEN: 'signature' });
+    });
+
     it('should not include FRP_LB_GROUP_KEY when load balancing is disabled', () => {
       const result = provider.generateFrpcContainerConfig(
         TEST_CONTAINER_NAME,

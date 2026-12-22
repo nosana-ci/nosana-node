@@ -14,6 +14,10 @@ import type { JobRuntimeEnvironment } from '../JobRuntimeEnvironment.js';
 import { VmJobRuntime } from '../VmJobRuntime.js';
 import type { VmJobRuntimeConfig } from '../VmJobRuntimeConfig.js';
 
+vi.mock('../../../sdk/index.js', () => ({
+  signFrpToken: async (subject: string) => `signed-${subject}`,
+}));
+
 vi.mock('@nosana/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nosana/common')>()),
   applyLoggingProxyToClass: vi.fn(),
@@ -280,6 +284,7 @@ describe('VmJobRuntime', () => {
           FRP_SERVER_ADDR: 'frp.example.com',
           FRP_SERVER_PORT: '7000',
           FRP_SERVER_IMAGE: 'frpc:1',
+          FRP_TOKEN: `signed-${JOB}`,
           RESOURCE_MANAGER_IMAGE: 'resource-manager:1',
           NOSANA_NODE_VERSION: '1.0.0',
           JOB_RUNTIME_PORT: '8080',
