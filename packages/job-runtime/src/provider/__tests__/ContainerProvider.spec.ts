@@ -97,6 +97,7 @@ describe('ContainerProvider', () => {
       getContainersByLabels: vi.fn().mockResolvedValue([]),
       resolveHostPath: vi.fn(async (path: string) => path),
       getContainerByName: vi.fn().mockResolvedValue(undefined),
+      getImage: vi.fn().mockResolvedValue({ inspect: async () => ({ Id: 'current' }) }),
       name: 'docker',
       socketPath: '/var/run/docker.sock',
     };
@@ -968,7 +969,7 @@ describe('ContainerProvider', () => {
             NetworkSettings: { Networks: { NOSANA_GATEWAY: { IPAddress: '10.0.0.9' } } },
           }),
         };
-        frpcContainer = { id: 'left-frpc' };
+        frpcContainer = { id: 'left-frpc', inspect: vi.fn().mockResolvedValue({ Image: 'current' }) };
       });
 
       it('follows the running container on instead of starting the operation again', async () => {
@@ -984,7 +985,7 @@ describe('ContainerProvider', () => {
         expect(mockContainerOrchestration.runFlowContainer).not.toHaveBeenCalled();
         expect(mockContainerOrchestration.stopAndDeleteContainer).not.toHaveBeenCalled();
         expect(mockContainerOrchestration.createNetwork).not.toHaveBeenCalled();
-        expect(mockResources.pullImage).not.toHaveBeenCalled();
+        expect(mockResources.pullImage).not.toHaveBeenCalledWith(TEST_OP_CONTAINER_IMAGE, expect.anything());
         expect(events).toEqual([
           ['start', { resumed: true }],
           ['container:started', { startedAt: Date.parse(STARTED) }],
@@ -995,12 +996,11 @@ describe('ContainerProvider', () => {
       });
 
       it.each([
-        { frpc: 'an unsigned frpc', env: ['FRP_PROXIES=[]'], args: {}, replaced: true },
-        { frpc: 'a signed frpc', env: ['FRP_TOKEN=signature'], args: {}, replaced: false },
-        { frpc: 'the frpc of a private port', env: ['FRP_PROXIES=[]'], args: { private: true }, replaced: false },
-      ])('replaces only the frpc when it is unsigned: $frpc', async ({ env, args, replaced }) => {
-        (provider as any).config.frp.token = 'signature';
-        frpcContainer.inspect = vi.fn().mockResolvedValue({ Config: { Env: env } });
+        { frpc: 'on an older image', image: 'old', args: {}, replaced: true },
+        { frpc: 'on the configured image', image: 'current', args: {}, replaced: false },
+        { frpc: 'of a private port', image: 'old', args: { private: true }, replaced: false },
+      ])('replaces only an outdated frpc: one $frpc', async ({ image, args, replaced }) => {
+        frpcContainer.inspect.mockResolvedValue({ Image: image });
         left({ [OP_CONTAINER]: opContainer, [`frpc-${OP_CONTAINER}`]: frpcContainer });
 
         await runOperation(new EventEmitter(), { ...baseOp, args: { ...baseOp.args, ...args } });
@@ -1009,9 +1009,7 @@ describe('ContainerProvider', () => {
           replaced ? [[`frpc-${OP_CONTAINER}`]] : [],
         );
         expect(mockContainerOrchestration.runFlowContainer.mock.calls).toEqual(
-          replaced
-            ? [[TEST_FRPC_IMAGE, expect.objectContaining({ env: expect.objectContaining({ FRP_TOKEN: 'signature' }) })]]
-            : [],
+          replaced ? [[TEST_FRPC_IMAGE, expect.anything()]] : [],
         );
       });
 

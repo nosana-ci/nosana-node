@@ -195,10 +195,12 @@ export class ContainerProvider implements OrchestrationProvider {
         await this.jobVolumes.adoptMounts(op.id, op.args.volumes, flow.jobDefinition);
         emitter.emit('log', `Operation resumed on container ${name}, ${containers.status}`, 'info');
         // A private port's hostname is random, so its frpc can't be made again.
-        if (containers.status === 'running' && !op.args.private && !(await this.isSigned(containers.frpcContainer))) {
+        if (containers.status === 'running' && !op.args.private) {
           await this.resources.pullImage(this.config.frp.containerImage, { controller });
-          await this.containerOrchestration.stopAndDeleteContainer(`frpc-${name}`);
-          containers.frpcContainer = await runFrpc();
+          if (await this.isFrpcOutdated(containers.frpcContainer)) {
+            await this.containerOrchestration.stopAndDeleteContainer(`frpc-${name}`);
+            containers.frpcContainer = await runFrpc();
+          }
         }
       } else {
         // Whatever an earlier sidecar left behind under these names and could
@@ -463,11 +465,10 @@ export class ContainerProvider implements OrchestrationProvider {
     };
   }
 
-  /** Whether an frpc proves this node runs the job: one from before node 1.1.121 does not. */
-  private async isSigned(frpc: Dockerode.Container): Promise<boolean> {
-    if (!this.config.frp.token) return true;
-    const { Config } = await frpc.inspect();
-    return Config.Env.some((variable) => variable.startsWith('FRP_TOKEN='));
+  /** Whether an frpc runs on an image other than the configured one. */
+  private async isFrpcOutdated(frpc: Dockerode.Container): Promise<boolean> {
+    const image = await this.containerOrchestration.getImage(this.config.frp.containerImage);
+    return (await frpc.inspect()).Image !== (await image.inspect()).Id;
   }
 
   public generateFrpcContainerConfig(
