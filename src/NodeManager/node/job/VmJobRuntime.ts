@@ -21,6 +21,7 @@ import {
 
 import { trackVmSetup } from '../../monitoring/log/vmSetupLog.js';
 import type { NodeRepository } from '../../repository/NodeRepository.js';
+import { signFrpToken } from '../../sdk/index.js';
 import { buildJobRuntimeEnv } from './buildJobRuntimeEnv.js';
 import { followFile } from './followFile.js';
 import { keepFailedConsole } from './keepFailedConsole.js';
@@ -104,13 +105,17 @@ export class VmJobRuntime implements JobRuntimeEnvironment {
   ): Promise<void> {
     await this.destroy(jobAddress);
     const seed = await fs.readFile(path.join(hostDir, JOB_RUNTIME_FILES.seed), 'utf8');
+    const env = {
+      ...this.guestEnv(jobAddress, kind, consoleOutput),
+      FRP_TOKEN: await signFrpToken(jobAddress),
+    };
 
     // The console shows the setup as one spinner; the boot's steps are not reported.
     const instance = await trackVmSetup(jobAddress, async () =>
       this.hypervisor.boot(this.config.spec, {
         imagePath: await this.resolveGoldenImage(),
         hostSocket: path.join(hostDir, JOB_RUNTIME_HOST_SOCKET),
-        cloudInit: { seed, env: this.guestEnv(jobAddress, kind, consoleOutput) },
+        cloudInit: { seed, env },
       }),
     );
     this.instances.set(jobAddress, instance);

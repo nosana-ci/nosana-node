@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import {
   ExposedPort,
   HttpHealthCheck,
@@ -24,8 +25,12 @@ export function generateProxyConfig(
   exposedPort: ExposedPort,
   op: Operation<'container/run'>,
   generatedDeploymentId: string | undefined,
+  /** What the hostnames are hashes of, for the frp server to check. */
+  exposeId: string,
+  deploymentExposeId: string,
 ): Object {
   return {
+    exposeId,
     name: `${generatedId}-${operationId}`,
     localIp: name,
     localPorts: exposedPort.port.toString(),
@@ -36,6 +41,7 @@ export function generateProxyConfig(
       multiplexer: 'httpconnect',
     }),
     ...(generatedDeploymentId && {
+      deploymentExposeId,
       deploymentDomain: generatedDeploymentId + '.' + serverAddr,
       deploymentLoadBalancerGroup: `${generatedDeploymentId}-${exposedPort.port}`,
       ...gatewayHealthCheck(exposedPort),
@@ -103,24 +109,17 @@ export const generateProxies = (
 
   for (let exposedPort of ports) {
     // TODO: use ids generated in the taskmanager to make secerts
-    const generatedId = generateExposeId(
-      flowId,
-      opIndex,
-      exposedPort.port,
-      op.args.private,
-    );
+    // A private port's hostname can't be guessed: it hashes a random value.
+    const opKey = op.args.private ? randomBytes(32).toString('hex') : opIndex;
+    const generatedId = generateExposeId(flowId, opKey, exposedPort.port);
 
     // When an op exposes more than one port, include the port in the id so each
     // port gets a distinct deployment endpoint instead of colliding on a shared one.
     // A TCP port never joins the deployment's endpoint: that is an HTTP
     // load-balancer group, and a TCP session has to land on this replica.
+    const deploymentPort = ports.length > 1 ? exposedPort.port : 0;
     const generatedDeploymentId = deploymentId && !isTcpPort(exposedPort)
-      ? generateExposeId(
-          deploymentId,
-          op.id,
-          ports.length > 1 ? exposedPort.port : 0,
-          false,
-        )
+      ? generateExposeId(deploymentId, op.id, deploymentPort)
       : undefined;
 
     proxies.push(
@@ -132,6 +131,8 @@ export const generateProxies = (
         exposedPort,
         op,
         generatedDeploymentId,
+        `${opKey}:${exposedPort.port}`,
+        `${op.id}:${deploymentPort}`,
       ),
     );
 

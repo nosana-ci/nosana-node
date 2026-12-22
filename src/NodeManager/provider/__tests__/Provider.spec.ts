@@ -18,6 +18,10 @@ vi.mock('../../configs/configs.js', () => ({
   }),
 }));
 
+vi.mock('../../sdk/index.js', () => ({
+  signFrpToken: async (subject: string) => `signed-${subject}`,
+}));
+
 vi.mock('@nosana/common', () => ({
   applyLoggingProxyToClass: vi.fn(),
 }));
@@ -123,6 +127,16 @@ describe('Provider', () => {
 
       expect(frpcContainerCall).toBeDefined();
       expect(frpcContainerCall[0]).toBe(TEST_FRPC_IMAGE);
+    });
+
+    it('passes the proof that this is the node', async () => {
+      await provider.setUpReverseProxyApi(testAddress, TEST_API_PORT);
+
+      const [, args] = mockContainerOrchestration.runFlowContainer.mock.calls[0];
+      expect(args.env).toMatchObject({
+        FRP_USER: TEST_ADDRESS,
+        FRP_TOKEN: `signed-${TEST_ADDRESS}`,
+      });
     });
 
     it('should run frpc container with frpcImage when container has exited', async () => {

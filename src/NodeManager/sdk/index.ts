@@ -126,6 +126,13 @@ export function getKit(): NosanaClient {
   return kit;
 }
 
+/** Proves to the frp server that this node is, or runs, `subject` (a node or job address). */
+export async function signFrpToken(subject: string): Promise<string> {
+  const message = `frp-${subject}`;
+  const signed = await getKit().authorization.generate(message, { skipCache: true });
+  return signed.slice(message.length + 1);
+}
+
 /** This node's address: its wallet's. */
 export function nodeAddress(): Address {
   const address = kit?.wallet?.address;

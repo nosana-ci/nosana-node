@@ -361,6 +361,7 @@ Podman reads it from `seccomp.json` in the job's directory.
 | `GPU` | The GPU devices the node gives its jobs (`--gpu`). |
 | `TEE_RUNTIME` | The node's TEE runtime, if it has one. |
 | `FRP_SERVER_ADDR`, `FRP_SERVER_PORT`, `FRP_SERVER_IMAGE` | Where exposed ports are published, and the frpc image. |
+| `FRP_TOKEN` | The node's signature that it runs the job, without which the frp server refuses its hostnames. |
 | `RESOURCE_MANAGER_IMAGE` | The image that downloads remote resources into volumes. |
 | `VOLUME_BINDS` | `enabled`: the sidecar was started able to run volume-bind (see `packages/job-runtime/volume-bind/README.md`). Unset, it refuses to mount or unmount volumes in running containers (`501`). |
 | `JOB_RUNTIME_CONSOLE`, `FORCE_COLOR` | `entries` and `1`, for `nosana node run` only (see Inline runs); unset, the console is text. |

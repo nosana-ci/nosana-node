@@ -95,7 +95,7 @@ export type SshSidecarSeeder = (jobId: string, sidecar: Container) => Promise<vo
 
 /** Where exposed ports are published, and the frpc image that does it. */
 export type ContainerProviderConfig = {
-  frp: { serverAddr: string; serverPort: number; containerImage: string };
+  frp: { serverAddr: string; serverPort: number; containerImage: string; token?: string };
   /** Adds a `gpu` block to a GPU operation's stats. */
   gpu?: GpuSampler;
   /** Keeps every operation's container out of swap (see InlineJob.noSwap). */

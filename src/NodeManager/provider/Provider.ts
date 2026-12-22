@@ -1,5 +1,6 @@
 import { configs } from '../configs/configs.js';
 import { ResourceManager } from '../node/resource/resourceManager.js';
+import { signFrpToken } from '../sdk/index.js';
 import { applyLoggingProxyToClass } from '@nosana/common';
 import {
   ContainerOrchestrationInterface,
@@ -86,7 +87,7 @@ export class Provider {
         throw new Error('API proxy setup was stopped');
       }
 
-      const apiProxyArgs = this.apiProxyContainerArgs(
+      const apiProxyArgs = await this.apiProxyContainerArgs(
         address,
         port,
         networkName,
@@ -124,11 +125,11 @@ export class Provider {
    * between jobs must leave it running, so it is not tracked as a job
    * container.
    */
-  private apiProxyContainerArgs(
+  private async apiProxyContainerArgs(
     address: string,
     port: string,
     networkName: string,
-  ): RunContainerArgs {
+  ): Promise<RunContainerArgs> {
     return {
       name: 'frpc-api-' + address,
       track: false,
@@ -142,6 +143,8 @@ export class Provider {
         FRP_SERVER_ADDR: configs().frp.serverAddr,
         FRP_SERVER_PORT: configs().frp.serverPort.toString(),
         FRP_PROXIES: JSON.stringify(this.generateApiFrpcProxies(address, port)),
+        FRP_USER: address,
+        FRP_TOKEN: await signFrpToken(address),
       },
       volumes: [
         {

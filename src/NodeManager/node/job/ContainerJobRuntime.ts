@@ -40,7 +40,7 @@ import type {
   ResourceCacheChanges,
   ResourceCacheSnapshot,
 } from '@nosana/job-runtime/resources';
-import { getKit, nodeAddress } from '../../sdk/index.js';
+import { getKit, nodeAddress, signFrpToken } from '../../sdk/index.js';
 import { pkg } from '../../../static/index.js';
 import type { JobRuntimeEnvironment } from './JobRuntimeEnvironment.js';
 import { buildJobRuntimeEnv } from './buildJobRuntimeEnv.js';
@@ -193,6 +193,7 @@ export class ContainerJobRuntime implements JobRuntimeEnvironment {
           resourceManagerImage: this.resourceManager.volumes.resourceManagerImage,
           nodeVersion: pkg.version,
         }),
+        FRP_TOKEN: await signFrpToken(jobAddress),
         CONTAINER_RUNTIME: this.containerOrchestration.name,
         DOCKER_SOCKET: socketDest,
         GPU: gpu,

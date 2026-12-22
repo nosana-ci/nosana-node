@@ -34,7 +34,7 @@ export type JobRuntimeServerConfig = {
   gpu: string;
   teeRuntime?: string;
   /** Where the job's exposed ports are published, and the frpc image. */
-  frp: { serverAddr: string; serverPort: number; containerImage: string };
+  frp: { serverAddr: string; serverPort: number; containerImage: string; token?: string };
   /** The image that downloads remote resources into volumes. */
   resourceManagerImage: string;
   /** Live rclone FUSE mount configuration for S3-backed job volumes. */
@@ -123,6 +123,7 @@ export function readJobRuntimeServerConfig(env: NodeJS.ProcessEnv): JobRuntimeSe
       serverAddr: required(env, 'FRP_SERVER_ADDR'),
       serverPort: port(env.FRP_SERVER_PORT, 'FRP_SERVER_PORT', 7000),
       containerImage: required(env, 'FRP_SERVER_IMAGE'),
+      token: env.FRP_TOKEN?.trim() || undefined,
     },
     resourceManagerImage: required(env, 'RESOURCE_MANAGER_IMAGE'),
     rcloneMount: readRcloneMountConfig(env),
