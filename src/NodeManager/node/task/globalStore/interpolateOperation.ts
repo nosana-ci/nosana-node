@@ -193,6 +193,11 @@ export function interpolateOperation<T extends OperationType>(
 
   const normalizeByOrigin = (value: unknown, original: unknown): unknown => {
     if (typeof original === 'string') {
+      // Nothing was interpolated, so the author's own string is returned as
+      // written. Normalizing here would parse any JSON-looking value.
+      if (value === original) {
+        return value;
+      }
       // If the resolved value is an array with a single item, return that item directly
       if (Array.isArray(value) && value.length === 1) {
         return value[0];
@@ -206,7 +211,15 @@ export function interpolateOperation<T extends OperationType>(
       };
 
       if (Array.isArray(value)) {
-        for (const el of value) pushTokens(el);
+        // interpolateAnyStrict maps arrays element-wise, so value and original
+        // stay index-aligned and an untouched element can be spotted per index.
+        value.forEach((el, i) => {
+          if (typeof original[i] === 'string' && el === original[i]) {
+            out.push(el);
+            return;
+          }
+          pushTokens(el);
+        });
       } else {
         pushTokens(value);
       }
